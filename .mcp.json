@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "claude": {
+      "type": "http",
+      "url": "${AGENTWEB_MCP_URL:-http://localhost:5294/mcp}",
+      "headers": {
+        "Authorization": "Bearer ${AGENTWEB_MCP_TOKEN}"
+      }
+    }
+  }
+}
