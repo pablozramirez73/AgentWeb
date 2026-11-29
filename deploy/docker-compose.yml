@@ -1,0 +1,43 @@
+# Produzione su un VPS (Contabo): AgentWeb + Postgres con pgvector, sulla stessa rete Docker.
+# Il workflow .github/workflows/deploy.yml copia questo file in AGENTWEB_PATH (default /opt/agentweb) e fa "up".
+# Segreti e configurazione solo nel file .env accanto a questo, sul server (mai nel repository): vedi deploy/README.md.
+name: agentweb
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agentweb
+      POSTGRES_DB: agentweb
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?imposta POSTGRES_PASSWORD nel file .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agentweb -d agentweb"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  app:
+    # Il deploy imposta AGENTWEB_IMAGE al commit appena compilato; a mano resta l'ultima immagine di main.
+    image: ${AGENTWEB_IMAGE:-ghcr.io/pablozramirez73/agentweb:latest}
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      # Postgres esterno: imposta AGENTWEB_DB nel .env con la stringa di connessione completa.
+      ConnectionStrings__Default: ${AGENTWEB_DB:-Host=db;Database=agentweb;Username=agentweb;Password=${POSTGRES_PASSWORD}}
+    # Di default solo su localhost: davanti va un reverse proxy con TLS (Caddy, nginx). AGENTWEB_BIND=0.0.0.0:8080 per esporlo.
+    ports:
+      - "${AGENTWEB_BIND:-127.0.0.1:8080}:8080"
+    volumes:
+      - data:/data
+
+volumes:
+  pgdata:
+  data:

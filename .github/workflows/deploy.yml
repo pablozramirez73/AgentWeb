@@ -1,0 +1,118 @@
+# Test → immagine su GHCR → deploy via SSH sul VPS (Contabo) con Docker Compose.
+# Pull request: solo i test. Push su main o avvio manuale (anche da un altro branch): test, immagine e deploy.
+# Configurazione e primo avvio del server: deploy/README.md.
+name: CI e deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false # un deploy a metà non si interrompe
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/agentweb
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: agentweb
+          POSTGRES_PASSWORD: agentweb
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U agentweb" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      AGENTWEB_TEST_PG: Host=localhost;Username=agentweb;Password=agentweb;Database=postgres
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      # Solo i progetti per Linux: l'app MAUI (Android/iOS) non serve al server.
+      - run: dotnet test AgentWeb.Tests/AgentWeb.Tests.csproj -c Release
+
+  image:
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build e push su GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker build -t "$IMAGE:${{ github.sha }}" .
+          docker push "$IMAGE:${{ github.sha }}"
+          # "latest" solo da main: un deploy manuale da un branch non cambia l'immagine di riferimento.
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            docker tag "$IMAGE:${{ github.sha }}" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
+
+  deploy:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Environment "production": su GitHub si può aggiungere un'approvazione manuale prima di ogni deploy.
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    env:
+      HOST: ${{ secrets.CONTABO_HOST }}
+      SSH_USER: ${{ secrets.CONTABO_USER }}
+      DIR: ${{ vars.AGENTWEB_PATH || '/opt/agentweb' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Chiave SSH e host noto
+        env:
+          KEY: ${{ secrets.CONTABO_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.CONTABO_KNOWN_HOSTS }}
+        run: |
+          for v in HOST SSH_USER KEY KNOWN_HOSTS; do
+            [ -n "${!v}" ] || { echo "::error::Manca il secret per $v (vedi deploy/README.md)"; exit 1; }
+          done
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          # Impronta del server fissata in un secret: niente ssh-keyscan al volo (un man-in-the-middle passerebbe).
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+      - name: Copia il compose
+        run: |
+          ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" "mkdir -p '$DIR'"
+          scp -i ~/.ssh/id_deploy deploy/docker-compose.yml "$SSH_USER@$HOST:$DIR/docker-compose.yml"
+      - name: Pull e avvio
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Il token di GitHub (valido solo per questo job) arriva al server da stdin, mai nella riga di comando.
+          printf '%s\n' "$GH_TOKEN" | ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" \
+            "set -e; cd '$DIR'; test -f .env || { echo 'Manca $DIR/.env (vedi deploy/README.md)'; exit 1; }
+             docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+             export AGENTWEB_IMAGE='$IMAGE:${{ github.sha }}'
+             docker compose pull app && docker compose up -d --remove-orphans
+             docker logout ghcr.io
+             docker image prune -f >/dev/null"
+      - name: Health check
+        run: |
+          # /healthz risponde 200 quando l'app è su e Postgres risponde (le migrazioni girano all'avvio).
+          ssh -i ~/.ssh/id_deploy "$SSH_USER@$HOST" \
+            "cd '$DIR'; bind=\$(grep -E '^AGENTWEB_BIND=' .env | cut -d= -f2-); port=\${bind##*:}; port=\${port:-8080}
+             for i in \$(seq 1 30); do curl -fsS \"http://127.0.0.1:\$port/healthz\" && exit 0; sleep 3; done
+             docker compose logs --tail 80 app; exit 1"
