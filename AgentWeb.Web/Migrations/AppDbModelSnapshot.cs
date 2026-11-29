@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261122213501_UniqueTaskPerMessage";
+    public override string LastMigrationId => "20261129233905_ActionCards";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -28,6 +28,80 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
         NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("AgentWeb.Web.ActionCardEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<bool>("AllowOther")
+                    .HasColumnType("boolean");
+
+                b.Property<DateTimeOffset?>("AnsweredAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("AnsweredBy")
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<string>("Audience")
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<string>("Author")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<DateTimeOffset?>("ExpiresAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("Kind")
+                    .HasColumnType("integer");
+
+                b.Property<long>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.PrimitiveCollection<List<string>>("Options")
+                    .IsRequired()
+                    .HasColumnType("text[]");
+
+                b.Property<string>("Other")
+                    .HasMaxLength(1000)
+                    .HasColumnType("character varying(1000)");
+
+                b.Property<string>("Question")
+                    .IsRequired()
+                    .HasMaxLength(500)
+                    .HasColumnType("character varying(500)");
+
+                b.PrimitiveCollection<List<string>>("Selected")
+                    .HasColumnType("text[]");
+
+                b.Property<int?>("TaskId")
+                    .HasColumnType("integer");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ChannelId");
+
+                b.HasIndex("MessageId")
+                    .IsUnique();
+
+                b.HasIndex("TaskId")
+                    .HasFilter("\"TaskId\" IS NOT NULL");
+
+                b.ToTable("ActionCards");
+            });
 
         modelBuilder.Entity("AgentWeb.Web.AppUser", b =>
             {

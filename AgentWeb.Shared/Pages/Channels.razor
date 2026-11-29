@@ -290,7 +290,7 @@
 
     // Stato persistito dal prerender (.NET 10+): il browser riceve i dati già caricati sul server dentro la pagina
     // e non li richiede di nuovo. Dopo l'iscrizione al canale basta una richiesta "dal messaggio N in poi".
-    public sealed record ChannelSnapshot(int ChannelId, List<MessageDto> Messages, List<TaskDto> Tasks, List<string> Members, ChannelAgentsDto Agents);
+    public sealed record ChannelSnapshot(int ChannelId, List<MessageDto> Messages, List<TaskDto> Tasks, List<string> Members, ChannelAgentsDto Agents, List<ActionCardDto>? Cards = null);
 
     [PersistentState] public List<ChannelDto>? ChannelList { get; set; }
     [PersistentState] public ChannelSnapshot? Snapshot { get; set; }
@@ -304,6 +304,7 @@
 
     List<MessageDto> messages = [];
     List<TaskDto> tasks = [];
+    List<ActionCardDto> cards = [];
     List<string> members = [];
     readonly HashSet<string> typing = [];
     ChannelDto? current;
@@ -356,6 +357,7 @@
                         </div>
                     }
                     <div class="msg-text">@x.M.Text</div>
+                    @foreach (var c in cards.Where(c => c.MessageId == x.M.Id)) { @Card(c) }
                     @foreach (var t in tasks.Where(t => t.MessageId == x.M.Id))
                     {
                         @* Il task della richiesta: il suo lavoro e il risultato stanno nel thread di questo messaggio. *@
@@ -376,6 +378,111 @@
             </article>
         }
     </text>;
+
+    // ---------- Action card: la domanda è il testo del messaggio, qui le risposte possibili ----------
+    readonly Dictionary<long, HashSet<string>> cardPicks = []; // card -> opzioni scelte (non ancora inviate)
+    readonly Dictionary<long, string> cardOther = [];          // card -> testo libero
+    readonly HashSet<long> cardSending = [];
+
+    RenderFragment Card(ActionCardDto c) => @<div class="qcard qcard-@c.Status.ToString().ToLowerInvariant()" @key="c.Id">
+        @if (c.Status == CardStatus.Answered)
+        {
+            <div class="qcard-answer"><span class="qcard-check" aria-hidden="true">✓</span><span>@AnswerText(c)</span></div>
+            <div class="qcard-meta">@Who(c.AnsweredBy) · @c.AnsweredAt?.ToLocalTime().ToString("d MMM, HH:mm")</div>
+        }
+        else if (c.Status == CardStatus.Expired)
+        {
+            <div class="qcard-meta">Scaduta senza risposta</div>
+        }
+        else if (!CanAnswer(c))
+        {
+            <ul class="qcard-options qcard-readonly">@foreach (var o in c.Options) { <li>@o</li> }</ul>
+            <div class="qcard-meta">In attesa di @Who(c.Audience) · @Remaining(c)</div>
+        }
+        else
+        {
+            <form class="qcard-form" @onsubmit="() => AnswerAsync(c)">
+                @if (c.Kind != CardKind.Text)
+                {
+                    <fieldset class="qcard-options">
+                        <legend class="visually-hidden">@c.Question</legend>
+                        @foreach (var o in c.Options)
+                        {
+                            <label class="qcard-option">
+                                <input type="@(c.Kind == CardKind.Multiple ? "checkbox" : "radio")" name="card-@c.Id" class="form-check-input"
+                                       checked="@Picks(c).Contains(o)" @onchange="() => TogglePick(c, o)" />
+                                <span>@o</span>
+                            </label>
+                        }
+                    </fieldset>
+                }
+                @if (c.Kind == CardKind.Text || c.AllowOther)
+                {
+                    <input class="form-control form-control-sm" value="@cardOther.GetValueOrDefault(c.Id)" @oninput="e => SetOther(c, e.Value?.ToString())"
+                           placeholder="@(c.Kind == CardKind.Text ? "La tua risposta" : "Altro…")" aria-label="@(c.Kind == CardKind.Text ? "La tua risposta" : "Altra risposta")" maxlength="1000" />
+                }
+                <div class="qcard-row">
+                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(!Ready(c) || cardSending.Contains(c.Id))">Rispondi</button>
+                    <span class="qcard-meta">@(c.TaskId is { } tid ? $"Task #{tid} · " : "")@Remaining(c)</span>
+                </div>
+            </form>
+        }
+    </div>;
+
+    bool CanAnswer(ActionCardDto c) => c.Status == CardStatus.Open && (c.Audience is null || c.Audience == Me);
+    HashSet<string> Picks(ActionCardDto c) => cardPicks.TryGetValue(c.Id, out var p) ? p : (cardPicks[c.Id] = []);
+    bool Ready(ActionCardDto c) => Picks(c).Count > 0 || !string.IsNullOrWhiteSpace(cardOther.GetValueOrDefault(c.Id));
+
+    // Scelta singola: un'opzione esclude le altre e il testo libero (e viceversa), come chiede il server.
+    void TogglePick(ActionCardDto c, string option)
+    {
+        var picks = Picks(c);
+        if (c.Kind == CardKind.Single) { picks.Clear(); picks.Add(option); cardOther.Remove(c.Id); }
+        else if (!picks.Remove(option)) picks.Add(option);
+    }
+
+    void SetOther(ActionCardDto c, string? text)
+    {
+        cardOther[c.Id] = text ?? "";
+        if (c.Kind == CardKind.Single && !string.IsNullOrWhiteSpace(text)) Picks(c).Clear();
+    }
+
+    Task AnswerAsync(ActionCardDto c) => Run(async () =>
+    {
+        if (!Ready(c) || !cardSending.Add(c.Id)) return;
+        try
+        {
+            UpsertCard(await Ws.AnswerCardAsync(c.Id, new([.. Picks(c)], cardOther.GetValueOrDefault(c.Id))));
+            cardPicks.Remove(c.Id); cardOther.Remove(c.Id);
+        }
+        catch (Exception)
+        {
+            // Già risposta da un altro o scaduta: la card aggiornata spiega meglio dell'errore da sola.
+            if ((await Ws.GetCardsAsync(c.ChannelId)).FirstOrDefault(x => x.Id == c.Id) is { } fresh) UpsertCard(fresh);
+            throw;
+        }
+        finally { cardSending.Remove(c.Id); }
+    });
+
+    void UpsertCard(ActionCardDto card)
+    {
+        var i = cards.FindIndex(x => x.Id == card.Id);
+        if (i < 0) cards.Add(card);
+        else if (cards[i].Status == CardStatus.Open || card.Status != CardStatus.Open) cards[i] = card; // una risposta non torna aperta (eventi fuori ordine)
+    }
+
+    static string AnswerText(ActionCardDto c) => string.Join("; ", (c.Selected ?? []).Concat(c.Other is { } o ? [o] : []));
+
+    static string Who(string? user) => user is null ? "chi vede il canale" : user.Split('@')[0];
+
+    static string Remaining(ActionCardDto c)
+    {
+        if (c.ExpiresAt is not { } e) return "senza scadenza";
+        var left = e - DateTimeOffset.UtcNow;
+        if (left <= TimeSpan.Zero) return "scaduta";
+        return left.TotalHours >= 24 ? $"scade tra {(int)left.TotalDays} g {left.Hours} h"
+            : left.TotalMinutes >= 60 ? $"scade tra {(int)left.TotalHours} h" : $"scade tra {Math.Max(1, (int)left.TotalMinutes)} min";
+    }
 
     void StartReply(MessageDto m)
     {
@@ -420,11 +527,13 @@
         typing.Clear(); peopleTyping.Clear(); tab = "msg"; memoryItems = null; replyTo = null; lastMarked = 0; searchResults = null;
         await Run(async () =>
         {
-            if (current is null) { await Ws.WatchChannelAsync(null); messages = []; tasks = []; members = []; channelAgents = NoAgents; Snapshot = null; return; }
+            if (current is null) { await Ws.WatchChannelAsync(null); messages = []; tasks = []; cards = []; members = []; channelAgents = NoAgents; Snapshot = null; return; }
+            cardPicks.Clear(); cardOther.Clear();
 
             if (Snapshot is { } s && s.ChannelId == current.Id)
             {
                 (messages, tasks, members, channelAgents) = (s.Messages, s.Tasks, s.Members, s.Agents);
+                cards = s.Cards ?? await Ws.GetCardsAsync(current.Id);
                 // Iscrizione + ciò che è arrivato tra il prerender e l'avvio nel browser: una sola chiamata sull'hub.
                 Merge(await Ws.WatchChannelAsync(current.Id, messages.LastOrDefault()?.Id ?? 0), current.Id);
             }
@@ -434,10 +543,11 @@
                 await Ws.WatchChannelAsync(current.Id);
                 messages = await Ws.GetMessagesAsync(current.Id);
                 tasks = await Ws.GetTasksAsync(current.Id);
+                cards = await Ws.GetCardsAsync(current.Id);
                 members = current.IsPrivate ? await Ws.GetMembersAsync(current.Id) : [];
                 channelAgents = await Ws.GetChannelAgentsAsync(current.Id);
             }
-            Snapshot = new(current.Id, messages, tasks, members, channelAgents);
+            Snapshot = new(current.Id, messages, tasks, members, channelAgents, cards);
             await MarkReadAsync();
         });
     }
@@ -475,6 +585,7 @@
     {
         await CatchUpAsync(channelId);
         tasks = await Ws.GetTasksAsync(channelId);
+        cards = await Ws.GetCardsAsync(channelId);
         StateHasChanged();
     });
 
@@ -505,6 +616,9 @@
             case "task" when e.ChannelId == ChannelId && e.Task is { } t:
                 tasks.RemoveAll(x => x.Id == t.Id);
                 tasks.Add(t);
+                break;
+            case "card" when e.ChannelId == ChannelId && e.Card is { } card:
+                UpsertCard(card);
                 break;
             case "typing" when e.ChannelId == ChannelId && e.Agent is { } a && e.Human:
                 if (e.Typing) { peopleTyping[a] = DateTimeOffset.UtcNow.AddSeconds(6); StartTypingSweep(); } else peopleTyping.Remove(a);

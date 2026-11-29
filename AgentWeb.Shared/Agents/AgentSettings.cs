@@ -28,18 +28,19 @@ public sealed class LocalAgentConfig
 public static class AgentTools
 {
     public const string Collaborate = "collaborate", ReadChannel = "workspace.read", WriteChannel = "workspace.write",
-        Web = "web.fetch", Memory = "memory", McpPrefix = "mcp:";
+        Ask = "workspace.ask", Web = "web.fetch", Memory = "memory", McpPrefix = "mcp:";
 
     public static readonly (string Id, string Label, string Help)[] Native =
     [
         (Collaborate, "Collaborare", "list_agents, ask_agent: consulta gli altri agenti del canale."),
         (ReadChannel, "Leggere il canale", "read_channel, search_messages, list_tasks."),
         (WriteChannel, "Agire nel canale", "post_message (aggiornamenti), create_task (affida lavoro a un altro agente del canale)."),
+        (Ask, "Fare domande", "ask_question: chiede una scelta tra opzioni (o una risposta libera) con una scheda da compilare; il task aspetta la risposta."),
         (Web, "Leggere il web", "fetch_url: legge pagine pubbliche (mai indirizzi locali o privati)."),
         (Memory, "Memoria", "remember, recall, forget: ricordi dell'agente e del canale, documenti caricati."),
     ];
 
-    public static readonly List<string> Defaults = [Collaborate, ReadChannel, Memory];
+    public static readonly List<string> Defaults = [Collaborate, ReadChannel, Ask, Memory];
 }
 
 // Come un agente è raggiungibile. Tra loro gli agenti di AgentWeb collaborano sempre (deleghe con ask_agent e canali).

@@ -158,6 +158,28 @@ public sealed class TaskEntity
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
 }
 
+// Action card (domanda strutturata di un agente). Lo stato non è una colonna: risposta = AnsweredBy valorizzato,
+// scaduta = ExpiresAt passato senza risposta. Rispondere è un UPDATE condizionato a "ancora aperta": vince la prima risposta.
+public sealed class ActionCardEntity
+{
+    public long Id { get; set; }
+    public int ChannelId { get; set; }
+    public long MessageId { get; set; }  // il messaggio dell'agente che porta la domanda (testo = domanda)
+    public int? TaskId { get; set; }     // task passato a chi l'ha chiesto in attesa della risposta
+    public string Author { get; set; } = ""; // agente
+    public string Question { get; set; } = "";
+    public CardKind Kind { get; set; }
+    public List<string> Options { get; set; } = [];
+    public bool AllowOther { get; set; }
+    public string? Audience { get; set; } // chi può rispondere (null = chi vede il canale)
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? ExpiresAt { get; set; }
+    public string? AnsweredBy { get; set; }
+    public DateTimeOffset? AnsweredAt { get; set; }
+    public List<string>? Selected { get; set; }
+    public string? Other { get; set; }
+}
+
 public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<AppUser>(options)
 {
     public DbSet<ChannelEntity> Channels => Set<ChannelEntity>();
@@ -172,6 +194,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<DaemonDeliveryEntity> DaemonDeliveries => Set<DaemonDeliveryEntity>();
     public DbSet<DaemonMachineEntity> DaemonMachines => Set<DaemonMachineEntity>();
     public DbSet<PushDeviceEntity> PushDevices => Set<PushDeviceEntity>();
+    public DbSet<ActionCardEntity> ActionCards => Set<ActionCardEntity>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -206,6 +229,14 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<UserSessionEntity>().HasIndex(s => s.UserName);
         b.Entity<MemoryEntity>().HasIndex(m => new { m.Scope, m.ChannelId });
         b.Entity<MemoryEntity>().HasIndex(m => new { m.Scope, m.AgentName });
+        b.Entity<ActionCardEntity>().HasIndex(c => c.ChannelId);
+        b.Entity<ActionCardEntity>().HasIndex(c => c.MessageId).IsUnique(); // un messaggio porta al massimo una card
+        b.Entity<ActionCardEntity>().HasIndex(c => c.TaskId).HasFilter("\"TaskId\" IS NOT NULL");
+        b.Entity<ActionCardEntity>().Property(c => c.Author).HasMaxLength(100);
+        b.Entity<ActionCardEntity>().Property(c => c.Question).HasMaxLength(CardRules.MaxQuestion);
+        b.Entity<ActionCardEntity>().Property(c => c.Audience).HasMaxLength(256);
+        b.Entity<ActionCardEntity>().Property(c => c.AnsweredBy).HasMaxLength(256);
+        b.Entity<ActionCardEntity>().Property(c => c.Other).HasMaxLength(CardRules.MaxOther);
         b.HasPostgresExtension("vector");
     }
 }

@@ -340,6 +340,8 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
         PostAsync<TaskDto>($"api/workspace/channels/{channelId}/tasks/from-text", new { text });
     public Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest task) => PostAsync<TaskDto>($"api/workspace/channels/{channelId}/tasks", task);
     public Task SetTaskStatusAsync(int taskId, WorkStatus status) => PostAsync<object?>($"api/workspace/tasks/{taskId}/status", new { status });
+    public Task<List<ActionCardDto>> GetCardsAsync(int channelId) => GetAsync<List<ActionCardDto>>($"api/workspace/channels/{channelId}/cards");
+    public Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer) => PostAsync<ActionCardDto>($"api/workspace/cards/{cardId}/answer", answer);
     public Task<List<string>> GetAgentsAsync() => GetAsync<List<string>>("api/workspace/agents");
     public Task<Dictionary<string, string>> GetAgentIconsAsync() => GetAsync<Dictionary<string, string>>("api/workspace/agents/icons");
 

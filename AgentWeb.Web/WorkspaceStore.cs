@@ -350,22 +350,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             if (kind == AuthorKind.User && parentId is { } thread)
             {
                 await using var db = await dbf.CreateDbContextAsync();
-                if (await db.Tasks.FirstOrDefaultAsync(t => t.MessageId == thread && t.Agent != null
-                        && t.Status == WorkStatus.Todo && !t.AssigneeIsAgent) is { } task
-                    && inChannel.Contains(task.Agent!, StringComparer.OrdinalIgnoreCase))
-                {
-                    // Condizionato: se un'altra risposta l'ha appena ridato all'agente (o il worker l'ha preso), non lo rimettiamo in coda due volte.
-                    var now = DateTimeOffset.UtcNow;
-                    if (await db.Tasks.Where(x => x.Id == task.Id && x.Status == WorkStatus.Todo && !x.AssigneeIsAgent).ExecuteUpdateAsync(u => u
-                            .SetProperty(x => x.Assignee, task.Agent).SetProperty(x => x.AssigneeIsAgent, true)
-                            .SetProperty(x => x.Status, WorkStatus.Todo).SetProperty(x => x.UpdatedAt, now)) > 0)
-                    {
-                        task.Assignee = task.Agent; task.AssigneeIsAgent = true; task.Status = WorkStatus.Todo; task.UpdatedAt = now;
-                        bus.Publish(new("task", channelId, Task: ToDto(task)));
-                        queue.Enqueue(new(channelId, task.Agent!, task.Id, 0, thread));
-                    }
+                if (await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.MessageId == thread) is { } task && await TryResumeTaskAsync(task, inChannel, thread))
                     resumed = task.Agent;
-                }
             }
             // Se la risposta ha appena ripreso un task di quell'agente, il task basta: niente seconda risposta di chat.
             if (kind == AuthorKind.User && await DirectAgentAsync(channelId) is { } direct && inChannel.Contains(direct, StringComparer.OrdinalIgnoreCase)
@@ -379,6 +365,25 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             }
         }
         return dto;
+    }
+
+    // Task passato a una persona (Da fare, non di un agente, con il suo agente ancora nel canale): torna all'agente e riparte.
+    // Condizionato: se un'altra risposta l'ha appena ridato all'agente (o il worker l'ha preso), non lo rimettiamo in coda due volte.
+    // Vero se il task era in attesa di questa persona (anche se un'altra risposta l'ha appena rimesso in coda).
+    async Task<bool> TryResumeTaskAsync(TaskEntity task, IReadOnlyCollection<string> inChannel, long? thread)
+    {
+        if (task.Agent is null || task.Status != WorkStatus.Todo || task.AssigneeIsAgent || !inChannel.Contains(task.Agent, StringComparer.OrdinalIgnoreCase)) return false;
+        await using var db = await dbf.CreateDbContextAsync();
+        var now = DateTimeOffset.UtcNow;
+        if (await db.Tasks.Where(x => x.Id == task.Id && x.Status == WorkStatus.Todo && !x.AssigneeIsAgent).ExecuteUpdateAsync(u => u
+                .SetProperty(x => x.Assignee, task.Agent).SetProperty(x => x.AssigneeIsAgent, true)
+                .SetProperty(x => x.Status, WorkStatus.Todo).SetProperty(x => x.UpdatedAt, now)) > 0)
+        {
+            task.Assignee = task.Agent; task.AssigneeIsAgent = true; task.UpdatedAt = now;
+            bus.Publish(new("task", task.ChannelId, Task: ToDto(task)));
+            queue.Enqueue(new(task.ChannelId, task.Agent, task.Id, 0, thread));
+        }
+        return true;
     }
 
     async Task<string?> DirectAgentAsync(int channelId)

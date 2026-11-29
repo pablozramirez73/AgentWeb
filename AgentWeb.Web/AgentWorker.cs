@@ -6,7 +6,8 @@ namespace AgentWeb.Web;
 
 // Dove si svolge una conversazione tra agenti: il canale (per mostrare le deleghe) e quanto è profonda la catena.
 // Focus: la richiesta su cui l'agente lavora (testo della menzione o del task): serve a richiamare i ricordi pertinenti.
-public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null);
+// TaskId: il task che sta svolgendo (null = risposta di chat); ThreadId: il thread in cui risponde (dove compaiono le sue domande).
+public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null, int? TaskId = null, long? ThreadId = null);
 
 // Esegue un agente (LLM del suo provider + tool MCP + strumenti per collaborare, oppure remoto via A2A).
 // Collaborazione: un agente chiama ask_agent per consultare un altro agente; domanda e risposta compaiono nel canale.
@@ -210,7 +211,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         var request = job.MessageId is { } id ? await ws.MessageAsync(job.ChannelId, id)
             : (await ws.LatestMessagesAsync(job.ChannelId, 5)).LastOrDefault(m => m.Text.Contains('@' + job.Agent, StringComparison.OrdinalIgnoreCase));
         var focus = request?.Text;
-        var reply = await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, focus));
+        var reply = await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, focus, ThreadId: job.ParentId));
         // Lavoro vero: diventa un task della richiesta (conferma nel suo thread, poi il lavoro parte dalla coda).
         if (reply.TrimStart().StartsWith(TakeMarker, StringComparison.OrdinalIgnoreCase))
         {
@@ -231,21 +232,35 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         {
             // Task nato da un messaggio: il thread della richiesta è la sua conversazione (risultato, domande, correzioni).
             var thread = task.MessageId is { } root ? await ws.ThreadTranscriptAsync(root) : null;
+            var answers = await ws.CardAnswersForTaskAsync(taskId);
             var prompt = $"""
                 Sei {job.Agent} e coordini il task #{task.Id}: {task.Title}
                 {task.Description}
 
                 {(thread is null ? "" : $"Conversazione del task (richiesta e risposte, le ultime sono le più recenti):\n{thread}\n")}
+                {(answers.Length == 0 ? "" : $"Risposte alle tue domande (scelte di chi ha chiesto il lavoro):\n{answers}\n")}
                 Contesto del canale:
                 {await ws.TranscriptAsync(job.ChannelId)}
                 {await TeamAsync(job.Agent, job.ChannelId)}
                 Se serve, affida parti del lavoro agli altri agenti con ask_agent e usa le loro risposte.
+                Se ti serve una scelta tra alternative precise da chi ha chiesto il lavoro, usa lo strumento ask_question (se ce l'hai) e fermati.
                 Se ti serve una decisione o un'informazione da chi ha chiesto il lavoro, oppure ti ha chiesto di controllare il risultato
                 prima di chiuderlo, inizia la risposta con "{HandMarker}" e scrivi cosa gli serve fare (o il risultato da controllare).
                 Altrimenti rispondi solo con il risultato completo del task, senza ripetere la richiesta né il tuo nome.
                 """;
-            var result = (await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}"))).Trim();
+            var startedAt = DateTimeOffset.UtcNow;
+            var result = (await runtime.AskAsync(job.Agent, prompt, ct,
+                new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId))).Trim();
             if (result.Length == 0) result = "(nessun risultato)";
+            // Ha fatto una domanda con ask_question: il task aspetta la risposta, qualunque cosa abbia scritto dopo
+            // (non ci si affida al modello per il marcatore). La scheda è già nel thread; qui solo l'avviso a chi deve rispondere.
+            if (await ws.OpenCardForTaskAsync(taskId, startedAt) is { } card)
+            {
+                if (await ws.HandToRequesterAsync(taskId, card.Question))
+                    await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent,
+                        $"@{task.CreatedBy.Split('@')[0]} il task #{task.Id} passa a te: rispondi alla domanda qui sopra.", WorkspaceStore.NoMentions, parentId: task.MessageId);
+                return;
+            }
             if (result.StartsWith(HandMarker, StringComparison.OrdinalIgnoreCase))
             {
                 var note = result[HandMarker.Length..].Trim();

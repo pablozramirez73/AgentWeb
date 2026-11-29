@@ -40,12 +40,26 @@ public sealed record NewTaskRequest(string Title, string Description, string? As
     public const string Me = "\u0001me"; // Assignee speciale: il server lo sostituisce con l'utente che crea il task
 }
 
-// Un solo tipo di evento in tempo reale: Kind = "channel" | "message" | "task" | "typing" | "agents" | "resync".
+// Action card: una domanda strutturata di un agente, attaccata a un suo messaggio (MessageId). Una sola risposta: la prima vince.
+// Single = una opzione, Multiple = una o più, Text = solo testo libero. AllowOther: oltre alle opzioni si può scrivere "Altro".
+// Audience: chi può rispondere (null = chiunque veda il canale; per i task, chi l'ha chiesto). TaskId: il task fermo in attesa della risposta.
+public enum CardKind { Single, Multiple, Text }
+public enum CardStatus { Open, Answered, Expired }
+
+public sealed record ActionCardDto(long Id, int ChannelId, long MessageId, int? TaskId, string Author, string Question, CardKind Kind,
+    List<string> Options, bool AllowOther, string? Audience, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt, CardStatus Status,
+    string? AnsweredBy = null, DateTimeOffset? AnsweredAt = null, List<string>? Selected = null, string? Other = null);
+
+// Selected: le opzioni scelte (testo esatto); Other: il testo libero ("Altro" o la risposta di una card Text).
+public sealed record CardAnswerRequest(List<string>? Selected, string? Other);
+
+// Un solo tipo di evento in tempo reale: Kind = "channel" | "message" | "task" | "card" | "typing" | "agents" | "resync".
 // "message" arriva per ogni canale che l'utente vede (una volta sola): quello osservato lo mostra, gli altri aggiornano i badge dei non letti.
 // "typing": Agent = chi sta scrivendo/lavorando, Human = true se è una persona. "agents": cambiati gli agenti del canale.
+// "card": action card creata o risposta, solo per il canale osservato (come "task").
 // "resync" lo genera il client dopo una riconnessione lunga: la pagina recupera i messaggi persi.
 public sealed record WorkspaceEvent(string Kind, int ChannelId, MessageDto? Message = null, TaskDto? Task = null,
-    ChannelDto? Channel = null, string? Agent = null, bool Typing = false, bool Human = false);
+    ChannelDto? Channel = null, string? Agent = null, bool Typing = false, bool Human = false, ActionCardDto? Card = null);
 
 // Replay dopo una disconnessione: i messaggi con Id > AfterId. Reset = il buco supera l'orizzonte, ricaricare da capo.
 public sealed record ReplayDto(List<MessageDto> Messages, bool Reset);
@@ -103,6 +117,9 @@ public interface IWorkspaceClient
     Task<TaskDto> CreateTaskFromMessageAsync(int channelId, long messageId); // lo prende l'agente menzionato (o l'unico del canale)
     Task<TaskDto> SendAsTaskAsync(int channelId, string text);              // "Come task": messaggio e task insieme
     Task SetTaskStatusAsync(int taskId, WorkStatus status);
+    Task<List<ActionCardDto>> GetCardsAsync(int channelId);
+    // ArgumentException se la risposta non è valida, la card è già risposta o scaduta; UnauthorizedAccessException se non tocca a te.
+    Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer);
     Task<List<string>> GetAgentsAsync();
     Task<Dictionary<string, string>> GetAgentIconsAsync(); // nome agente -> SVG quadrato (da mostrare solo come <img>)
 }

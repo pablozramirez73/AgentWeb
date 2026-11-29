@@ -205,3 +205,21 @@
     font-weight: 560;
 }
 .mention-menu li:first-child button, .mention-menu button:hover, .mention-menu button:focus-visible { background: var(--surface-2); }
+
+/* Action card: la domanda è il testo del messaggio, la scheda raccoglie la risposta. */
+.qcard { margin-top: .45rem; border: 1px solid var(--border); background: var(--surface); border-radius: var(--radius-sm);
+    padding: .55rem .7rem; max-width: 34rem; box-shadow: var(--shadow-sm); }
+.qcard-open { border-left: 3px solid var(--ink); }
+.qcard-answered { border-left: 3px solid var(--success); background: var(--surface-2); }
+.qcard-expired { border-left: 3px solid var(--border-strong); opacity: .75; }
+.qcard-form { display: flex; flex-direction: column; gap: .45rem; }
+.qcard-options { display: flex; flex-direction: column; gap: .25rem; margin: 0; padding: 0; border: 0; }
+.qcard-readonly { list-style: none; color: var(--text-2); font-size: .9rem; }
+.qcard-readonly li::before { content: "○ "; color: var(--muted); }
+.qcard-option { display: flex; align-items: center; gap: .5rem; padding: .3rem .45rem; border-radius: 6px; cursor: pointer; font-size: .92rem; }
+.qcard-option:hover { background: var(--ink-soft); }
+.qcard-option .form-check-input { margin: 0; flex: none; }
+.qcard-row { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.qcard-answer { display: flex; gap: .45rem; font-weight: 600; color: var(--text); }
+.qcard-check { color: var(--success); }
+.qcard-meta { font-size: .78rem; color: var(--muted); }

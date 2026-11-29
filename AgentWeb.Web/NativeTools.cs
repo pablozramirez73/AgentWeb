@@ -58,6 +58,34 @@ public sealed class NativeTools(WorkspaceStore ws, MemoryStore memory, SafeFetch
                 "create_task", "Crea un task nel canale e lo affida a un altro agente del canale: lo svolgerà in parallelo e il risultato comparirà nel canale.");
         }
 
+        if (agent.Can(AgentTools.Ask))
+        {
+            var asked = false;
+            yield return AIFunctionFactory.Create(
+                async ([Description("La domanda, chiara e comprensibile senza altro contesto")] string question,
+                       [Description("Le risposte possibili, brevi (da 2 a 8). Vuoto per chiedere una risposta libera.")] string[]? options = null,
+                       [Description("true = si possono scegliere più opzioni")] bool multiple = false,
+                       [Description("true = oltre alle opzioni si può scrivere una risposta diversa")] bool allowOther = true,
+                       [Description("Ore a disposizione per rispondere (1-720, default 72)")] int hours = CardRules.DefaultHours) =>
+                {
+                    // Consultato da un altro agente: risponde a lui, non ferma il lavoro di altri con domande alle persone.
+                    if (call.Depth > 0) return "Stai aiutando un altro agente: non puoi fare domande alle persone, rispondigli con quello che sai.";
+                    if (asked) return "Hai già fatto una domanda: aspetta la risposta.";
+                    var kind = options is not { Length: > 0 } ? CardKind.Text : multiple ? CardKind.Multiple : CardKind.Single;
+                    try
+                    {
+                        var card = await ws.CreateCardAsync(channel, self, question, kind, options, allowOther, hours, call.TaskId, call.ThreadId);
+                        asked = true;
+                        return card.TaskId is null
+                            ? $"Domanda pubblicata nel canale (scheda #{card.Id}): chi risponde ti farà ripartire con la risposta."
+                            : $"Domanda inviata a {card.Audience} (scheda #{card.Id}). Il task aspetta la risposta: chiudi qui con una frase su cosa ti serve, senza fare il lavoro.";
+                    }
+                    catch (ArgumentException ex) { return ex.Message; }
+                },
+                "ask_question", "Fa una domanda con una scheda da compilare: scelta tra opzioni precise (una o più) o risposta libera. " +
+                                "In un task la domanda va a chi l'ha chiesto e il task si ferma finché non risponde. Una sola domanda per volta.");
+        }
+
         if (agent.Can(AgentTools.Web))
         {
             yield return AIFunctionFactory.Create(

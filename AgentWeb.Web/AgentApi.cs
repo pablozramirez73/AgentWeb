@@ -96,6 +96,8 @@ public static class AgentApi
             await s.SetStatusByUserAsync(id, b.Status, User(u));
             return Results.NoContent();
         });
+        ws.MapGet("/channels/{id:int}/cards", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetCardsAsync(id, User(u)));
+        ws.MapPost("/cards/{id:long}/answer", (long id, CardAnswerRequest b, WorkspaceStore s, ClaimsPrincipal u) => s.AnswerCardAsync(id, User(u), b));
         ws.MapGet("/agents", (WorkspaceStore s) => s.GetAgentsAsync());
         ws.MapGet("/agents/icons", (WorkspaceStore s) => s.GetAgentIconsAsync());
 

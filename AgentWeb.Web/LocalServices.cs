@@ -84,6 +84,8 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public async Task<TaskDto> SendAsTaskAsync(int channelId, string text) => await store.SendAsTaskAsync(channelId, await UserAsync(), text);
     public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest task) => await store.CreateTaskAsync(channelId, task, await UserAsync());
     public async Task SetTaskStatusAsync(int taskId, WorkStatus status) => await store.SetStatusByUserAsync(taskId, status, await UserAsync());
+    public async Task<List<ActionCardDto>> GetCardsAsync(int channelId) => await store.GetCardsAsync(channelId, await UserAsync());
+    public async Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer) => await store.AnswerCardAsync(cardId, await UserAsync(), answer);
     public Task<List<string>> GetAgentsAsync() => store.GetAgentsAsync();
     public Task<Dictionary<string, string>> GetAgentIconsAsync() => store.GetAgentIconsAsync();
 
