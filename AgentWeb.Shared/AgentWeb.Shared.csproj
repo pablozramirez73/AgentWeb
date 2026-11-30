@@ -19,6 +19,9 @@
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="11.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.Components.AI" Version="0.1.0-preview.1.26466.103" />
+    <!-- Blazorise (provider Bootstrap 5, icone Lucide): licenza commerciale, vedi BlazoriseSetup.cs. -->
+    <PackageReference Include="Blazorise.Bootstrap5" Version="2.4.4" />
+    <PackageReference Include="Blazorise.Icons.Lucide" Version="2.4.4" />
   </ItemGroup>
 
 </Project>

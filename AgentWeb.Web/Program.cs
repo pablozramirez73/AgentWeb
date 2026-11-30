@@ -51,6 +51,7 @@ if (builder.Configuration["Redis"] is { Length: > 0 } redis) signalR.AddStackExc
 
 // Device-specific services used by the AgentWeb.Shared project
 builder.Services.AddSingleton<IFormFactor, FormFactor>();
+builder.Services.AddAgentWebBlazorise(builder.Configuration[BlazoriseSetup.ProductTokenKey]); // componenti Blazorise (pagine server)
 
 // Utenti: cookie per il web, token bearer (/identity/login) per l'app MAUI.
 // Postgres. In sviluppo la stringa di connessione sta in user-secrets (dotnet user-secrets set "ConnectionStrings:Default" ...),
