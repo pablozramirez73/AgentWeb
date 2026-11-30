@@ -223,3 +223,41 @@
 .qcard-answer { display: flex; gap: .45rem; font-weight: 600; color: var(--text); }
 .qcard-check { color: var(--success); }
 .qcard-meta { font-size: .78rem; color: var(--muted); }
+
+/* Markdown dei messaggi (MessageText): paragrafi e a capo veri, quindi niente pre-wrap. */
+::deep .md { white-space: normal; }
+::deep .md > * { margin: 0; }
+::deep .md > * + * { margin-top: .45rem; }
+::deep .md ul, ::deep .md ol { padding-left: 1.35rem; }
+::deep .md .md-h { font-size: 1rem; font-weight: 700; color: var(--text); }
+::deep .md .md-code { font-family: var(--mono); font-size: .85em; background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 5px; padding: .05rem .3rem; }
+::deep .md .md-pre { font-family: var(--mono); font-size: .82rem; background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: var(--radius-sm); padding: .6rem .75rem; overflow-x: auto; white-space: pre; max-width: 100%; }
+::deep .md .md-quote { border-left: 3px solid var(--border-strong); padding-left: .65rem; color: var(--muted); }
+::deep .md a { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+
+/* Immagini allegate (AttachmentImage) */
+::deep .att-img { display: block; margin-top: .35rem; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--surface-2); overflow: hidden; max-width: min(320px, 100%); cursor: zoom-in; }
+::deep .att-img img { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
+::deep .att-img.expanded { max-width: 100%; cursor: zoom-out; }
+::deep .att-img.expanded img { max-height: 80vh; }
+::deep .att-placeholder { display: inline-block; padding: .4rem .6rem; font-size: .85rem; color: var(--muted); cursor: default; }
+
+/* Reazioni */
+.reactions { display: flex; flex-wrap: wrap; gap: .3rem; margin-top: .35rem; }
+.reaction { display: inline-flex; align-items: center; gap: .25rem; border: 1px solid var(--border); background: var(--surface);
+    border-radius: 999px; padding: .05rem .5rem; font-size: .8rem; color: var(--text-2); line-height: 1.6; }
+.reaction:hover { border-color: var(--border-strong); }
+.reaction.mine { background: var(--ink-soft); border-color: color-mix(in srgb, var(--ink) 45%, transparent); color: var(--text); font-weight: 600; }
+.reaction-palette { display: inline-flex; gap: .1rem; background: var(--surface); border: 1px solid var(--border); border-radius: 999px;
+    padding: .1rem .3rem; box-shadow: var(--shadow-sm); }
+.reaction-palette button { border: 0; background: none; font-size: 1.05rem; padding: .1rem .25rem; border-radius: 6px; line-height: 1.2; }
+.reaction-palette button:hover { background: var(--ink-soft); }
+
+/* Allega immagine nel composer */
+.attach { position: relative; overflow: hidden; align-self: center; }
+.attach ::deep input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.attach.disabled { opacity: .5; pointer-events: none; }
+.attach svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

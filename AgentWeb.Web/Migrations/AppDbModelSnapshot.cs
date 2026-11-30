@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130001301_ActionCards";
+    public override string LastMigrationId => "20261130074607_ReactionsAndAttachments";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -239,6 +239,47 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .HasDatabaseName("UserNameIndex");
 
                 b.ToTable("AspNetUsers");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.AttachmentEntity", b =>
+            {
+                b.Property<string>("Id")
+                    .HasMaxLength(32)
+                    .HasColumnType("character varying(32)");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("ContentType")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<byte[]>("Data")
+                    .IsRequired()
+                    .HasColumnType("bytea");
+
+                b.Property<string>("FileName")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<int>("Size")
+                    .HasColumnType("integer");
+
+                b.Property<string>("UploadedBy")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("ChannelId");
+
+                b.ToTable("Attachments");
             });
 
         modelBuilder.Entity("AgentWeb.Web.ChannelAgentEntity", b =>
@@ -548,6 +589,32 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.HasIndex("UserName");
 
                 b.ToTable("PushDevices");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.ReactionEntity", b =>
+            {
+                b.Property<long>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("UserName")
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<string>("Emoji")
+                    .HasMaxLength(16)
+                    .HasColumnType("character varying(16)");
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.HasKey("MessageId", "UserName", "Emoji");
+
+                b.HasIndex("ChannelId", "MessageId");
+
+                b.ToTable("Reactions");
             });
 
         modelBuilder.Entity("AgentWeb.Web.ReadCursorEntity", b =>

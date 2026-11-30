@@ -1,0 +1,43 @@
+@* Immagine allegata a un messaggio. I byte arrivano dal client del workspace (cookie sul web, token nell'app),
+   perché un <img src> verso l'API non porterebbe il token dell'app. Caricata dopo il primo render: mai nel prerender. *@
+@inject IWorkspaceClient Ws
+
+@if (src is not null)
+{
+    <button type="button" class="att-img @(expanded ? "expanded" : "")" @onclick="() => expanded = !expanded" title="@Alt" aria-label="@Alt">
+        <img src="@src" alt="@Alt" loading="lazy" />
+    </button>
+}
+else
+{
+    <span class="att-img att-placeholder" role="img" aria-label="@Alt">🖼 @(failed ? T("att.unavailable") : Alt)</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Id { get; set; } = "";
+    [Parameter] public string Alt { get; set; } = "";
+
+    // Data URL già scaricati (per sessione): rivedere un canale non riscarica le immagini. Al massimo 40, poi si svuota.
+    static readonly Dictionary<string, string> Cache = [];
+    string? src;
+    bool expanded, failed;
+
+    protected override void OnParametersSet()
+    {
+        lock (Cache) src = Cache.GetValueOrDefault(Id);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || src is not null) return;
+        try
+        {
+            var a = await Ws.GetAttachmentAsync(Id);
+            var url = $"data:{a.ContentType};base64,{Convert.ToBase64String(a.Data)}";
+            lock (Cache) { if (Cache.Count >= 40) Cache.Clear(); Cache[Id] = url; }
+            src = url;
+        }
+        catch (Exception) { failed = true; } // cancellata, canale non più visibile o rete: resta il segnaposto
+        StateHasChanged();
+    }
+}

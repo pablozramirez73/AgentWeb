@@ -81,3 +81,16 @@
     .has-selection .conversation { display: flex; }
     .conv-back { display: inline-grid; }
 }
+
+/* Markdown dei messaggi (MessageText) */
+::deep .md { white-space: normal; }
+::deep .md > * { margin: 0; }
+::deep .md > * + * { margin-top: .45rem; }
+::deep .md ul, ::deep .md ol { padding-left: 1.35rem; }
+::deep .md .md-code, ::deep .md .md-pre { font-family: var(--mono); font-size: .85em; background: var(--surface-2); border-radius: 5px; }
+::deep .md .md-code { padding: .05rem .3rem; }
+::deep .md .md-pre { padding: .6rem .75rem; overflow-x: auto; white-space: pre; }
+::deep .md .md-quote { border-left: 3px solid var(--border-strong); padding-left: .65rem; color: var(--muted); }
+::deep .md a { color: var(--ink); text-decoration: underline; }
+::deep .att-img { display: block; margin-top: .35rem; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; max-width: min(320px, 100%); }
+::deep .att-img img { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }

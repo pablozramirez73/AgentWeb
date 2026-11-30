@@ -100,11 +100,11 @@
                                 else { <span class="hash" aria-hidden="true">#</span> }
                             </span>
                             <span class="item-body">
-                                <span class="item-title">@(f.Root is { } r ? Short(r.Text, 60) : Title(f.Channel, f.With))</span>
+                                <span class="item-title">@(f.Root is { } r ? Short(MessageMarkdown.PlainText(r.Text), 60) : Title(f.Channel, f.With))</span>
                                 <span class="item-preview">
                                     @if (f.Root is not null) { <span class="item-channel">@Title(f.Channel, f.With) ·</span> }
                                     @if (f.Last.Kind == AuthorKind.Agent) { @AgentAvatar(f.Last.Author, "1.1rem") }
-                                    <strong>@Name(f.Last.Author):</strong> @Short(f.Last.Text, 90)
+                                    <strong>@Name(f.Last.Author):</strong> @Short(MessageMarkdown.PlainText(f.Last.Text), 90)
                                 </span>
                             </span>
                             <span class="item-side">
@@ -138,7 +138,7 @@
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
                 </button>
                 <div class="conv-title">
-                    <strong>@(sel.RootId is not null && conversation.FirstOrDefault() is { } root ? $"{Name(root.Author)}: {Short(root.Text, 90)}" : label)</strong>
+                    <strong>@(sel.RootId is not null && conversation.FirstOrDefault() is { } root ? $"{Name(root.Author)}: {Short(MessageMarkdown.PlainText(root.Text), 90)}" : label)</strong>
                     <span class="conv-meta">
                         @if (with is null) { <a href="channels/@sel.ChannelId">#@channelName</a> }
                         else { <span>@T(agents.Contains(with) ? "act.dmAgent" : "act.dm")</span> }
@@ -189,7 +189,7 @@
                                         <time>@m.At.ToLocalTime().ToString("dd/MM HH:mm")</time>
                                     </div>
                                 }
-                                <div class="msg-text">@m.Text</div>
+                                <MessageText Text="@m.Text" Class="msg-text" />
                             </div>
                         </article>
                     }

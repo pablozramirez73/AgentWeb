@@ -182,7 +182,8 @@ public sealed partial class PushNotifier(WorkspaceBus bus, IDbContextFactory<App
         if (e is { Kind: "message", Message: { Kind: not AuthorKind.System } m })
         {
             var mentioned = MentionRegex().Matches(m.Text).Select(x => x.Groups[1].Value.TrimEnd('.', '-')).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var body = m.Text.Length > 140 ? m.Text[..140] + "…" : m.Text;
+            var plain = MessageMarkdown.PlainText(m.Text); // niente ** né ![…](attachment:…) nella notifica
+            var body = plain.Length > 140 ? plain[..140] + "…" : plain;
             foreach (var u in users.Where(u => u.Name != m.Author))
             {
                 // La scelta fatta sulla conversazione vince su quelle dell'account.
