@@ -1,4 +1,0 @@
-/* Switch di Blazorise: interruttore a sinistra, testo su due righe accanto (come il <label> originale). */
-.toggle ::deep .form-switch { display: flex; gap: 1rem; align-items: flex-start; margin: 0; padding-left: 0; }
-.toggle ::deep .form-switch .form-check-input { float: none; flex-shrink: 0; margin: .25rem 0 0; }
-.toggle ::deep .form-switch .form-check-label { cursor: pointer; }

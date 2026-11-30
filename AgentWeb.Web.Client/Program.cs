@@ -1,4 +1,3 @@
-using AgentWeb.Shared.Services;
 using AgentWeb.Shared.Workspace;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
@@ -16,7 +15,6 @@ builder.Services.AddScoped<IChatClient>(sp => new AGUI.Client.AGUIChatClient(new
 builder.Services.AddScoped<IWorkspaceClient>(sp => new RemoteWorkspaceClient(sp.GetRequiredService<HttpClient>()));
 builder.Services.AddScoped<IAccountClient>(sp => new RemoteAccountClient(sp.GetRequiredService<HttpClient>()));
 builder.Services.AddScoped<AgentWeb.Shared.Services.IDevicePush, AgentWeb.Shared.Services.BrowserPush>();
-builder.Services.AddAgentWebBlazorise(builder.Configuration[BlazoriseSetup.ProductTokenKey]); // pagine WebAssembly
 
 // Lingua dell'installazione: la decide il server.
 using (var probe = new HttpClient { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress), Timeout = TimeSpan.FromSeconds(5) })

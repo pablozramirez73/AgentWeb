@@ -47,7 +47,6 @@ public static class MauiProgram
 #endif
 
         builder.Services.AddMauiBlazorWebView();
-        builder.Services.AddAgentWebBlazorise(productToken: null); // senza token: Blazorise in valutazione (vedi BlazoriseSetup)
 
 #if DEBUG
         builder.Services.AddBlazorWebViewDeveloperTools();

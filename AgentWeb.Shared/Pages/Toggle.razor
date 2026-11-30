@@ -1,11 +1,11 @@
-@* Interruttore con etichetta e spiegazione (pagina Notifiche). Pilota Blazorise: Switch produce lo stesso markup
-   Bootstrap (form-check form-switch) già stilizzato dai token di app.css; Toggle.razor.css ne ricrea l'impaginazione. *@
-<div class="toggle">
-    <Switch TValue="bool" Value="@Value" ValueChanged="@Changed">
+@* Interruttore con etichetta e spiegazione (pagina Notifiche). *@
+<label class="form-check form-switch d-flex gap-3 align-items-start m-0 ps-0">
+    <input class="form-check-input ms-0 mt-1 flex-shrink-0" type="checkbox" role="switch" checked="@Value" @onchange="e => Changed.InvokeAsync(e.Value is true)" />
+    <span>
         <span class="d-block fw-semibold">@Label</span>
         <span class="d-block text-muted small">@Hint</span>
-    </Switch>
-</div>
+    </span>
+</label>
 
 @code {
     [Parameter, EditorRequired] public string Label { get; set; } = "";
