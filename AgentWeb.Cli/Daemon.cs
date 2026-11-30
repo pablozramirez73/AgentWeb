@@ -17,6 +17,9 @@ namespace AgentWeb.Cli;
 // Isolamento vero: con lo stesso utente del sistema il runtime potrebbe leggere ~/.config/agentweb/credentials.json.
 // --as-user UTENTE lo avvia come un altro utente (sudo -n -u UTENTE), che quel file non può leggerlo. Serve una regola sudoers
 // senza password solo verso quell'utente, es.:  tu ALL=(agentweb-runner) NOPASSWD: ALL
+// Segreti: il computer ha una chiave P-256 (daemon-key.pem, 0600) e manda al server solo la pubblica. I valori che le persone
+// inseriscono nelle schede "segreto" arrivano cifrati per lei, si aprono qui e restano in daemon-secrets.json (0600);
+// il runtime li riceve come variabili d'ambiente, solo quelli del suo agente. Con --as-user sudo azzera l'ambiente: niente segreti.
 public static class Daemon
 {
     public sealed record Runtime(string Name, string File, List<string> Args);
@@ -39,8 +42,10 @@ public static class Daemon
         var byName = runtimes.ToDictionary(r => r.Name, StringComparer.OrdinalIgnoreCase);
         var done = new ConcurrentDictionary<string, DaemonResult>(); // consegne già eseguite: una riconsegna non rilancia il runtime
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(env.Cancel);
+        using var key = DaemonKeys.LoadOrCreate(env.ConfigDir);
+        var secrets = new Secrets(key, DaemonKeys.Public(key), new SecretVault(env.ConfigDir));
         env.Err.WriteLine(T(asUser is null ? "daemon.listening" : "daemon.listeningAs", machine, api.UserName, api.Server, string.Join(", ", byName.Keys), asUser));
-        return await RunWorkersAsync(api, env, byName, done, stop, machine, passEnv, parallel, asUser);
+        return await RunWorkersAsync(api, env, byName, done, stop, machine, passEnv, parallel, asUser, secrets);
     }
 
     // Errori d'uso prima di qualsiasi richiesta al server (anche da `daemon install`).
@@ -55,8 +60,30 @@ public static class Daemon
             throw new CliException(T("daemon.noAgentwebVars", bad), ExitCodes.Usage);
     }
 
+    sealed record Secrets(System.Security.Cryptography.ECDiffieHellman Key, DaemonKey Public, SecretVault Vault);
+
+    // Scarica i segreti cifrati per questo computer, li apre e li salva; poi conferma, così il server cancella il testo cifrato.
+    // Un segreto che non si apre (chiave cambiata, dati alterati) si conferma con l'errore: chi l'ha inviato lo vede nel thread.
+    static async Task SyncSecretsAsync(ApiClient api, CliEnvironment env, Secrets s, CancellationToken ct)
+    {
+        using var r = await api.SendRawAsync(HttpMethod.Get, "api/daemon/secrets", null, ct);
+        if (!r.IsSuccessStatusCode) return; // server vecchio (404) o rete: si riprova alla prossima consegna
+        foreach (var secret in await r.Content.ReadFromJsonAsync<List<SealedSecretDto>>(CliJson.Options, ct) ?? [])
+        {
+            string? error = null;
+            try
+            {
+                if (!SecretVault.ValidName(secret.Name)) throw new System.Security.Cryptography.CryptographicException(T("daemon.secretName", secret.Name));
+                s.Vault.Set(secret.Agent, secret.Name, Jwe.Open(s.Key, secret.Jwe));
+                env.Err.WriteLine(T("daemon.secretSaved", secret.Name, secret.Agent)); // mai il valore
+            }
+            catch (System.Security.Cryptography.CryptographicException ex) { error = ex.Message; }
+            (await api.SendRawAsync(HttpMethod.Post, $"api/daemon/secrets/{secret.Id}/ack", new SecretAckRequest(error), ct)).Dispose();
+        }
+    }
+
     static async Task<int> RunWorkersAsync(ApiClient api, CliEnvironment env, Dictionary<string, Runtime> byName, ConcurrentDictionary<string, DaemonResult> done,
-        CancellationTokenSource stop, string machine, List<string> passEnv, int parallel, string? asUser)
+        CancellationTokenSource stop, string machine, List<string> passEnv, int parallel, string? asUser, Secrets secrets)
     {
 
         async Task Worker()
@@ -64,7 +91,7 @@ public static class Daemon
             while (!stop.IsCancellationRequested)
             {
                 HttpResponseMessage r;
-                try { r = await api.SendRawAsync(HttpMethod.Post, "api/daemon/poll", new DaemonPollRequest(machine, [.. byName.Keys]), stop.Token); }
+                try { r = await api.SendRawAsync(HttpMethod.Post, "api/daemon/poll", new DaemonPollRequest(machine, [.. byName.Keys], secrets.Public), stop.Token); }
                 // Anche il timeout di HttpClient (TaskCanceledException senza stop): è rete lenta, non uno spegnimento.
                 catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException && !stop.IsCancellationRequested)
                 {
@@ -84,7 +111,10 @@ public static class Daemon
                 env.Err.WriteLine($"daemon: → {d.Id[..8]} {d.Runtime}"); // mai il prompt nei log
                 if (!done.TryGetValue(d.Id, out var result))
                 {
-                    result = byName.TryGetValue(d.Runtime, out var rt) ? await ExecuteAsync(api, env, rt, d, passEnv, asUser, stop.Token)
+                    // Prima di eseguire: i segreti appena inviati (la risposta che ha fatto ripartire questo lavoro) devono esserci già.
+                    try { await SyncSecretsAsync(api, env, secrets, stop.Token); }
+                    catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException && !stop.IsCancellationRequested) { }
+                    result = byName.TryGetValue(d.Runtime, out var rt) ? await ExecuteAsync(api, env, rt, d, passEnv, asUser, secrets.Vault.For(d.Agent), stop.Token)
                         : new(null, T("daemon.runtimeMissing", d.Runtime));
                     done[d.Id] = result;
                     if (done.Count > 1000) done.Clear(); // basta ricordare le ultime
@@ -112,7 +142,7 @@ public static class Daemon
     // Esegue il runtime con ambiente ripulito; ogni DaemonHeartbeat conferma al server che la consegna è ancora in corso.
     // 404 sull'heartbeat = consegna annullata o riassegnata: il processo viene terminato.
     // Nessuna shell: comando e argomenti passano come lista. Ambiente ripulito; con asUser lo ripulisce anche sudo (env_reset).
-    public static ProcessStartInfo StartInfo(Runtime rt, IEnumerable<string> passEnv, string? asUser)
+    public static ProcessStartInfo StartInfo(Runtime rt, IEnumerable<string> passEnv, string? asUser, IReadOnlyDictionary<string, string>? secrets = null)
     {
         var psi = new ProcessStartInfo(asUser is null ? rt.File : "/usr/bin/sudo")
         {
@@ -124,6 +154,8 @@ public static class Daemon
         psi.Environment.Clear();
         foreach (var name in SafeEnv.Concat(passEnv))
             if (Environment.GetEnvironmentVariable(name) is { } v) psi.Environment[name] = v;
+        // I segreti dell'agente vincono sulle variabili di sistema con lo stesso nome; con asUser sudo li toglierebbe comunque.
+        if (asUser is null) foreach (var (name, value) in secrets ?? new Dictionary<string, string>()) psi.Environment[name] = value;
         return psi;
     }
 
@@ -145,10 +177,12 @@ public static class Daemon
         try { process.Kill(entireProcessTree: true); } catch (Exception) { }
     }
 
-    static async Task<DaemonResult> ExecuteAsync(ApiClient api, CliEnvironment env, Runtime rt, DaemonDelivery d, List<string> passEnv, string? asUser, CancellationToken stop)
+    static async Task<DaemonResult> ExecuteAsync(ApiClient api, CliEnvironment env, Runtime rt, DaemonDelivery d, List<string> passEnv, string? asUser,
+        IReadOnlyDictionary<string, string> secrets, CancellationToken stop)
     {
         using var run = CancellationTokenSource.CreateLinkedTokenSource(stop);
-        using var process = new Process { StartInfo = StartInfo(rt, passEnv, asUser) };
+        if (asUser is not null && secrets.Count > 0) env.Err.WriteLine(T("daemon.secretsAsUser", d.Agent));
+        using var process = new Process { StartInfo = StartInfo(rt, passEnv, asUser, secrets) };
         try { process.Start(); }
         catch (Exception ex) { return new(null, T("daemon.cannotStart", rt.File, ex.Message)); }
         // Fuori dal callback: Cancel() esegue le registrazioni in fila, e il kill via sudo può attendere fino a 5 s per processo.

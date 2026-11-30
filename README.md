@@ -2,6 +2,8 @@
 
 Workspace di canali, messaggi, task e agenti (web Blazor, app MAUI, CLI `agentweb`).
 
+Interfaccia: sistema visivo "Pastel Pop & Bubbly Bento". Token, raggi e classi riutilizzabili sono in [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md).
+
 ## Collegare Claude Code al server MCP di AgentWeb
 
 AgentWeb espone un server MCP su `/mcp` (`AgentWeb.Web/Program.cs`, tool in `AgentWeb.Web/McpTools.cs`):

@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130074607_ReactionsAndAttachments";
+    public override string LastMigrationId => "20261130080744_DaemonSecrets";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -62,11 +62,26 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset>("CreatedAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<DateTimeOffset?>("DeliveredAt")
+                    .HasColumnType("timestamp with time zone");
+
                 b.Property<DateTimeOffset?>("ExpiresAt")
                     .HasColumnType("timestamp with time zone");
 
+                b.Property<string>("KeyX")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<string>("KeyY")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
                 b.Property<int>("Kind")
                     .HasColumnType("integer");
+
+                b.Property<string>("Machine")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
 
                 b.Property<long>("MessageId")
                     .HasColumnType("bigint");
@@ -84,6 +99,18 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .HasMaxLength(500)
                     .HasColumnType("character varying(500)");
 
+                b.Property<string>("RecipientOwner")
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<string>("Sealed")
+                    .HasMaxLength(8192)
+                    .HasColumnType("character varying(8192)");
+
+                b.Property<string>("SecretName")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
                 b.PrimitiveCollection<List<string>>("Selected")
                     .HasColumnType("text[]");
 
@@ -99,6 +126,9 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
                 b.HasIndex("TaskId")
                     .HasFilter("\"TaskId\" IS NOT NULL");
+
+                b.HasIndex("RecipientOwner", "KeyX")
+                    .HasFilter("\"Sealed\" IS NOT NULL");
 
                 b.ToTable("ActionCards");
             });
@@ -374,6 +404,9 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.Property<string>("Id")
                     .HasColumnType("text");
 
+                b.Property<string>("Agent")
+                    .HasColumnType("text");
+
                 b.Property<int>("Attempts")
                     .HasColumnType("integer");
 
@@ -421,6 +454,14 @@ partial class AppDbModelSnapshot : ModelSnapshot
             {
                 b.Property<string>("Sid")
                     .HasColumnType("text");
+
+                b.Property<string>("KeyX")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
+
+                b.Property<string>("KeyY")
+                    .HasMaxLength(64)
+                    .HasColumnType("character varying(64)");
 
                 b.Property<DateTimeOffset>("LastSeen")
                     .HasColumnType("timestamp with time zone");

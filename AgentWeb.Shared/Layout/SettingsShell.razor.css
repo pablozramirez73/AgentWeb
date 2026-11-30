@@ -1,20 +1,30 @@
-.settings-shell { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 2rem; align-items: start; }
-.settings-nav { position: sticky; top: 1rem; display: flex; flex-direction: column; gap: .15rem; }
-.settings-search { display: flex; align-items: center; gap: .5rem; padding: .5rem .75rem; margin-bottom: .75rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); }
-.settings-search:focus-within { border-color: var(--border-strong); box-shadow: 0 0 0 3px var(--focus); }
-.settings-search svg { width: 1rem; height: 1rem; flex: 0 0 auto; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+/* Impostazioni: due card bento affiancate (menu e sezione); su telefono il menu diventa una riga di pillole scorrevole. */
+.settings-shell { display: grid; grid-template-columns: 272px minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.settings-nav {
+    position: sticky; top: 5rem; display: flex; flex-direction: column; gap: .2rem;
+    padding: .9rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow);
+}
+/* Concentrico: card 28px − padding 14px ≈ 14px… arrotondato alla pillola per gli elementi interni */
+.settings-search { display: flex; align-items: center; gap: .5rem; padding: .55rem .9rem; margin-bottom: .6rem; background: var(--surface-2); border: 1.5px solid transparent; border-radius: var(--pill); transition: border-color .2s var(--ease), box-shadow .2s var(--ease), background-color .2s var(--ease); }
+.settings-search:focus-within { background: var(--surface); border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus); }
+.settings-search svg { width: 1rem; height: 1rem; flex: 0 0 auto; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
 .settings-search input { border: 0; outline: 0; background: transparent; width: 100%; font-size: .9rem; color: var(--text); }
-.settings-group { margin: .9rem 0 .25rem; padding: 0 .75rem; color: var(--muted); font-size: .78rem; font-weight: 600; }
-::deep .settings-item { display: flex; align-items: center; gap: .65rem; padding: .5rem .75rem; border-radius: var(--radius-sm); color: var(--text); text-decoration: none; font-size: .92rem; transition: background-color .15s var(--ease); }
-::deep .settings-item:hover { background: var(--surface-2); }
-::deep .settings-item.active { background: var(--ink); color: var(--ink-contrast); font-weight: 600; }
-::deep .settings-item svg { width: 1.1rem; height: 1.1rem; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.settings-title { font-family: var(--font-display); font-size: 1.35rem; font-weight: 650; margin: 0 0 1.25rem; padding-bottom: .9rem; border-bottom: 1px solid var(--border); }
+.settings-group { margin: .9rem 0 .25rem; padding: 0 .85rem; color: var(--muted); font-size: .72rem; font-weight: 750; text-transform: uppercase; letter-spacing: .07em; }
+::deep .settings-item { display: flex; align-items: center; gap: .65rem; padding: .55rem .85rem; border-radius: var(--pill); color: var(--text-2); text-decoration: none; font-size: .92rem; font-weight: 600; transition: background-color .2s var(--ease), color .2s var(--ease), transform .35s var(--spring); }
+::deep .settings-item:hover { background: var(--surface-2); color: var(--text); transform: translateX(3px); }
+::deep .settings-item:active { transform: scale(.96); }
+::deep .settings-item.active { background: var(--ink); color: var(--ink-contrast); font-weight: 700; box-shadow: 0 10px 22px -10px color-mix(in srgb, var(--ink) 75%, transparent); }
+::deep .settings-item svg { width: 1.1rem; height: 1.1rem; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.settings-title { font-family: var(--font-display); font-size: 1.5rem; font-weight: 800; letter-spacing: -.02em; margin: 0 0 1.25rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
 
-/* Telefono: il menu diventa una riga di schede scorrevole sopra la sezione. */
 @media (max-width: 760px) {
     .settings-shell { grid-template-columns: 1fr; gap: 1rem; }
-    .settings-nav { position: static; flex-direction: row; overflow-x: auto; gap: .35rem; }
+    .settings-nav { position: static; flex-direction: row; overflow-x: auto; gap: .35rem; padding: .5rem; border-radius: var(--pill); }
     .settings-search, .settings-group { display: none; }
-    ::deep .settings-item { white-space: nowrap; border: 1px solid var(--border); }
+    ::deep .settings-item { white-space: nowrap; }
 }
+
+/* La sezione è la card grande; le card delle pagine dentro diventano pannelli annidati (raggio concentrico 20px, senza ombra). */
+.settings-body { min-width: 0; padding: 1.75rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.settings-body ::deep .card { --bs-card-border-radius: var(--radius); --bs-card-inner-border-radius: calc(var(--radius) - 1px); box-shadow: none; background: color-mix(in srgb, var(--surface-2) 35%, var(--surface)); }
+@media (max-width: 760px) { .settings-body { padding: 1.15rem; border-radius: var(--radius); } }

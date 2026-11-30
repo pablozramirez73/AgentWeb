@@ -120,12 +120,16 @@ public sealed partial class WorkspaceStore
         if (card.Audience is { } who && who != user) throw new UnauthorizedAccessException(T("card.err.notForYou", who));
         var now = DateTimeOffset.UtcNow;
         EnsureOpen(card, now);
-        var (selected, other) = CardRules.ValidateAnswer(card.Kind, card.Options, card.AllowOther, answer);
+        // Segreto: arriva già cifrato dal browser; qui si controlla solo la forma. Opzioni e testo libero non esistono.
+        List<string> selected = [];
+        string? other = null, sealedValue = null;
+        if (card.Kind == CardKind.Secret) { SecretRules.CheckJwe(answer.Sealed); sealedValue = answer.Sealed; }
+        else (selected, other) = CardRules.ValidateAnswer(card.Kind, card.Options, card.AllowOther, answer);
 
         // Condizionato a "ancora aperta": due risposte insieme (due persone, doppio clic) -> ne passa una sola.
         var changed = await db.ActionCards.Where(c => c.Id == cardId && c.AnsweredBy == null && (c.ExpiresAt == null || c.ExpiresAt > now))
             .ExecuteUpdateAsync(u => u.SetProperty(c => c.AnsweredBy, user).SetProperty(c => c.AnsweredAt, now)
-                .SetProperty(c => c.Selected, selected).SetProperty(c => c.Other, other));
+                .SetProperty(c => c.Selected, selected).SetProperty(c => c.Other, other).SetProperty(c => c.Sealed, sealedValue));
         if (changed == 0) EnsureOpen(await db.ActionCards.AsNoTracking().SingleAsync(c => c.Id == cardId), now);
 
         card.AnsweredBy = user; card.AnsweredAt = now; card.Selected = selected; card.Other = other;
@@ -135,7 +139,8 @@ public sealed partial class WorkspaceStore
         // La risposta resta anche come messaggio nel thread della domanda: storico leggibile e contesto per l'agente.
         // NoMentions: chi deve ripartire lo decide la card, non le @menzioni del testo.
         var root = await db.Messages.Where(m => m.Id == card.MessageId).Select(m => (long?)(m.ParentId ?? m.Id)).FirstOrDefaultAsync() ?? card.MessageId;
-        var reply = await PostAsync(card.ChannelId, user, AuthorKind.User, CardRules.Describe(card.Question, selected, other), NoMentions, parentId: root);
+        var text = card.Kind == CardKind.Secret ? T("secret.sent", card.SecretName, card.Machine) : CardRules.Describe(card.Question, selected, other);
+        var reply = await PostAsync(card.ChannelId, user, AuthorKind.User, text, NoMentions, parentId: root);
 
         var inChannel = await ChannelAgentNamesAsync(card.ChannelId);
         if (card.TaskId is { } taskId)
@@ -163,7 +168,9 @@ public sealed partial class WorkspaceStore
     {
         await using var db = await dbf.CreateDbContextAsync();
         var answered = await db.ActionCards.AsNoTracking().Where(c => c.TaskId == taskId && c.AnsweredBy != null).OrderBy(c => c.Id).ToListAsync();
-        return string.Join("\n", answered.Select(c => $"- «{c.Question}» → {string.Join("; ", (c.Selected ?? []).Concat(c.Other is null ? [] : [c.Other]))} (da {c.AnsweredBy})"));
+        return string.Join("\n", answered.Select(c => c.Kind == CardKind.Secret
+            ? $"- «{c.Question}» → {T("secret.inEnv", c.SecretName)} (da {c.AnsweredBy})" // il valore non c'è: è nel runtime come variabile d'ambiente
+            : $"- «{c.Question}» → {string.Join("; ", (c.Selected ?? []).Concat(c.Other is null ? [] : [c.Other]))} (da {c.AnsweredBy})"));
     }
 
     static void EnsureOpen(ActionCardEntity card, DateTimeOffset now)
@@ -176,5 +183,6 @@ public sealed partial class WorkspaceStore
     }
 
     static ActionCardDto ToDto(ActionCardEntity c, DateTimeOffset now) => new(c.Id, c.ChannelId, c.MessageId, c.TaskId, c.Author, c.Question, c.Kind,
-        c.Options, c.AllowOther, c.Audience, c.CreatedAt, c.ExpiresAt, CardRules.StatusOf(c, now), c.AnsweredBy, c.AnsweredAt, c.Selected, c.Other);
+        c.Options, c.AllowOther, c.Audience, c.CreatedAt, c.ExpiresAt, CardRules.StatusOf(c, now), c.AnsweredBy, c.AnsweredAt, c.Selected, c.Other,
+        c.SecretName, c.Machine, c.KeyX, c.KeyY); // mai Sealed: il testo cifrato va solo al daemon
 }

@@ -118,6 +118,7 @@ public sealed class DaemonDeliveryEntity
     public string Id { get; set; } = "";
     public string Owner { get; set; } = "";   // minuscolo
     public string Runtime { get; set; } = ""; // minuscolo
+    public string? Agent { get; set; }        // per quale agente: il daemon gli passa solo i suoi segreti
     public string Prompt { get; set; } = "";
     public string? Sid { get; set; }          // sessione del daemon che l'ha presa (null = in coda)
     public DateTimeOffset? LeaseUntil { get; set; }
@@ -137,6 +138,8 @@ public sealed class DaemonMachineEntity
     public string Name { get; set; } = "";
     public List<string> Runtimes { get; set; } = [];
     public DateTimeOffset LastSeen { get; set; }
+    public string? KeyX { get; set; } // chiave pubblica P-256 del computer (base64url): i segreti dei suoi agenti si cifrano per lei
+    public string? KeyY { get; set; }
 }
 
 // Una riga per login (cookie web o token app): la revoca ha effetto alla richiesta successiva.
@@ -187,6 +190,15 @@ public sealed class ActionCardEntity
     public DateTimeOffset? AnsweredAt { get; set; }
     public List<string>? Selected { get; set; }
     public string? Other { get; set; }
+    // Solo Kind = Secret: per quale variabile, per quale computer (utente e chiave pubblica del computer al momento della domanda),
+    // il valore cifrato dal browser finché il daemon non conferma di averlo ricevuto (poi null: il server non lo conserva).
+    public string? SecretName { get; set; }
+    public string? RecipientOwner { get; set; } // utente del computer (minuscolo): con KeyX individua il destinatario
+    public string? Machine { get; set; }
+    public string? KeyX { get; set; }
+    public string? KeyY { get; set; }
+    public string? Sealed { get; set; }
+    public DateTimeOffset? DeliveredAt { get; set; }
 }
 
 // Storico dei lavori degli agenti (pagina Statistiche): durata, esito e token usati. Token a 0 quando il provider non li riporta (es. daemon).
@@ -297,6 +309,16 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<ActionCardEntity>().Property(c => c.Audience).HasMaxLength(256);
         b.Entity<ActionCardEntity>().Property(c => c.AnsweredBy).HasMaxLength(256);
         b.Entity<ActionCardEntity>().Property(c => c.Other).HasMaxLength(CardRules.MaxOther);
+        b.Entity<ActionCardEntity>().Property(c => c.SecretName).HasMaxLength(64);
+        b.Entity<ActionCardEntity>().Property(c => c.RecipientOwner).HasMaxLength(256);
+        b.Entity<ActionCardEntity>().Property(c => c.Machine).HasMaxLength(100);
+        b.Entity<ActionCardEntity>().Property(c => c.KeyX).HasMaxLength(64);
+        b.Entity<ActionCardEntity>().Property(c => c.KeyY).HasMaxLength(64);
+        b.Entity<ActionCardEntity>().Property(c => c.Sealed).HasMaxLength(SecretRules.MaxJwe);
+        // Segreti da consegnare a un computer: il daemon li chiede per la sua sessione.
+        b.Entity<ActionCardEntity>().HasIndex(c => new { c.RecipientOwner, c.KeyX }).HasFilter("\"Sealed\" IS NOT NULL");
+        b.Entity<DaemonMachineEntity>().Property(m => m.KeyX).HasMaxLength(64);
+        b.Entity<DaemonMachineEntity>().Property(m => m.KeyY).HasMaxLength(64);
         b.Entity<ReactionEntity>().HasKey(r => new { r.MessageId, r.UserName, r.Emoji });
         b.Entity<ReactionEntity>().HasIndex(r => new { r.ChannelId, r.MessageId });
         b.Entity<ReactionEntity>().Property(r => r.UserName).HasMaxLength(256);

@@ -1,5 +1,6 @@
+/* Guscio "bento": su desktop la navigazione è un pannello bianco che fluttua sul cielo pastello, con margine
+   attorno e angoli da 28px; il contenuto respira accanto. Su telefono il pannello diventa una barra in alto. */
 .shell {
-    --sidebar-bg: linear-gradient(165deg, #5b2be0 0%, #7c3aed 45%, #db2777 100%);
     display: flex;
     flex-direction: column;
     min-height: 100vh;
@@ -13,46 +14,48 @@
     flex-direction: column;
 }
 
-/* Intestazione: vetro smerigliato che lascia intravedere il contenuto che scorre sotto */
+/* Intestazione: vetro smerigliato chiaro, senza bordo duro */
 .topbar {
     position: sticky;
     top: 0;
     z-index: 5;
-    height: 3.5rem;
+    height: 4rem;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 1rem;
-    padding: 0 1.5rem;
-    background: color-mix(in srgb, var(--bg) 78%, transparent);
-    -webkit-backdrop-filter: saturate(160%) blur(14px);
-    backdrop-filter: saturate(160%) blur(14px);
-    border-bottom: 1px solid var(--border);
+    padding: 0 1.75rem;
+    background: color-mix(in srgb, var(--bg) 72%, transparent);
+    -webkit-backdrop-filter: saturate(170%) blur(16px);
+    backdrop-filter: saturate(170%) blur(16px);
 }
 
 .content {
     flex: 1;
     width: 100%;
-    max-width: 1180px;
+    max-width: 1240px;
     margin: 0 auto;
-    padding: 1.75rem 1.5rem 3rem;
+    padding: 1rem 1.75rem 3rem;
 }
 
 @media (min-width: 768px) {
     .shell { flex-direction: row; }
 
     .sidebar {
-        width: 248px;
-        flex: 0 0 248px;
-        height: 100vh;
-        height: 100dvh;
+        width: 264px;
+        flex: 0 0 264px;
+        height: calc(100dvh - 2rem);
         position: sticky;
-        top: 0;
-        background: var(--sidebar-bg);
-        box-shadow: 4px 0 24px -12px rgb(60 20 160 / .5);
+        top: 1rem;
+        margin: 1rem 0 1rem 1rem;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow);
+        overflow: hidden;
     }
 
-    .content { padding: 2.25rem 2.5rem 3.5rem; }
+    .content { padding: .75rem 2.5rem 3.5rem; }
 }
 
 @media (max-width: 767.98px) {
@@ -60,9 +63,15 @@
         position: sticky;
         top: 0;
         z-index: 10;
-        background: var(--sidebar-bg);
+        margin: .5rem .5rem 0;
+        background: color-mix(in srgb, var(--surface) 92%, transparent);
+        -webkit-backdrop-filter: saturate(170%) blur(16px);
+        backdrop-filter: saturate(170%) blur(16px);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow);
     }
 
-    .topbar { position: static; padding: 0 1rem; height: 3rem; }
-    .content { padding: 1.25rem 1rem 2.5rem; }
+    .topbar { position: static; padding: 0 1rem; height: 3.25rem; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
+    .content { padding: .5rem 1rem 2.5rem; }
 }

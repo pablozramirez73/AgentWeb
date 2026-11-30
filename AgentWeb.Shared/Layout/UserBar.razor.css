@@ -1,14 +1,20 @@
+/* Utente in alto a destra: una pillola bianca con avatar, nome e uscita. */
 .userbar {
     display: flex;
     align-items: center;
-    gap: .6rem;
+    gap: .55rem;
     min-width: 0;
+    padding: .25rem .3rem .25rem .3rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--pill);
+    box-shadow: var(--shadow-sm);
 }
 
 .userbar-name {
     font-size: .875rem;
-    font-weight: 540;
-    color: var(--text-2);
+    font-weight: 650;
+    color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -19,8 +25,8 @@
     display: inline-flex;
     align-items: center;
     gap: .35rem;
-    padding-left: .5rem;
-    padding-right: .5rem;
+    padding: .35rem .8rem;
+    border-radius: var(--pill);
 }
 
 .userbar svg {
@@ -28,7 +34,7 @@
     height: 1rem;
     fill: none;
     stroke: currentColor;
-    stroke-width: 1.8;
+    stroke-width: 2;
     stroke-linecap: round;
     stroke-linejoin: round;
 }
