@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentWeb.Web.Migrations;
 
 [DbContext(typeof(AppDb))]
-[Migration("20261129233905_ActionCards")]
-partial class _20261129233905_ActionCards
+[Migration("20261126095208_MessagesChannelIdIndex")]
+partial class _20261126095208_MessagesChannelIdIndex
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -27,7 +27,7 @@ partial class _20261129233905_ActionCards
         NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-        modelBuilder.Entity("AgentWeb.Web.ActionCardEntity", b =>
+        modelBuilder.Entity("AgentWeb.Web.AgentRunEntity", b =>
             {
                 var id = b.Property<long>("Id")
                     .ValueGeneratedOnAdd()
@@ -35,21 +35,7 @@ partial class _20261129233905_ActionCards
 
                 NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
 
-                b.Property<bool>("AllowOther")
-                    .HasColumnType("boolean");
-
-                b.Property<DateTimeOffset?>("AnsweredAt")
-                    .HasColumnType("timestamp with time zone");
-
-                b.Property<string>("AnsweredBy")
-                    .HasMaxLength(256)
-                    .HasColumnType("character varying(256)");
-
-                b.Property<string>("Audience")
-                    .HasMaxLength(256)
-                    .HasColumnType("character varying(256)");
-
-                b.Property<string>("Author")
+                b.Property<string>("Agent")
                     .IsRequired()
                     .HasMaxLength(100)
                     .HasColumnType("character varying(100)");
@@ -57,48 +43,36 @@ partial class _20261129233905_ActionCards
                 b.Property<int>("ChannelId")
                     .HasColumnType("integer");
 
-                b.Property<DateTimeOffset>("CreatedAt")
-                    .HasColumnType("timestamp with time zone");
+                b.Property<string>("Error")
+                    .HasMaxLength(2000)
+                    .HasColumnType("character varying(2000)");
 
-                b.Property<DateTimeOffset?>("ExpiresAt")
-                    .HasColumnType("timestamp with time zone");
-
-                b.Property<int>("Kind")
-                    .HasColumnType("integer");
-
-                b.Property<long>("MessageId")
+                b.Property<long>("InputTokens")
                     .HasColumnType("bigint");
 
-                b.PrimitiveCollection<List<string>>("Options")
+                b.Property<string>("Kind")
                     .IsRequired()
-                    .HasColumnType("text[]");
+                    .HasMaxLength(20)
+                    .HasColumnType("character varying(20)");
 
-                b.Property<string>("Other")
-                    .HasMaxLength(1000)
-                    .HasColumnType("character varying(1000)");
+                b.Property<string>("Model")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
 
-                b.Property<string>("Question")
-                    .IsRequired()
-                    .HasMaxLength(500)
-                    .HasColumnType("character varying(500)");
+                b.Property<long>("OutputTokens")
+                    .HasColumnType("bigint");
 
-                b.PrimitiveCollection<List<string>>("Selected")
-                    .HasColumnType("text[]");
+                b.Property<double>("Seconds")
+                    .HasColumnType("double precision");
 
-                b.Property<int?>("TaskId")
-                    .HasColumnType("integer");
+                b.Property<DateTimeOffset>("StartedAt")
+                    .HasColumnType("timestamp with time zone");
 
                 b.HasKey("Id");
 
-                b.HasIndex("ChannelId");
+                b.HasIndex("StartedAt");
 
-                b.HasIndex("MessageId")
-                    .IsUnique();
-
-                b.HasIndex("TaskId")
-                    .HasFilter("\"TaskId\" IS NOT NULL");
-
-                b.ToTable("ActionCards");
+                b.ToTable("AgentRuns");
             });
 
         modelBuilder.Entity("AgentWeb.Web.AppUser", b =>
@@ -260,6 +234,24 @@ partial class _20261129233905_ActionCards
                 b.ToTable("ChannelMembers");
             });
 
+        modelBuilder.Entity("AgentWeb.Web.ChannelNotifyEntity", b =>
+            {
+                b.Property<string>("UserName")
+                    .HasColumnType("text");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Level")
+                    .IsRequired()
+                    .HasMaxLength(10)
+                    .HasColumnType("character varying(10)");
+
+                b.HasKey("UserName", "ChannelId");
+
+                b.ToTable("ChannelNotify");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.DaemonDeliveryEntity", b =>
             {
                 b.Property<string>("Id")
@@ -419,8 +411,6 @@ partial class _20261129233905_ActionCards
 
                 b.HasKey("Id");
 
-                b.HasIndex("ChannelId");
-
                 b.HasIndex("ParentId")
                     .HasFilter("\"ParentId\" IS NOT NULL");
 
@@ -428,6 +418,8 @@ partial class _20261129233905_ActionCards
                     .HasAnnotation("Npgsql:TsVectorConfig", "simple");
 
                 NpgsqlIndexBuilderExtensions.HasMethod(index, "GIN");
+
+                b.HasIndex("ChannelId", "Id");
 
                 b.HasIndex("ChannelId", "Author", "ClientId")
                     .IsUnique()

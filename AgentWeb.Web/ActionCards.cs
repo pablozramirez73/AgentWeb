@@ -1,5 +1,6 @@
 using AgentWeb.Shared.Workspace;
 using Microsoft.EntityFrameworkCore;
+using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Web;
 
@@ -12,12 +13,12 @@ public static class CardRules
     public static (string Question, List<string> Options) ValidateNew(string? question, IEnumerable<string>? options, CardKind kind)
     {
         question = question?.Trim() ?? "";
-        if (question.Length == 0) throw new ArgumentException("Domanda: obbligatoria.");
-        if (question.Length > MaxQuestion) throw new ArgumentException($"Domanda: massimo {MaxQuestion} caratteri.");
+        if (question.Length == 0) throw new ArgumentException(T("card.err.question"));
+        if (question.Length > MaxQuestion) throw new ArgumentException(T("card.err.questionLong", MaxQuestion));
         if (kind == CardKind.Text) return (question, []);
         var list = (options ?? []).Select(o => o?.Trim() ?? "").Where(o => o.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (list.Count is < MinOptions or > MaxOptions) throw new ArgumentException($"Opzioni: da {MinOptions} a {MaxOptions} risposte possibili diverse.");
-        if (list.FirstOrDefault(o => o.Length > MaxOption) is { } longOne) throw new ArgumentException($"Opzione «{longOne[..20]}…»: massimo {MaxOption} caratteri.");
+        if (list.Count is < MinOptions or > MaxOptions) throw new ArgumentException(T("card.err.options", MinOptions, MaxOptions));
+        if (list.FirstOrDefault(o => o.Length > MaxOption) is { } longOne) throw new ArgumentException(T("card.err.optionLong", longOne[..20], MaxOption));
         return (question, list);
     }
 
@@ -26,22 +27,22 @@ public static class CardRules
     {
         var selected = (answer.Selected ?? []).Select(s => s?.Trim() ?? "").Where(s => s.Length > 0).Distinct(StringComparer.Ordinal).ToList();
         var other = string.IsNullOrWhiteSpace(answer.Other) ? null : answer.Other.Trim();
-        if (other is { Length: > MaxOther }) throw new ArgumentException($"Risposta: massimo {MaxOther} caratteri.");
+        if (other is { Length: > MaxOther }) throw new ArgumentException(T("card.err.answerLong", MaxOther));
         if (selected.FirstOrDefault(s => !options.Contains(s, StringComparer.Ordinal)) is { } unknown)
-            throw new ArgumentException($"«{unknown}» non è una delle opzioni.");
+            throw new ArgumentException(T("card.err.notAnOption", unknown));
 
         switch (kind)
         {
             case CardKind.Text:
-                if (selected.Count > 0 || other is null) throw new ArgumentException("Scrivi la risposta.");
+                if (selected.Count > 0 || other is null) throw new ArgumentException(T("card.err.writeAnswer"));
                 break;
             case CardKind.Single:
-                if (other is not null && !allowOther) throw new ArgumentException("Scegli una delle opzioni.");
-                if (selected.Count + (other is null ? 0 : 1) != 1) throw new ArgumentException("Scegli una sola risposta.");
+                if (other is not null && !allowOther) throw new ArgumentException(T("card.err.pickOption"));
+                if (selected.Count + (other is null ? 0 : 1) != 1) throw new ArgumentException(T("card.err.onlyOne"));
                 break;
             default:
-                if (other is not null && !allowOther) throw new ArgumentException("Scegli tra le opzioni.");
-                if (selected.Count == 0 && other is null) throw new ArgumentException("Scegli almeno una risposta.");
+                if (other is not null && !allowOther) throw new ArgumentException(T("card.err.pickAmong"));
+                if (selected.Count == 0 && other is null) throw new ArgumentException(T("card.err.atLeastOne"));
                 break;
         }
         return (selected, other);
@@ -51,7 +52,7 @@ public static class CardRules
     public static string Describe(string question, IReadOnlyList<string> selected, string? other)
     {
         var parts = selected.Concat(other is null ? [] : [other]);
-        return $"Risposta a «{(question.Length <= 80 ? question : question[..80] + "…")}»: {string.Join("; ", parts)}";
+        return T("card.answerText", question.Length <= 80 ? question : question[..80] + "…", string.Join("; ", parts));
     }
 
     public static CardStatus StatusOf(ActionCardEntity c, DateTimeOffset now) =>
@@ -75,9 +76,9 @@ public sealed partial class WorkspaceStore
         {
             await using var db = await dbf.CreateDbContextAsync();
             var task = await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == id && t.ChannelId == channelId)
-                ?? throw new KeyNotFoundException($"Task #{id} inesistente in questo canale.");
+                ?? throw new KeyNotFoundException(T("card.err.taskNotFound", id));
             if (settings.Get().EnabledAgentNames().Contains(task.CreatedBy, StringComparer.OrdinalIgnoreCase))
-                throw new ArgumentException($"Il task #{id} l'ha chiesto l'agente {task.CreatedBy}: decidi tu con quello che sai, o chiediglielo con ask_agent.");
+                throw new ArgumentException(T("card.err.agentRequester", id, task.CreatedBy));
             audience = task.CreatedBy;
         }
 
@@ -115,8 +116,8 @@ public sealed partial class WorkspaceStore
         await using var db = await dbf.CreateDbContextAsync();
         var card = await db.ActionCards.AsNoTracking().FirstOrDefaultAsync(c => c.Id == cardId);
         // Card di un canale che non vedi: per te non esiste (stessa regola dei canali privati).
-        if (card is null || !await ChannelVisibility.CanAccessAsync(db, card.ChannelId, user)) throw new KeyNotFoundException($"Domanda {cardId} inesistente.");
-        if (card.Audience is { } who && who != user) throw new UnauthorizedAccessException($"Questa domanda è per {who}.");
+        if (card is null || !await ChannelVisibility.CanAccessAsync(db, card.ChannelId, user)) throw new KeyNotFoundException(T("card.err.notFound", cardId));
+        if (card.Audience is { } who && who != user) throw new UnauthorizedAccessException(T("card.err.notForYou", who));
         var now = DateTimeOffset.UtcNow;
         EnsureOpen(card, now);
         var (selected, other) = CardRules.ValidateAnswer(card.Kind, card.Options, card.AllowOther, answer);
@@ -169,8 +170,8 @@ public sealed partial class WorkspaceStore
     {
         switch (CardRules.StatusOf(card, now))
         {
-            case CardStatus.Answered: throw new ArgumentException($"Ha già risposto {card.AnsweredBy}.");
-            case CardStatus.Expired: throw new ArgumentException("La domanda è scaduta.");
+            case CardStatus.Answered: throw new ArgumentException(T("card.err.answered", card.AnsweredBy));
+            case CardStatus.Expired: throw new ArgumentException(T("card.err.expired"));
         }
     }
 
