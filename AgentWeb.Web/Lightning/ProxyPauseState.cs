@@ -1,71 +1,59 @@
-using System.Diagnostics;
-
 namespace AgentWeb.Web.Lightning;
 
-// Pausa del proxy prima di un update dei pesi: niente nuovi model_request, attesa che quelli in volo finiscano.
+// Pausa del proxy prima di un update dei pesi (come l'originale): POST /proxy/pause blocca subito i nuovi
+// model_request (429 + Retry-After) e restituisce gli in-flight; il trainer interroga GET /proxy/state finché
+// inflight arriva a 0, poi aggiorna i pesi e chiama /proxy/resume.
 public sealed class ProxyPauseState
 {
     readonly Lock _gate = new();
     bool _paused;
+    int _retryAfterSeconds = 5;
+    string? _reason;
     int _inflight;
-    TaskCompletionSource? _drained;
 
-    // false = gateway in pausa: il chiamante risponde 503 ritentabile.
-    public bool TryEnter()
+    public sealed record Rejection(int RetryAfterSeconds, string? Reason);
+
+    // null = slot preso (chiamare Exit alla fine); altrimenti il gateway è in pausa.
+    public Rejection? TryEnter()
     {
         lock (_gate)
         {
-            if (_paused) return false;
+            if (_paused) return new Rejection(_retryAfterSeconds, _reason);
             _inflight++;
-            return true;
+            return null;
         }
     }
 
     public void Exit()
     {
-        lock (_gate)
-        {
-            _inflight--;
-            if (_inflight == 0) _drained?.TrySetResult();
-        }
+        lock (_gate) _inflight = Math.Max(0, _inflight - 1);
     }
 
-    public async Task<PauseResult> PauseAsync(TimeSpan timeout, CancellationToken ct)
+    public PauseStateResponse Pause(PauseRequest request)
     {
-        Task wait;
-        int atPause;
         lock (_gate)
         {
             _paused = true;
-            atPause = _inflight;
-            if (_inflight == 0) return new PauseResult(true, 0, 0, true);
-            _drained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            wait = _drained.Task;
-        }
-        var sw = Stopwatch.StartNew();
-        try
-        {
-            await wait.WaitAsync(timeout, ct);
-            return new PauseResult(true, atPause, sw.Elapsed.TotalSeconds, true);
-        }
-        catch (TimeoutException)
-        {
-            // Resta in pausa: il trainer decide se aspettare ancora (nuova /pause) o procedere.
-            return new PauseResult(true, atPause, sw.Elapsed.TotalSeconds, false);
+            _retryAfterSeconds = request.RetryAfterSeconds;
+            _reason = request.Reason;
+            return Snapshot();
         }
     }
 
-    public void Resume()
+    public PauseStateResponse Resume()
     {
         lock (_gate)
         {
             _paused = false;
-            _drained = null;
+            _reason = null;
+            return Snapshot();
         }
     }
 
-    public ProxyState State
+    public PauseStateResponse State
     {
-        get { lock (_gate) return new ProxyState(_paused, _inflight); }
+        get { lock (_gate) return Snapshot(); }
     }
+
+    PauseStateResponse Snapshot() => new(_paused, _retryAfterSeconds, _reason, _inflight);
 }

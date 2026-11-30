@@ -1,15 +1,18 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 namespace AgentWeb.Web.Lightning;
 
-// Gateway per il training RL di agenti esterni (protocollo Agent Lightning) sotto /agl:
-//   /agl/healthz                                    senza auth
-//   /agl/api/...                                    rollouts, eventi, modelli, pause/resume/state
-//   /agl/proxy/rollout/{r}/attempt/{a}/mode/{m}/openai/v1/{path}   base URL OpenAI-compatibile per l'agente
+// Gateway per il training RL di agenti esterni, compatibile con il server di Agent Lightning, montato sotto /agl.
+// Il trainer e il controller Python originali funzionano puntando la loro base URL a <server>/agl:
+//   /agl/healthz                                                     senza auth
+//   /agl/api/rollouts, /agl/api/rollouts/{id}/events, /agl/api/models
+//   /agl/proxy/rollout/{r}/attempt/{a}/mode/{train|val}/openai/v1/{chat/completions|completions}
+//   /agl/proxy/pause, /agl/proxy/resume, /agl/proxy/state
 // Autenticazione: chiave unica Lightning:Key (Authorization: Bearer o x-api-key), separata dagli utenti di AgentWeb.
 // Stato in memoria: una sola replica deve servire /agl (con Redis e più repliche, instradare /agl sempre alla stessa).
 public static class LightningEndpoints
@@ -38,105 +41,115 @@ public static class LightningEndpoints
             log.LogWarning("Lightning:Key non impostata — autenticazione di /agl disattivata. Non usare in produzione.");
 
         var root = app.MapGroup(Prefix).AllowAnonymous().ExcludeFromDescription(); // auth propria, non quella degli utenti
-        root.MapGet("/healthz", () => Results.Ok("ok"));
+        root.MapGet("/healthz", () => Results.Json(new { status = "ok" }));
 
         var api = root.MapGroup("/api").AddEndpointFilter(RequireKey).AddEndpointFilter(MapErrors);
         MapRollouts(api);
         MapEvents(api);
         MapModels(api);
-        MapManagement(api);
 
-        root.MapPost("/proxy/rollout/{rolloutId}/attempt/{attemptId}/mode/{mode}/openai/v1/{**upstreamPath}",
-                (HttpContext ctx, string rolloutId, string attemptId, string mode, string upstreamPath, LightningProxy proxy) =>
-                    proxy.ForwardAsync(ctx, rolloutId, attemptId, mode, upstreamPath))
-            .AddEndpointFilter(RequireKey);
+        var proxy = root.MapGroup("/proxy").AddEndpointFilter(RequireKey).AddEndpointFilter(MapErrors);
+        proxy.MapPost("/rollout/{rolloutId}/attempt/{attemptId}/mode/{mode}/openai/v1/{**upstreamPath}",
+            (HttpContext ctx, string rolloutId, string attemptId, string mode, string upstreamPath, LightningProxy p) =>
+                p.ForwardAsync(ctx, rolloutId, attemptId, mode, upstreamPath));
+        MapManagement(proxy);
     }
 
     static void MapRollouts(RouteGroupBuilder api)
     {
-        // Accetta un oggetto o una lista; risponde sempre con la lista (201).
+        // Lista di RolloutCreate (un oggetto singolo è un'estensione); risponde sempre con la lista, 201.
         api.MapPost("/rollouts", async (HttpRequest req, LightningStore store) =>
         {
-            using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted);
-            var items = doc.RootElement.ValueKind == JsonValueKind.Array
-                ? doc.RootElement.Deserialize<List<RolloutCreate>>(LightningJson.Options)!
-                : [doc.RootElement.Deserialize<RolloutCreate>(LightningJson.Options)!];
-            if (items.Count is 0 or > 10_000) throw new ArgumentException("Da 1 a 10000 rollout per richiesta.");
-            // Input clonati: il documento della richiesta viene liberato a fine handler.
-            var created = store.Enqueue(items.Select(i => i with { Input = i.Input?.Clone() }).ToList());
-            return Results.Json(created, LightningJson.Options, statusCode: StatusCodes.Status201Created);
+            var items = await ReadOneOrMany<RolloutCreate>(req);
+            if (items.Count > 10_000) throw new ArgumentException("Al massimo 10000 rollout per richiesta.");
+            return Results.Json(store.Enqueue(items), LightningJson.Options, statusCode: StatusCodes.Status201Created);
         });
 
         api.MapGet("/rollouts", (HttpRequest req, LightningStore store, int? limit) =>
-            Results.Json(store.List(ParseStates(req.Query["state_in"]), limit), LightningJson.Options));
+            Results.Json(store.List(ParseStates(req.Query["state_in"]), limit ?? 500), LightningJson.Options));
 
         api.MapGet("/rollouts/terminal", (LightningStore store, int? after, int? limit) =>
-            Results.Json(store.Terminal(after ?? 0, limit ?? 100), LightningJson.Options));
+            Results.Json(store.Terminal(after ?? 0, limit ?? 1000), LightningJson.Options));
 
         api.MapGet("/rollouts/{rolloutId}", (string rolloutId, LightningStore store) =>
-            store.Get(rolloutId) is { } r ? Results.Json(r, LightningJson.Options) : NotFound(rolloutId));
+            store.Detail(rolloutId) is { } d ? Results.Json(d, LightningJson.Options) : NotFound(rolloutId));
 
         api.MapPatch("/rollouts/{rolloutId}", async (string rolloutId, HttpRequest req, LightningStore store) =>
         {
-            var patch = await Read<RolloutPatch>(req);
-            return Results.Json(store.Patch(rolloutId, patch.Status), LightningJson.Options);
+            var patch = RolloutStatusPatch.Parse(await JsonNode.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted));
+            return Results.Json(store.Patch(rolloutId, patch), LightningJson.Options);
         });
 
         api.MapDelete("/rollouts/{rolloutId}", (string rolloutId, LightningStore store) =>
-            store.Delete(rolloutId) ? Results.NoContent() : NotFound(rolloutId));
+        {
+            store.Delete(rolloutId);
+            return Results.NoContent();
+        });
     }
 
     static void MapEvents(RouteGroupBuilder api)
     {
-        // Un evento o una lista; il timestamp lo assegna lo store.
         api.MapPost("/rollouts/{rolloutId}/attempt/{attemptId}/events", async (string rolloutId, string attemptId, HttpRequest req, LightningStore store) =>
         {
             using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted);
-            var items = doc.RootElement.ValueKind == JsonValueKind.Array
-                ? doc.RootElement.Deserialize<List<EventCreate>>(LightningJson.Options)!
-                : [doc.RootElement.Deserialize<EventCreate>(LightningJson.Options)!];
-            var stored = items.Select(e => store.AppendEvent(rolloutId, attemptId, e.EventType, e.Data)).ToList();
-            return Results.Json(stored, LightningJson.Options, statusCode: StatusCodes.Status201Created);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                var one = doc.RootElement.Deserialize<EventCreate>(LightningJson.Options) ?? throw new JsonException("Body vuoto.");
+                return Results.Json(store.AppendEvent(rolloutId, attemptId, one.EventType, one.Data), LightningJson.Options);
+            }
+            var many = doc.RootElement.Deserialize<List<EventCreate>>(LightningJson.Options)!; // estensione: più eventi in una chiamata
+            return Results.Json(many.Select(e => store.AppendEvent(rolloutId, attemptId, e.EventType, e.Data)).ToList(), LightningJson.Options);
         });
 
-        api.MapGet("/rollouts/{rolloutId}/events", (string rolloutId, string? attemptId, LightningStore store) =>
-            Results.Json(store.Events(rolloutId, attemptId), LightningJson.Options));
+        // Eventi dell'attempt corrente. format=triplet: ridotti per il training e deduplicati per prompt.
+        api.MapGet("/rollouts/{rolloutId}/events", (string rolloutId, LightningStore store, HttpRequest req) =>
+        {
+            var q = req.Query;
+            var includeRouted = q["include_routed_experts"].ToString() is not { Length: > 0 } flag || ParseBool(flag);
+            IEnumerable<RolloutEvent> events = store.Events(rolloutId, NullIfEmpty(q["event_type"]), NullIfEmpty(q["attempt_id"]));
+            if (q["format"] == "triplet")
+                events = LightningTriplets.DedupeModelRequestsByPrompt(events.Select(LightningTriplets.ToTriplet).ToList());
+            if (!includeRouted) events = events.Select(LightningTriplets.WithoutRoutedExperts);
+            return Results.Json(events.ToList(), LightningJson.Options);
+        });
     }
 
     static void MapModels(RouteGroupBuilder api)
     {
         api.MapPost("/models", async (HttpRequest req, LightningStore store) =>
-        {
-            using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted);
-            var items = doc.RootElement.ValueKind == JsonValueKind.Array
-                ? doc.RootElement.Deserialize<List<ModelEndpoint>>(LightningJson.Options)!
-                : [doc.RootElement.Deserialize<ModelEndpoint>(LightningJson.Options)!];
-            return Results.Json(store.RegisterModels(items), LightningJson.Options, statusCode: StatusCodes.Status201Created);
-        });
-        api.MapGet("/models", (LightningStore store) => Results.Json(store.Models(), LightningJson.Options));
-        // Senza ?model= rimuove tutte le registrazioni.
+            Results.Json(store.RegisterModels(await ReadOneOrMany<ModelEndpoint>(req)), LightningJson.Options, statusCode: StatusCodes.Status201Created));
+        api.MapGet("/models", (LightningStore store) => Results.Json(store.Models(), LightningJson.Options)); // estensione
         api.MapDelete("/models", (string? model, LightningStore store) =>
         {
-            store.DeleteModels(model);
-            return Results.NoContent();
+            store.DeleteModels(model); // senza ?model= (estensione) rimuove tutto, come l'originale
+            return Results.Json(new { status = "ok" });
         });
     }
 
-    static void MapManagement(RouteGroupBuilder api)
+    static void MapManagement(RouteGroupBuilder proxy)
     {
-        api.MapPost("/pause", async (ProxyPauseState pause, IOptions<LightningOptions> o, double? timeoutSeconds, CancellationToken ct) =>
-            Results.Json(await pause.PauseAsync(TimeSpan.FromSeconds(timeoutSeconds ?? o.Value.PauseDrainTimeoutSeconds), ct), LightningJson.Options));
-        api.MapPost("/resume", (ProxyPauseState pause) =>
+        proxy.MapPost("/pause", async (HttpRequest req, ProxyPauseState pause) =>
         {
-            pause.Resume();
-            return Results.Json(pause.State, LightningJson.Options);
+            using var reader = new StreamReader(req.Body, Encoding.UTF8);
+            var raw = await reader.ReadToEndAsync(req.HttpContext.RequestAborted);
+            var body = string.IsNullOrWhiteSpace(raw) ? new PauseRequest() : JsonSerializer.Deserialize<PauseRequest>(raw, LightningJson.Options) ?? new PauseRequest();
+            if (body.RetryAfterSeconds < 0) throw new ArgumentException("retry_after_seconds deve essere >= 0.");
+            return Results.Json(pause.Pause(body), LightningJson.Options);
         });
-        api.MapGet("/state", (ProxyPauseState pause) => Results.Json(pause.State, LightningJson.Options));
+        proxy.MapPost("/resume", (ProxyPauseState pause) => Results.Json(pause.Resume(), LightningJson.Options));
+        proxy.MapGet("/state", (ProxyPauseState pause) => Results.Json(pause.State, LightningJson.Options));
     }
 
-    static async Task<T> Read<T>(HttpRequest req) =>
-        await JsonSerializer.DeserializeAsync<T>(req.Body, LightningJson.Options, req.HttpContext.RequestAborted)
-        ?? throw new JsonException("Body vuoto.");
+    static async Task<List<T>> ReadOneOrMany<T>(HttpRequest req)
+    {
+        using var doc = await JsonDocument.ParseAsync(req.Body, cancellationToken: req.HttpContext.RequestAborted);
+        var root = doc.RootElement;
+        var items = root.ValueKind == JsonValueKind.Array
+            ? root.Deserialize<List<T>>(LightningJson.Options)!
+            : [root.Deserialize<T>(LightningJson.Options) ?? throw new JsonException("Body vuoto.")];
+        // JsonElement dentro gli item (input, data) vanno clonati: il documento viene liberato all'uscita.
+        return JsonSerializer.Deserialize<List<T>>(JsonSerializer.Serialize(items, LightningJson.Options), LightningJson.Options)!;
+    }
 
     static HashSet<RolloutState>? ParseStates(Microsoft.Extensions.Primitives.StringValues values)
     {
@@ -145,7 +158,16 @@ public static class LightningEndpoints
         return names.Select(n => JsonSerializer.Deserialize<RolloutState>($"\"{n}\"", LightningJson.Options)).ToHashSet();
     }
 
-    static IResult NotFound(string id) => Results.Problem(detail: $"Rollout {id} inesistente.", statusCode: 404);
+    static bool ParseBool(string v) => v.ToLowerInvariant() switch
+    {
+        "true" or "1" or "yes" or "on" => true,
+        "false" or "0" or "no" or "off" => false,
+        _ => throw new ArgumentException("include_routed_experts deve essere un booleano."),
+    };
+
+    static string? NullIfEmpty(Microsoft.Extensions.Primitives.StringValues v) => v.Count == 0 || string.IsNullOrEmpty(v[0]) ? null : v[0];
+
+    static IResult NotFound(string id) => Results.Problem(detail: $"Rollout not found: {id}", statusCode: 404);
 
     // Chiave confrontata a tempo costante (hash SHA-256 di entrambe: stessa lunghezza, nessun timing sul contenuto).
     static async ValueTask<object?> RequireKey(EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
@@ -153,13 +175,14 @@ public static class LightningEndpoints
         var key = ctx.HttpContext.RequestServices.GetRequiredService<IOptions<LightningOptions>>().Value.Key;
         if (string.IsNullOrEmpty(key)) return await next(ctx);
         var h = ctx.HttpContext.Request.Headers;
-        var presented = h.Authorization.ToString() is { } auth && auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
-            ? auth["Bearer ".Length..].Trim()
-            : h["x-api-key"].ToString();
-        var ok = presented.Length > 0 && CryptographicOperations.FixedTimeEquals(
-            SHA256.HashData(Encoding.UTF8.GetBytes(presented)), SHA256.HashData(Encoding.UTF8.GetBytes(key)));
-        return ok ? await next(ctx) : Results.Problem(detail: "Chiave Lightning mancante o non valida.", statusCode: 401);
+        var auth = h.Authorization.ToString();
+        // Come l'originale: va bene "Authorization: Bearer <key>" oppure "x-api-key: <key>".
+        var ok = (auth.StartsWith("Bearer ", StringComparison.Ordinal) && Matches(auth["Bearer ".Length..], key)) || Matches(h["x-api-key"].ToString(), key);
+        return ok ? await next(ctx) : Results.Problem(detail: "Invalid or missing API key", statusCode: 401);
     }
+
+    static bool Matches(string presented, string key) => presented.Length > 0 && CryptographicOperations.FixedTimeEquals(
+        SHA256.HashData(Encoding.UTF8.GetBytes(presented)), SHA256.HashData(Encoding.UTF8.GetBytes(key)));
 
     static async ValueTask<object?> MapErrors(EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {
