@@ -135,9 +135,9 @@ public static class AccountEndpoints
             <meta name="apple-mobile-web-app-title" content="AgentWeb" />
             <style>
               .login { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; }
-              .login-card { width: 100%; max-width: 400px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 2rem 1.75rem; box-shadow: var(--shadow); }
-              .login-mark { width: 2rem; height: 2rem; margin-bottom: 1.25rem; fill: none; stroke: var(--text); stroke-width: 1.6; stroke-linecap: round; }
-              .login-mark circle { fill: var(--text); stroke: none; }
+              .login-card { width: 100%; max-width: 420px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); padding: 2.25rem 2rem; box-shadow: var(--shadow-lg); }
+              .login-mark { width: 3rem; height: 3rem; padding: .65rem; margin-bottom: 1.25rem; border-radius: 18px; background: linear-gradient(135deg, var(--ink), var(--accent-2)); color: #fff; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; box-shadow: 0 12px 24px -10px color-mix(in srgb, var(--ink) 70%, transparent); }
+              .login-mark circle { fill: currentColor; stroke: none; }
               .login-card .btn-primary { flex: 1; }
               .login-or { display: flex; align-items: center; gap: .75rem; margin: 1.25rem 0 .75rem; }
               .login-or::before, .login-or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
