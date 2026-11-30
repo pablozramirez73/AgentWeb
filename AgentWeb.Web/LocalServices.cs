@@ -90,6 +90,11 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public async Task<TaskDto> SendAsTaskAsync(int channelId, string text) => await store.SendAsTaskAsync(channelId, await UserAsync(), text);
     public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest task) => await store.CreateTaskAsync(channelId, task, await UserAsync());
     public async Task SetTaskStatusAsync(int taskId, WorkStatus status) => await store.SetStatusByUserAsync(taskId, status, await UserAsync());
+    public async Task<List<ReactionDto>> GetReactionsAsync(int channelId) => await store.GetReactionsAsync(channelId, await UserAsync());
+    public async Task ToggleReactionAsync(int channelId, long messageId, string emoji) => await store.ToggleReactionAsync(channelId, messageId, await UserAsync(), emoji);
+    public async Task SendImageAsync(int channelId, string fileName, byte[] data, string? caption = null, long? parentId = null) =>
+        await store.SendImageAsync(channelId, await UserAsync(), fileName, data, caption, parentId, null);
+    public async Task<AttachmentDto> GetAttachmentAsync(string id) => await store.GetAttachmentAsync(id, await UserAsync());
     public async Task<List<ActionCardDto>> GetCardsAsync(int channelId) => await store.GetCardsAsync(channelId, await UserAsync());
     public async Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer) => await store.AnswerCardAsync(cardId, await UserAsync(), answer);
     public Task<List<string>> GetAgentsAsync() => store.GetAgentsAsync();

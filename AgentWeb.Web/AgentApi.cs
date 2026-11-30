@@ -7,6 +7,7 @@ using JsonOptions = Microsoft.AspNetCore.Http.Json.JsonOptions;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
 using Microsoft.Extensions.AI;
+using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Web;
 
@@ -104,6 +105,25 @@ public static class AgentApi
         {
             await s.SetStatusByUserAsync(id, b.Status, User(u));
             return Results.NoContent();
+        });
+        ws.MapGet("/channels/{id:int}/reactions", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetReactionsAsync(id, User(u)));
+        ws.MapPost("/channels/{id:int}/messages/{mid:long}/reactions", (int id, long mid, ReactionRequest b, WorkspaceStore s, ClaimsPrincipal u) =>
+            s.ToggleReactionAsync(id, mid, User(u), b.Emoji));
+        ws.MapPost("/channels/{id:int}/images", async (int id, NewImageRequest b, WorkspaceStore s, ClaimsPrincipal u) =>
+        {
+            byte[] data;
+            try { data = Convert.FromBase64String(b.Base64 ?? ""); }
+            catch (FormatException) { return Results.Text(T("att.format"), statusCode: 400); }
+            await s.SendImageAsync(id, User(u), b.FileName, data, b.Caption, b.ParentId, b.ClientId);
+            return Results.NoContent();
+        }); // 5 MB in base64 + JSON stanno nel limite di Kestrel (30 MB); il tetto vero lo controlla SendImageAsync
+        // Solo immagini raster verificate all'upload; nosniff e attachment-safe: il browser non le interpreta come altro.
+        ws.MapGet("/attachments/{attId}", async (string attId, WorkspaceStore s, ClaimsPrincipal u, HttpContext ctx) =>
+        {
+            var a = await s.GetAttachmentAsync(attId, User(u));
+            ctx.Response.Headers.XContentTypeOptions = "nosniff";
+            ctx.Response.Headers.CacheControl = "private, max-age=86400";
+            return Results.File(a.Data, a.ContentType, enableRangeProcessing: false);
         });
         ws.MapGet("/channels/{id:int}/cards", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetCardsAsync(id, User(u)));
         ws.MapPost("/cards/{id:long}/answer", (long id, CardAnswerRequest b, WorkspaceStore s, ClaimsPrincipal u) => s.AnswerCardAsync(id, User(u), b));

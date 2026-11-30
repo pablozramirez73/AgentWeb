@@ -72,8 +72,24 @@ public sealed record CardAnswerRequest(List<string>? Selected, string? Other);
 // "typing": Agent = chi sta scrivendo/lavorando, Human = true se è una persona. "agents": cambiati gli agenti del canale.
 // "card": action card creata o risposta, solo per il canale osservato (come "task").
 // "resync" lo genera il client dopo una riconnessione lunga: la pagina recupera i messaggi persi.
+// Reazioni: un insieme fisso di emoji (niente testo libero da validare o da moderare). Users in ordine di reazione.
+public static class Reactions
+{
+    public static readonly IReadOnlyList<string> Allowed = ["👍", "❤️", "😂", "🎉", "😮", "😢", "👀", "✅"];
+}
+
+public sealed record ReactionDto(long MessageId, string Emoji, List<string> Users);
+public sealed record ReactionRequest(string Emoji);
+
+// Immagine allegata: PNG, JPEG, WebP o GIF fino a 5 MB (controllati i byte, non il tipo dichiarato).
+// Nel testo del messaggio compare come ![nome](attachment:<id>), che MessageMarkdown mostra come immagine.
+public sealed record AttachmentDto(string ContentType, byte[] Data, string FileName);
+public sealed record NewImageRequest(string FileName, string Base64, string? Caption = null, long? ParentId = null, string? ClientId = null);
+
+// "reactions": MessageId e tutte le reazioni attuali di quel messaggio (lista vuota = nessuna), solo per il canale osservato.
 public sealed record WorkspaceEvent(string Kind, int ChannelId, MessageDto? Message = null, TaskDto? Task = null,
-    ChannelDto? Channel = null, string? Agent = null, bool Typing = false, bool Human = false, ActionCardDto? Card = null);
+    ChannelDto? Channel = null, string? Agent = null, bool Typing = false, bool Human = false, ActionCardDto? Card = null,
+    long? MessageId = null, List<ReactionDto>? Reactions = null);
 
 // Replay dopo una disconnessione: i messaggi con Id > AfterId. Reset = il buco supera l'orizzonte, ricaricare da capo.
 public sealed record ReplayDto(List<MessageDto> Messages, bool Reset);
@@ -136,6 +152,10 @@ public interface IWorkspaceClient
     Task<TaskDto> SendAsTaskAsync(int channelId, string text);              // "Come task": messaggio e task insieme
     Task SetTaskStatusAsync(int taskId, WorkStatus status);
     Task<List<ActionCardDto>> GetCardsAsync(int channelId);
+    Task<List<ReactionDto>> GetReactionsAsync(int channelId);  // reazioni dei messaggi recenti del canale
+    Task ToggleReactionAsync(int channelId, long messageId, string emoji); // aggiunge o toglie la propria
+    Task SendImageAsync(int channelId, string fileName, byte[] data, string? caption = null, long? parentId = null);
+    Task<AttachmentDto> GetAttachmentAsync(string id);          // KeyNotFoundException se non esiste o il canale non è visibile
     // ArgumentException se la risposta non è valida, la card è già risposta o scaduta; UnauthorizedAccessException se non tocca a te.
     Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer);
     Task<List<string>> GetAgentsAsync();

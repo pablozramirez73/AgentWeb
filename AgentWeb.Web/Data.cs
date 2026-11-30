@@ -204,6 +204,30 @@ public sealed class AgentRunEntity
     public long OutputTokens { get; set; }
 }
 
+// Reazione di una persona a un messaggio (una per emoji). ChannelId copiato dal messaggio: le reazioni di un canale in una query.
+public sealed class ReactionEntity
+{
+    public long MessageId { get; set; }
+    public string UserName { get; set; } = "";
+    public string Emoji { get; set; } = "";
+    public int ChannelId { get; set; }
+    public DateTimeOffset At { get; set; }
+}
+
+// Immagine allegata a un messaggio. shortcut: i byte stanno in Postgres (bytea, max 5 MB) come le foto profilo; con molti allegati
+// andrebbero su un object storage (S3/MinIO) con qui solo i metadati.
+public sealed class AttachmentEntity
+{
+    public string Id { get; set; } = "";       // 32 caratteri esadecimali (Guid "N"), quello scritto nel testo del messaggio
+    public int ChannelId { get; set; }
+    public string UploadedBy { get; set; } = "";
+    public string FileName { get; set; } = "";
+    public string ContentType { get; set; } = "";
+    public int Size { get; set; }
+    public byte[] Data { get; set; } = [];
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<AppUser>(options)
 {
     public DbSet<ChannelEntity> Channels => Set<ChannelEntity>();
@@ -221,6 +245,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<ChannelNotifyEntity> ChannelNotify => Set<ChannelNotifyEntity>();
     public DbSet<AgentRunEntity> AgentRuns => Set<AgentRunEntity>();
     public DbSet<ActionCardEntity> ActionCards => Set<ActionCardEntity>();
+    public DbSet<ReactionEntity> Reactions => Set<ReactionEntity>();
+    public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -271,6 +297,16 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<ActionCardEntity>().Property(c => c.Audience).HasMaxLength(256);
         b.Entity<ActionCardEntity>().Property(c => c.AnsweredBy).HasMaxLength(256);
         b.Entity<ActionCardEntity>().Property(c => c.Other).HasMaxLength(CardRules.MaxOther);
+        b.Entity<ReactionEntity>().HasKey(r => new { r.MessageId, r.UserName, r.Emoji });
+        b.Entity<ReactionEntity>().HasIndex(r => new { r.ChannelId, r.MessageId });
+        b.Entity<ReactionEntity>().Property(r => r.UserName).HasMaxLength(256);
+        b.Entity<ReactionEntity>().Property(r => r.Emoji).HasMaxLength(16);
+        b.Entity<AttachmentEntity>().HasKey(a => a.Id);
+        b.Entity<AttachmentEntity>().HasIndex(a => a.ChannelId);
+        b.Entity<AttachmentEntity>().Property(a => a.Id).HasMaxLength(32);
+        b.Entity<AttachmentEntity>().Property(a => a.UploadedBy).HasMaxLength(256);
+        b.Entity<AttachmentEntity>().Property(a => a.FileName).HasMaxLength(MessageMedia.MaxFileName);
+        b.Entity<AttachmentEntity>().Property(a => a.ContentType).HasMaxLength(20);
         b.HasPostgresExtension("vector");
     }
 }

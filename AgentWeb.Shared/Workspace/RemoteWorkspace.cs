@@ -370,6 +370,19 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
         PostAsync<TaskDto>($"api/workspace/channels/{channelId}/tasks/from-text", new { text });
     public Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest task) => PostAsync<TaskDto>($"api/workspace/channels/{channelId}/tasks", task);
     public Task SetTaskStatusAsync(int taskId, WorkStatus status) => PostAsync<object?>($"api/workspace/tasks/{taskId}/status", new { status });
+    public Task<List<ReactionDto>> GetReactionsAsync(int channelId) => GetAsync<List<ReactionDto>>($"api/workspace/channels/{channelId}/reactions");
+    public Task ToggleReactionAsync(int channelId, long messageId, string emoji) =>
+        PostAsync<List<ReactionDto>>($"api/workspace/channels/{channelId}/messages/{messageId}/reactions", new ReactionRequest(emoji));
+    // ClientId nuovo per invio: un retry della stessa richiesta non duplica il messaggio.
+    public Task SendImageAsync(int channelId, string fileName, byte[] data, string? caption = null, long? parentId = null) =>
+        PostAsync<object?>($"api/workspace/channels/{channelId}/images",
+            new NewImageRequest(fileName, Convert.ToBase64String(data), caption, parentId, Guid.NewGuid().ToString("N")));
+    public async Task<AttachmentDto> GetAttachmentAsync(string id)
+    {
+        using var r = await http.GetAsync($"api/workspace/attachments/{Uri.EscapeDataString(id)}");
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+        return new(r.Content.Headers.ContentType?.MediaType ?? "application/octet-stream", await r.Content.ReadAsByteArrayAsync(), id);
+    }
     public Task<List<ActionCardDto>> GetCardsAsync(int channelId) => GetAsync<List<ActionCardDto>>($"api/workspace/channels/{channelId}/cards");
     public Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer) => PostAsync<ActionCardDto>($"api/workspace/cards/{cardId}/answer", answer);
     public Task<List<string>> GetAgentsAsync() => GetAsync<List<string>>("api/workspace/agents");

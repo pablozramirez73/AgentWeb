@@ -1,0 +1,53 @@
+@* Testo di un messaggio in Markdown (MessageMarkdown): solo testo e tag fissi, mai HTML preso dal messaggio. *@
+<div class="md @Class">
+    @foreach (var block in MessageMarkdown.Parse(Text))
+    {
+        @switch (block)
+        {
+            case MdParagraph p:
+                <p>@Inlines(p.Inlines)</p>
+                break;
+            case MdHeading h when h.Level == 1:
+                <h4 class="md-h">@Inlines(h.Inlines)</h4>
+                break;
+            case MdHeading h when h.Level == 2:
+                <h5 class="md-h">@Inlines(h.Inlines)</h5>
+                break;
+            case MdHeading h:
+                <h6 class="md-h">@Inlines(h.Inlines)</h6>
+                break;
+            case MdCodeBlock c:
+                <pre class="md-pre"><code>@c.Code</code></pre>
+                break;
+            case MdQuote q:
+                <blockquote class="md-quote">@Inlines(q.Inlines)</blockquote>
+                break;
+            case MdList l when l.Ordered:
+                <ol start="@l.Start">@foreach (var item in l.Items) { <li>@Inlines(item)</li> }</ol>
+                break;
+            case MdList l:
+                <ul>@foreach (var item in l.Items) { <li>@Inlines(item)</li> }</ul>
+                break;
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string? Text { get; set; }
+    [Parameter] public string? Class { get; set; }
+
+    RenderFragment Inlines(IReadOnlyList<MdInline> inlines) => @<text>@foreach (var i in inlines)
+        {
+            @switch (i)
+            {
+                case MdText t: @t.Text break;
+                case MdLineBreak: <br /> break;
+                case MdCode c: <code class="md-code">@c.Code</code> break;
+                case MdBold b: <strong>@Inlines(b.Inlines)</strong> break;
+                case MdItalic it: <em>@Inlines(it.Inlines)</em> break;
+                case MdStrike s: <del>@Inlines(s.Inlines)</del> break;
+                case MdLink l: <a href="@l.Url" target="_blank" rel="noopener noreferrer nofollow">@Inlines(l.Inlines)</a> break;
+                case MdImage img: <AttachmentImage Id="@img.AttachmentId" Alt="@img.Alt" /> break;
+            }
+        }</text>;
+}

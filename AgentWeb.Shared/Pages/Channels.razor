@@ -62,7 +62,7 @@
                     <li class="fade-in" @key="h.Message.Id">
                         <a href="channels/@h.Message.ChannelId" @onclick="() => searchResults = null">#@h.ChannelName</a>
                         <span class="text-muted small">@h.Message.Author · @h.Message.At.ToLocalTime().ToString("d MMM, HH:mm")</span>
-                        <div class="msg-text">@h.Message.Text</div>
+                        <MessageText Text="@h.Message.Text" Class="msg-text" />
                     </li>
                 }
             </ul>
@@ -191,6 +191,11 @@
                             <input type="checkbox" @bind="asTask" /> @T("ch.asTask")
                         </label>
                     }
+                    <label class="btn btn-outline-secondary btn-icon attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 8" /></svg>
+                        <span class="visually-hidden">@T("att.add")</span>
+                        <InputFile OnChange="SendImageAsync" accept="image/png,image/jpeg,image/webp,image/gif" disabled="@sendingImage" />
+                    </label>
                     <textarea class="form-control" rows="1" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
                               placeholder="@T("ch.composer", current.Name)"></textarea>
                     <button class="btn btn-primary btn-icon" type="submit" disabled="@string.IsNullOrWhiteSpace(draft)" aria-label="@T("chat.send")">
@@ -265,7 +270,7 @@
                                 @if (!string.IsNullOrEmpty(t.Description)) { <div class="task-desc">@t.Description</div> }
                                 @if (!string.IsNullOrEmpty(t.Result))
                                 {
-                                    <details class="task-result"><summary>@T("tasks.result")</summary><div class="msg-text">@t.Result</div></details>
+                                    <details class="task-result"><summary>@T("tasks.result")</summary><MessageText Text="@t.Result" Class="msg-text" /></details>
                                 }
                             </div>
                             <div class="task-actions">
@@ -291,7 +296,7 @@
 
     // Stato persistito dal prerender (.NET 10+): il browser riceve i dati già caricati sul server dentro la pagina
     // e non li richiede di nuovo. Dopo l'iscrizione al canale basta una richiesta "dal messaggio N in poi".
-    public sealed record ChannelSnapshot(int ChannelId, List<MessageDto> Messages, List<TaskDto> Tasks, List<string> Members, ChannelAgentsDto Agents, List<ActionCardDto>? Cards = null);
+    public sealed record ChannelSnapshot(int ChannelId, List<MessageDto> Messages, List<TaskDto> Tasks, List<string> Members, ChannelAgentsDto Agents, List<ActionCardDto>? Cards = null, List<ReactionDto>? Reactions = null);
 
     [PersistentState] public List<ChannelDto>? ChannelList { get; set; }
     [PersistentState] public ChannelSnapshot? Snapshot { get; set; }
@@ -306,6 +311,9 @@
     List<MessageDto> messages = [];
     List<TaskDto> tasks = [];
     List<ActionCardDto> cards = [];
+    Dictionary<long, List<ReactionDto>> reactions = [];
+    long? reactingTo;          // messaggio con la tavolozza delle reazioni aperta
+    bool sendingImage;
     List<string> members = [];
     readonly HashSet<string> typing = [];
     ChannelDto? current;
@@ -357,7 +365,20 @@
                             <time>@x.M.At.ToLocalTime().ToString("HH:mm")</time>
                         </div>
                     }
-                    <div class="msg-text">@x.M.Text</div>
+                    <MessageText Text="@x.M.Text" Class="msg-text" />
+                    @if (ReactionsOf(x.M.Id) is { Count: > 0 } rs)
+                    {
+                        <div class="reactions" role="group" aria-label="@T("react.label")">
+                            @foreach (var r in rs)
+                            {
+                                var mine = Me is not null && r.Users.Contains(Me);
+                                <button type="button" class="reaction @(mine ? "mine" : "")" aria-pressed="@(mine ? "true" : "false")"
+                                        title="@string.Join(", ", r.Users.Select(u => u.Split('@')[0]))" @onclick="() => ToggleReactionAsync(x.M, r.Emoji)">
+                                    <span aria-hidden="true">@r.Emoji</span> @r.Users.Count
+                                </button>
+                            }
+                        </div>
+                    }
                     @foreach (var c in cards.Where(c => c.MessageId == x.M.Id)) { @Card(c) }
                     @foreach (var t in tasks.Where(t => t.MessageId == x.M.Id))
                     {
@@ -375,6 +396,17 @@
                         <button type="button" class="msg-reply" @onclick="() => TaskFromMessageAsync(x.M)" aria-label="@T("ch.taskFromMessage")">Task</button>
                     }
                     <button type="button" class="msg-reply" @onclick="() => StartReply(x.M)" aria-label="@T("chat.replyThread")">@T("ch.reply")</button>
+                    <button type="button" class="msg-reply" @onclick="() => reactingTo = reactingTo == x.M.Id ? null : x.M.Id"
+                            aria-label="@T("react.add")" aria-expanded="@(reactingTo == x.M.Id ? "true" : "false")">☺</button>
+                    @if (reactingTo == x.M.Id)
+                    {
+                        <span class="reaction-palette" role="menu" aria-label="@T("react.add")">
+                            @foreach (var emoji in Reactions.Allowed)
+                            {
+                                <button type="button" role="menuitem" @onclick="() => ToggleReactionAsync(x.M, emoji)">@emoji</button>
+                            }
+                        </span>
+                    }
                 </span>
             </article>
         }
@@ -528,13 +560,14 @@
         typing.Clear(); peopleTyping.Clear(); tab = "msg"; memoryItems = null; replyTo = null; lastMarked = 0; searchResults = null;
         await Run(async () =>
         {
-            if (current is null) { await Ws.WatchChannelAsync(null); messages = []; tasks = []; cards = []; members = []; channelAgents = NoAgents; Snapshot = null; return; }
+            if (current is null) { await Ws.WatchChannelAsync(null); messages = []; tasks = []; cards = []; reactions = []; members = []; channelAgents = NoAgents; Snapshot = null; return; }
             cardPicks.Clear(); cardOther.Clear();
 
             if (Snapshot is { } s && s.ChannelId == current.Id)
             {
                 (messages, tasks, members, channelAgents) = (s.Messages, s.Tasks, s.Members, s.Agents);
                 cards = s.Cards ?? await Ws.GetCardsAsync(current.Id);
+                SetReactions(s.Reactions ?? await Ws.GetReactionsAsync(current.Id));
                 // Iscrizione + ciò che è arrivato tra il prerender e l'avvio nel browser: una sola chiamata sull'hub.
                 Merge(await Ws.WatchChannelAsync(current.Id, messages.LastOrDefault()?.Id ?? 0), current.Id);
             }
@@ -545,10 +578,11 @@
                 messages = await Ws.GetMessagesAsync(current.Id);
                 tasks = await Ws.GetTasksAsync(current.Id);
                 cards = await Ws.GetCardsAsync(current.Id);
+                SetReactions(await Ws.GetReactionsAsync(current.Id));
                 members = current.IsPrivate ? await Ws.GetMembersAsync(current.Id) : [];
                 channelAgents = await Ws.GetChannelAgentsAsync(current.Id);
             }
-            Snapshot = new(current.Id, messages, tasks, members, channelAgents, cards);
+            Snapshot = new(current.Id, messages, tasks, members, channelAgents, cards, [.. reactions.Values.SelectMany(r => r)]);
             await MarkReadAsync();
         });
     }
@@ -587,6 +621,7 @@
         await CatchUpAsync(channelId);
         tasks = await Ws.GetTasksAsync(channelId);
         cards = await Ws.GetCardsAsync(channelId);
+        SetReactions(await Ws.GetReactionsAsync(channelId));
         StateHasChanged();
     });
 
@@ -617,6 +652,9 @@
             case "task" when e.ChannelId == ChannelId && e.Task is { } t:
                 tasks.RemoveAll(x => x.Id == t.Id);
                 tasks.Add(t);
+                break;
+            case "reactions" when e.ChannelId == ChannelId && e.MessageId is { } rid:
+                reactions[rid] = e.Reactions ?? [];
                 break;
             case "card" when e.ChannelId == ChannelId && e.Card is { } card:
                 UpsertCard(card);
@@ -653,6 +691,40 @@
         members = await Ws.GetMembersAsync(current.Id);
         newMember = "";
     });
+
+    // ---------- Reazioni e immagini ----------
+    List<ReactionDto> ReactionsOf(long messageId) => reactions.GetValueOrDefault(messageId) ?? [];
+    void SetReactions(IEnumerable<ReactionDto> all) => reactions = all.GroupBy(r => r.MessageId).ToDictionary(g => g.Key, g => g.ToList());
+
+    // L'evento "reactions" aggiorna tutti; qui solo chiudere la tavolozza (niente aggiornamento ottimistico da riconciliare).
+    Task ToggleReactionAsync(MessageDto m, string emoji) => Run(async () =>
+    {
+        reactingTo = null;
+        await Ws.ToggleReactionAsync(m.ChannelId, m.Id, emoji);
+    });
+
+    // Immagine con la bozza come didascalia (e nel thread a cui si sta rispondendo). Limite e formato li ricontrolla il server.
+    async Task SendImageAsync(InputFileChangeEventArgs e)
+    {
+        if (current is null || sendingImage) return;
+        sendingImage = true;
+        await Run(async () =>
+        {
+            try
+            {
+                if (e.File.Size > MaxImageBytes) throw new InvalidOperationException(T("att.tooLarge", MaxImageBytes / 1024 / 1024));
+                using var ms = new MemoryStream();
+                await e.File.OpenReadStream(MaxImageBytes).CopyToAsync(ms);
+                var caption = string.IsNullOrWhiteSpace(draft) ? null : draft.Trim();
+                var parent = replyTo;
+                await Ws.SendImageAsync(current.Id, e.File.Name, ms.ToArray(), caption, parent);
+                draft = ""; replyTo = null;
+            }
+            finally { sendingImage = false; }
+        });
+    }
+
+    const int MaxImageBytes = 5 * 1024 * 1024;
 
     Task SendAsync() => Run(async () =>
     {
