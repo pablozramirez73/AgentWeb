@@ -6,6 +6,10 @@
       "headers": {
         "Authorization": "Bearer ${AGENTWEB_MCP_TOKEN}"
       }
+    },
+    "blazorise-docs": {
+      "type": "http",
+      "url": "https://mcp.blazorise.com/mcp"
     }
   }
 }

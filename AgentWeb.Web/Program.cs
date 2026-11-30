@@ -4,6 +4,7 @@ using AgentWeb.Shared.Services;
 using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
 using AgentWeb.Web.Components;
+using AgentWeb.Web.Lightning;
 using AgentWeb.Web.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
@@ -143,6 +144,9 @@ builder.Services.AddScoped<IAgentSettingsService, LocalAgentSettingsService>();
 // e il proxy stesso non deve comprimere l'HTML (Caddy: encode solo per css/js/wasm/svg/font).
 builder.Services.AddResponseCompression();
 
+// Training RL di agenti esterni (protocollo Agent Lightning) su /agl: disattivato senza Lightning:Enabled=true.
+builder.Services.AddLightning(builder.Configuration);
+
 var app = builder.Build();
 app.UseResponseCompression();
 
@@ -161,7 +165,7 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 // Le pagine d'errore HTML solo per il web: l'app deve ricevere 401/404 veri, non un redirect al login.
-app.UseWhen(ctx => !ctx.Request.Path.StartsWithSegments("/api") && !ctx.Request.Path.StartsWithSegments("/openapi") && !ctx.Request.Path.StartsWithSegments("/healthz") && !ctx.Request.Path.StartsWithSegments("/identity") && !ctx.Request.Path.StartsWithSegments("/hubs") && !ctx.Request.Path.StartsWithSegments("/mcp") && !ctx.Request.Path.StartsWithSegments("/a2a"),
+app.UseWhen(ctx => !ctx.Request.Path.StartsWithSegments("/api") && !ctx.Request.Path.StartsWithSegments("/openapi") && !ctx.Request.Path.StartsWithSegments("/healthz") && !ctx.Request.Path.StartsWithSegments("/identity") && !ctx.Request.Path.StartsWithSegments("/hubs") && !ctx.Request.Path.StartsWithSegments("/mcp") && !ctx.Request.Path.StartsWithSegments("/a2a") && !ctx.Request.Path.StartsWithSegments(LightningEndpoints.Prefix),
     b => b.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true));
 app.UseHttpsRedirection();
 
@@ -184,6 +188,7 @@ app.MapMcp("/mcp").RequireAuthorization("mcp");
 app.MapA2AExposure();
 app.MapAgentApi();
 app.MapDaemonEndpoints();
+app.MapLightning(); // /agl, chiave propria (Lightning:Key)
 app.MapOpenApi().RequireAuthorization(); // l'elenco delle rotte non è pubblico
 // Health check per load balancer e container: 200 se il database risponde, 503 altrimenti. Nessun dato.
 app.MapGet("/language", () => AgentWeb.Shared.Lang.Code).AllowAnonymous(); // browser (WASM) e app la chiedono all'avvio
