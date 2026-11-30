@@ -144,6 +144,34 @@ public sealed class BearerHandler(RemoteUserSession session) : DelegatingHandler
     }
 }
 
+// Gestione utenti via API (browser WebAssembly e app MAUI). Il ruolo lo decide il server: 403 = non sei amministratore.
+public sealed class RemoteUserAdminService(HttpClient http) : IUserAdminService
+{
+    sealed record NewUserRequest(string Email, string Password);
+
+    public async Task<bool> IsAdminAsync() => (await http.GetFromJsonAsync<AccountInfo>("api/account/me"))?.IsAdmin == true;
+
+    public async Task<List<string>> GetUsersAsync()
+    {
+        using var r = await http.GetAsync("api/admin/users");
+        await EnsureOkAsync(r);
+        return await r.Content.ReadFromJsonAsync<List<string>>() ?? [];
+    }
+
+    public async Task CreateUserAsync(string email, string password)
+    {
+        using var r = await http.PostAsJsonAsync("api/admin/users", new NewUserRequest(email, password));
+        await EnsureOkAsync(r);
+    }
+
+    // Il 403 della policy arriva senza corpo: messaggio chiaro invece di "HTTP 403". Gli altri errori sono testo del server.
+    static async Task EnsureOkAsync(HttpResponseMessage r)
+    {
+        if (r.StatusCode == HttpStatusCode.Forbidden) throw new UnauthorizedAccessException(Lang.T("users.adminOnly"));
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+    }
+}
+
 // Sessioni dell'utente via API (browser WebAssembly e app MAUI).
 public sealed class RemoteAccountClient(HttpClient http) : IAccountClient
 {

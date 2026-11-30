@@ -11,11 +11,12 @@ using static AgentWeb.Shared.Lang;
 namespace AgentWeb.Web;
 
 // Login web (cookie) e gestione account. Niente self-signup: la registrazione libera vale solo per il primo account
-// (che diventa amministratore); poi gli account li crea un admin con POST /api/admin/users.
+// (che diventa amministratore); poi gli account li crea un admin con POST /api/admin/users
+// (o dalla pagina Impostazioni → Utenti).
 public static class AccountEndpoints
 {
     public const string AdminRole = "Admin";
-    public const int MaxHumanUsers = 5; // per installazione; gli agenti non sono account
+    public const int MaxHumanUsers = AgentWeb.Shared.Workspace.UserLimits.MaxHumanUsers; // per installazione; gli agenti non sono account
 
     public sealed record Credentials(string Email, string Password);
 
@@ -90,7 +91,8 @@ public static class AccountEndpoints
         await signIn.SignInWithClaimsAsync(user, isPersistent: true, [new Claim(SessionStore.Claim, sid)]);
     }
 
-    static async Task<(AppUser? User, string? Error)> CreateUserAsync(UserManager<AppUser> users, RoleManager<IdentityRole> roles, string email, string password, bool admin)
+    // Usata anche dalla pagina Impostazioni → Utenti (in-process): stesse regole dell'API.
+    internal static async Task<(AppUser? User, string? Error)> CreateUserAsync(UserManager<AppUser> users, RoleManager<IdentityRole> roles, string email, string password, bool admin)
     {
         email = email?.Trim() ?? "";
         if (!new EmailAddressAttribute().IsValid(email)) return (null, T("auth.badEmail"));

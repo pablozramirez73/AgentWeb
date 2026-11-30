@@ -1,0 +1,7 @@
+.card-block { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow-sm); padding: 1.25rem 1.4rem; margin-bottom: 1rem; overflow: hidden; }
+.section-label { font-size: .9rem; font-weight: 600; color: var(--muted); margin: 1.5rem 0 .6rem; }
+.section-label:first-of-type { margin-top: 0; }
+.user-row { display: flex; align-items: center; gap: .85rem; padding: .8rem 1.4rem; min-width: 0; }
+.user-row + .user-row { border-top: 1px solid var(--border); }
+.user-avatar { flex: 0 0 auto; }
+.user-email { font-family: var(--mono); font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

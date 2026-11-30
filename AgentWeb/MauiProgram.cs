@@ -41,6 +41,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<IChatClient>(sp => new AGUI.Client.AGUIChatClient(new(sp.GetRequiredService<HttpClient>(), "api/chat")));
         builder.Services.AddSingleton<IAgentSettingsService, RemoteAgentSettingsService>();
         builder.Services.AddSingleton<IAccountClient>(sp => new RemoteAccountClient(sp.GetRequiredService<HttpClient>()));
+        builder.Services.AddSingleton<IUserAdminService>(sp => new RemoteUserAdminService(sp.GetRequiredService<HttpClient>()));
 
 #if ANDROID || IOS
         builder.Services.AddSingleton<IDevicePush, NativePush>(); // Pushy su Android, APNs su iPhone

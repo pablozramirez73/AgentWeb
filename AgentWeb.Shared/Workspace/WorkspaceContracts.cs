@@ -230,6 +230,20 @@ public interface IAccountClient
     Uri ServerBase { get; } // indirizzo del server, per mostrare l'URL dell'endpoint MCP (/mcp)
 }
 
+// Gestione utenti, solo amministratori (pagina Impostazioni → Utenti). Implementato in-process dal server web
+// e via HTTP (/api/account/me, /api/admin/users) da browser WebAssembly e app MAUI.
+public interface IUserAdminService
+{
+    Task<bool> IsAdminAsync();
+    Task<List<string>> GetUsersAsync();                  // UnauthorizedAccessException se non sei amministratore
+    Task CreateUserAsync(string email, string password); // InvalidOperationException con il messaggio da mostrare
+}
+
+public static class UserLimits
+{
+    public const int MaxHumanUsers = 5; // per installazione; gli agenti non sono account
+}
+
 public interface IUserSession
 {
     event Action? Changed;
