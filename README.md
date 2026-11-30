@@ -124,6 +124,27 @@ L'agente parte con un ambiente pulito, senza connection string né segreti del s
 
 Exit code 0 = `succeeded`; qualunque altro = `failed` con la coda di stderr. Oltre `timeout_seconds` il processo viene terminato con tutto l'albero.
 
+### Verifica con il codice Python originale
+
+`tools/lightning-compat/run.sh` avvia AgentWeb con `/agl` attivo e un finto server vLLM. Poi riproduce le chiamate del trainer verl (`agl_rollout_manager.py`, `trainer.py`) e valida ogni risposta con i modelli Pydantic di `agentlightning`. Le fasi sono due:
+
+- `upstream`: i rollout li esegue il `LocalReconciler` Python originale;
+- `dotnet`: li esegue il controller .NET.
+
+```bash
+dotnet build AgentWeb.Web -c Release
+```
+
+```bash
+AGL_PYTHON=/percorso/venv/bin/python AGENTWEB_TEST_PG='Host=localhost;Username=...;Password=...;Database=postgres' tools/lightning-compat/run.sh upstream
+```
+
+```bash
+AGL_PYTHON=/percorso/venv/bin/python AGENTWEB_TEST_PG='Host=localhost;Username=...;Password=...;Database=postgres' tools/lightning-compat/run.sh dotnet
+```
+
+`AGL_PYTHON` deve avere `agentlightning` installato (verificato con 1.0.3, commit `6d7f272`: 29/29 controlli in entrambe le fasi). Non gira in CI.
+
 ### Differenze volute rispetto all'originale
 
 - **Controller**: comandi solo da allowlist e ambiente pulito. L'originale importa qualunque `agent_class` e passa all'agente tutto l'ambiente del server.
