@@ -1,0 +1,40 @@
+# Test su ogni pull request e push su main, con Postgres e pgvector.
+# Il deploy sul VPS resta quello del server: /opt/agentweb/deploy/compose.yaml (build da /opt/agentweb/src).
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: agentweb
+          POSTGRES_PASSWORD: agentweb
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U agentweb" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      AGENTWEB_TEST_PG: Host=localhost;Username=agentweb;Password=agentweb;Database=postgres
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      # Solo i progetti per Linux: l'app MAUI (Android/iOS) non serve al server.
+      - run: dotnet test AgentWeb.Tests/AgentWeb.Tests.csproj -c Release

@@ -75,6 +75,15 @@ public sealed class ChannelMemberEntity
     public DateTimeOffset AddedAt { get; set; }
 }
 
+// Notifiche scelte per una conversazione (canale o messaggio diretto): vince sulle impostazioni dell'account.
+// Nessuna riga = predefinite. Level: NotifyLevels.All / Mentions / Mute.
+public sealed class ChannelNotifyEntity
+{
+    public string UserName { get; set; } = "";
+    public int ChannelId { get; set; }
+    public string Level { get; set; } = "";
+}
+
 public sealed class MessageEntity
 {
     public long Id { get; set; }
@@ -158,6 +167,43 @@ public sealed class TaskEntity
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
 }
 
+// Action card (domanda strutturata di un agente). Lo stato non è una colonna: risposta = AnsweredBy valorizzato,
+// scaduta = ExpiresAt passato senza risposta. Rispondere è un UPDATE condizionato a "ancora aperta": vince la prima risposta.
+public sealed class ActionCardEntity
+{
+    public long Id { get; set; }
+    public int ChannelId { get; set; }
+    public long MessageId { get; set; }  // il messaggio dell'agente che porta la domanda (testo = domanda)
+    public int? TaskId { get; set; }     // task passato a chi l'ha chiesto in attesa della risposta
+    public string Author { get; set; } = ""; // agente
+    public string Question { get; set; } = "";
+    public CardKind Kind { get; set; }
+    public List<string> Options { get; set; } = [];
+    public bool AllowOther { get; set; }
+    public string? Audience { get; set; } // chi può rispondere (null = chi vede il canale)
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? ExpiresAt { get; set; }
+    public string? AnsweredBy { get; set; }
+    public DateTimeOffset? AnsweredAt { get; set; }
+    public List<string>? Selected { get; set; }
+    public string? Other { get; set; }
+}
+
+// Storico dei lavori degli agenti (pagina Statistiche): durata, esito e token usati. Token a 0 quando il provider non li riporta (es. daemon).
+public sealed class AgentRunEntity
+{
+    public long Id { get; set; }
+    public string Agent { get; set; } = "";
+    public int ChannelId { get; set; }
+    public string Kind { get; set; } = "";
+    public string? Model { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+    public double Seconds { get; set; }
+    public string? Error { get; set; }
+    public long InputTokens { get; set; }
+    public long OutputTokens { get; set; }
+}
+
 public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<AppUser>(options)
 {
     public DbSet<ChannelEntity> Channels => Set<ChannelEntity>();
@@ -172,6 +218,9 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<DaemonDeliveryEntity> DaemonDeliveries => Set<DaemonDeliveryEntity>();
     public DbSet<DaemonMachineEntity> DaemonMachines => Set<DaemonMachineEntity>();
     public DbSet<PushDeviceEntity> PushDevices => Set<PushDeviceEntity>();
+    public DbSet<ChannelNotifyEntity> ChannelNotify => Set<ChannelNotifyEntity>();
+    public DbSet<AgentRunEntity> AgentRuns => Set<AgentRunEntity>();
+    public DbSet<ActionCardEntity> ActionCards => Set<ActionCardEntity>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -181,6 +230,13 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<AppUser>().Property(u => u.NotifyMentions).HasDefaultValue(true);
         b.Entity<AppUser>().Property(u => u.NotifyPrivate).HasDefaultValue(true);
         b.Entity<AppUser>().Property(u => u.NotifyTasks).HasDefaultValue(true);
+        b.Entity<AgentRunEntity>().HasIndex(r => r.StartedAt);
+        b.Entity<AgentRunEntity>().Property(r => r.Agent).HasMaxLength(100);
+        b.Entity<AgentRunEntity>().Property(r => r.Kind).HasMaxLength(20);
+        b.Entity<AgentRunEntity>().Property(r => r.Model).HasMaxLength(200);
+        b.Entity<AgentRunEntity>().Property(r => r.Error).HasMaxLength(2000);
+        b.Entity<ChannelNotifyEntity>().HasKey(n => new { n.UserName, n.ChannelId });
+        b.Entity<ChannelNotifyEntity>().Property(n => n.Level).HasMaxLength(10);
         b.Entity<PushDeviceEntity>().HasIndex(d => d.Token).IsUnique();
         b.Entity<PushDeviceEntity>().HasIndex(d => d.UserName);
         b.Entity<PushDeviceEntity>().HasIndex(d => d.Sid);
@@ -188,7 +244,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<PushDeviceEntity>().Property(d => d.Token).HasMaxLength(1000);
         b.Entity<ChannelEntity>().HasIndex(c => c.Name).IsUnique();
         b.Entity<ChannelEntity>().HasIndex(c => c.DirectKey).IsUnique();
-        b.Entity<MessageEntity>().HasIndex(m => m.ChannelId);
+        // (ChannelId, Id): i non letti (Id > cursore) si contano leggendo solo i messaggi nuovi, non tutta la storia del canale.
+        b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Id });
         b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Author, m.ClientId }).IsUnique().HasFilter("\"ClientId\" IS NOT NULL");
         b.Entity<MessageEntity>().HasIndex(m => m.ParentId).HasFilter("\"ParentId\" IS NOT NULL");
         // Ricerca full-text dei messaggi (to_tsvector 'simple': nessuna lingua imposta, parole intere).
@@ -206,6 +263,14 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<UserSessionEntity>().HasIndex(s => s.UserName);
         b.Entity<MemoryEntity>().HasIndex(m => new { m.Scope, m.ChannelId });
         b.Entity<MemoryEntity>().HasIndex(m => new { m.Scope, m.AgentName });
+        b.Entity<ActionCardEntity>().HasIndex(c => c.ChannelId);
+        b.Entity<ActionCardEntity>().HasIndex(c => c.MessageId).IsUnique(); // un messaggio porta al massimo una card
+        b.Entity<ActionCardEntity>().HasIndex(c => c.TaskId).HasFilter("\"TaskId\" IS NOT NULL");
+        b.Entity<ActionCardEntity>().Property(c => c.Author).HasMaxLength(100);
+        b.Entity<ActionCardEntity>().Property(c => c.Question).HasMaxLength(CardRules.MaxQuestion);
+        b.Entity<ActionCardEntity>().Property(c => c.Audience).HasMaxLength(256);
+        b.Entity<ActionCardEntity>().Property(c => c.AnsweredBy).HasMaxLength(256);
+        b.Entity<ActionCardEntity>().Property(c => c.Other).HasMaxLength(CardRules.MaxOther);
         b.HasPostgresExtension("vector");
     }
 }
