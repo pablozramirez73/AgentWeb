@@ -1,4 +1,5 @@
 @* Impostazioni a due colonne: menu delle sezioni (con ricerca) a sinistra, la sezione aperta a destra. *@
+@inject IUserAdminService Admin
 <div class="settings-shell">
     <aside class="settings-nav">
         <div class="settings-search">
@@ -7,7 +8,7 @@
         </div>
         @foreach (var g in Groups)
         {
-            var items = g.Items.Where(Matches).ToList();
+            var items = g.Items.Where(i => !i.AdminOnly || isAdmin).Where(Matches).ToList();
             if (items.Count == 0) continue;
             <div class="settings-group">@g.Title</div>
             @foreach (var i in items)
@@ -30,8 +31,17 @@
     [Parameter] public RenderFragment? ChildContent { get; set; }
 
     string query = "";
+    bool isAdmin;
 
-    sealed record Item(string Label, string Href, string Icon, string Keywords);
+    // Le voci solo per amministratori si nascondono agli altri; il server comunque rifiuta (403) chi non lo è.
+    protected override async Task OnInitializedAsync()
+    {
+        // Server irraggiungibile o risposta inattesa: il menu resta senza le voci admin, la pagina si apre lo stesso.
+        try { isAdmin = await Admin.IsAdminAsync(); }
+        catch (Exception) { isAdmin = false; }
+    }
+
+    sealed record Item(string Label, string Href, string Icon, string Keywords, bool AdminOnly = false);
     sealed record Group(string Title, Item[] Items);
 
     // Proprietà, non campo statico: i testi dipendono dalla lingua, che si conosce solo all'avvio.
@@ -47,6 +57,7 @@
         new("Workspace",
         [
             new(T("settings.agents"), "settings", """<rect x="4" y="7" width="16" height="12" rx="3" /><path d="M12 3v4M9 12h.01M15 12h.01" />""", T("settings.agents.keywords")),
+            new(T("settings.users"), "users", """<circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M19 8v6M16 11h6" />""", T("settings.users.keywords"), AdminOnly: true),
         ]),
         new(T("settings.group.resources"),
         [

@@ -183,6 +183,30 @@ public sealed class LocalAgentSettingsService(AgentSettingsStore store, Authenti
     public async Task<List<string>> ListModelsAsync(LlmProviderConfig provider, CancellationToken ct = default) { await RequireAdminAsync(); return await store.ListModelsAsync(provider, ct); }
 }
 
+// Pagina Impostazioni → Utenti: stesse regole di /api/admin/users (solo amministratori, limite di account, validazione).
+public sealed class LocalUserAdminService(AuthenticationStateProvider auth, UserManager<AppUser> users, RoleManager<IdentityRole> roles) : IUserAdminService
+{
+    public async Task<bool> IsAdminAsync() => (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole);
+
+    async Task RequireAdminAsync()
+    {
+        if (!await IsAdminAsync()) throw new UnauthorizedAccessException(T("users.adminOnly"));
+    }
+
+    public async Task<List<string>> GetUsersAsync()
+    {
+        await RequireAdminAsync();
+        return await users.Users.OrderBy(u => u.UserName).Select(u => u.UserName!).ToListAsync();
+    }
+
+    public async Task CreateUserAsync(string email, string password)
+    {
+        await RequireAdminAsync();
+        var (_, error) = await AccountEndpoints.CreateUserAsync(users, roles, email, password, admin: false);
+        if (error is not null) throw new InvalidOperationException(error);
+    }
+}
+
 // Hub del workspace (browser WebAssembly e app MAUI). Gruppi:
 //   "u:{utente}"  -> eventi "channel" dei canali privati di cui è membro
 //   "ch:{id}"     -> task/typing/agenti del canale, solo dopo Watch con ChannelVisibility

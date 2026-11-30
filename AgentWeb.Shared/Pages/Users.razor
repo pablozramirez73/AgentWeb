@@ -1,0 +1,105 @@
+@page "/users"
+@rendermode InteractiveServer
+@using System.ComponentModel.DataAnnotations
+@inject IUserAdminService Admin
+
+<PageTitle>@T("settings.users") · AgentWeb</PageTitle>
+
+@* Solo amministratori: il server rifiuta comunque gli altri (in-process e /api/admin/users rispondono 403). *@
+<SettingsShell Title="@T("settings.users")">
+    @if (loadError is not null)
+    {
+        <div class="alert alert-warning py-2" role="alert">@loadError</div>
+    }
+    else if (users is null)
+    {
+        <p class="text-muted">@T("common.loading")</p>
+    }
+    else
+    {
+        <h3 class="section-label">@T("users.create")</h3>
+        <div class="card-block">
+            <p class="text-muted">@T("users.intro", UserLimits.MaxHumanUsers)</p>
+            @if (Full)
+            {
+                <div class="alert alert-info py-2 mb-0" role="status">@T("auth.userLimit", UserLimits.MaxHumanUsers)</div>
+            }
+            else
+            {
+                <form @onsubmit="CreateAsync" class="d-flex flex-column gap-2" style="max-width: 420px" novalidate>
+                    <label class="form-label mb-0" for="new-user-email">Email</label>
+                    <input class="form-control" id="new-user-email" type="email" autocomplete="off" maxlength="256"
+                           @bind="email" @bind:event="oninput" aria-invalid="@(emailError is null ? null : "true")" />
+                    @if (emailError is not null) { <div class="form-text text-danger">@emailError</div> }
+                    <label class="form-label mb-0" for="new-user-password">Password</label>
+                    <input class="form-control" id="new-user-password" type="password" autocomplete="new-password" @bind="password" @bind:event="oninput" />
+                    <label class="form-label mb-0" for="new-user-confirm">@T("account.repeatPassword")</label>
+                    <input class="form-control" id="new-user-confirm" type="password" autocomplete="new-password" @bind="confirm" @bind:event="oninput" />
+                    <div class="form-text">@T("account.passwordRules") @T("users.shareHint")</div>
+                    <div><button class="btn btn-primary" type="submit" disabled="@(!CanSubmit)">@T(busy ? "users.creating" : "users.create")</button></div>
+                    @if (notice is { } n) { <div class="alert @(n.Ok ? "alert-success" : "alert-danger") py-2 mb-0" role="status">@n.Text</div> }
+                </form>
+            }
+        </div>
+
+        <h3 class="section-label">@T("users.list", users.Count, UserLimits.MaxHumanUsers)</h3>
+        <div class="card-block p-0">
+            @foreach (var u in users)
+            {
+                <div class="user-row">
+                    <span class="avatar user-avatar" style="@AvatarColor.Style(u)" aria-hidden="true">@Initial(u)</span>
+                    <span class="user-email">@u</span>
+                </div>
+            }
+        </div>
+    }
+</SettingsShell>
+
+@code {
+    List<string>? users;
+    string? loadError, emailError;
+    string email = "", password = "", confirm = "";
+    (bool Ok, string Text)? notice;
+    bool busy;
+
+    bool Full => users is { Count: var c } && c >= UserLimits.MaxHumanUsers;
+    bool CanSubmit => !busy && !Full && email.Trim().Length > 0 && password.Length > 0 && confirm.Length > 0;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    async Task LoadAsync()
+    {
+        try { users = await Admin.GetUsersAsync(); loadError = null; }
+        catch (UnauthorizedAccessException ex) { loadError = ex.Message; }
+        catch (Exception ex) { loadError = T("users.loadFailed", ex.GetBaseException().Message); }
+    }
+
+    async Task CreateAsync()
+    {
+        notice = null;
+        emailError = Validate(email, password, confirm, out var passwordError);
+        if (emailError is not null) return;
+        if (passwordError is not null) { notice = (false, passwordError); return; }
+
+        busy = true;
+        var created = email.Trim();
+        try
+        {
+            await Admin.CreateUserAsync(created, password);
+            notice = (true, T("users.created", created));
+            email = password = confirm = "";
+            await LoadAsync();
+        }
+        catch (Exception ex) { notice = (false, ex.GetBaseException().Message); } // come le altre pagine: l'errore accanto al modulo
+        finally { busy = false; }
+    }
+
+    // Controlli rapidi prima della chiamata; le regole vere (password Identity, limite, duplicati) restano sul server.
+    static string? Validate(string email, string password, string confirm, out string? passwordError)
+    {
+        passwordError = password != confirm ? T("account.mismatch") : null;
+        return new EmailAddressAttribute().IsValid(email.Trim()) && email.Trim().Length > 0 ? null : T("auth.badEmail");
+    }
+
+    static string Initial(string user) => user[..1].ToUpperInvariant();
+}

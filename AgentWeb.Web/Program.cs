@@ -137,6 +137,7 @@ builder.Services.AddScoped<IUserSession, LocalUserSession>();
 builder.Services.AddScoped<IAccountClient, LocalAccountClient>();
 builder.Services.AddScoped<AgentWeb.Shared.Services.IDevicePush, AgentWeb.Shared.Services.BrowserPush>();
 builder.Services.AddScoped<IAgentSettingsService, LocalAgentSettingsService>();
+builder.Services.AddScoped<IUserAdminService, LocalUserAdminService>();
 
 // Compressione delle risposte: zstd (RFC 8878) per chi lo accetta, poi Brotli e Gzip (default di ASP.NET Core 11).
 // Niente su HTTPS (EnableForHttps resta false): con cookie e token nelle pagine si apre BREACH.
