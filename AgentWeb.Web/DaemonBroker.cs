@@ -62,14 +62,14 @@ public sealed partial class DaemonBroker(IConfiguration config, TimeProvider tim
             .ToListAsync();
     }
 
-    public async Task<string> AskAsync(string owner, string runtime, string prompt, CancellationToken ct)
+    public async Task<string> AskAsync(string owner, string runtime, string prompt, CancellationToken ct, string? agent = null)
     {
         if (!await OffersAsync(owner, runtime))
             throw new InvalidOperationException(T("broker.noDaemon", owner, runtime));
         var id = Guid.NewGuid().ToString("N");
         await using (var db = await dbf.CreateDbContextAsync())
         {
-            db.DaemonDeliveries.Add(new() { Id = id, Owner = Key(owner), Runtime = Key(runtime), Prompt = prompt, CreatedAt = Now, WaiterSeenAt = Now });
+            db.DaemonDeliveries.Add(new() { Id = id, Owner = Key(owner), Runtime = Key(runtime), Prompt = prompt, Agent = agent, CreatedAt = Now, WaiterSeenAt = Now });
             await db.SaveChangesAsync(CancellationToken.None);
         }
         Signal();
@@ -101,12 +101,14 @@ public sealed partial class DaemonBroker(IConfiguration config, TimeProvider tim
     public async Task<DaemonDelivery?> PollAsync(string owner, string sid, DaemonPollRequest req, CancellationToken ct)
     {
         var (o, runtimes, name) = (Key(owner), req.Runtimes.Select(Key).Distinct().ToArray(), req.Machine.Trim());
+        var (keyX, keyY) = (req.Key?.X, req.Key?.Y); // daemon vecchi: nessuna chiave, quindi nessun segreto per loro
         var until = Now + poll;
         // Una volta per poll: resta "vivo" per poll + lease, e il daemon ne fa subito un altro.
         await using (var db = await dbf.CreateDbContextAsync())
             await db.Database.ExecuteSqlAsync($"""
-                INSERT INTO "DaemonMachines" ("Sid", "Owner", "Name", "Runtimes", "LastSeen") VALUES ({sid}, {o}, {name}, {runtimes}, {Now})
-                ON CONFLICT ("Sid") DO UPDATE SET "Name" = EXCLUDED."Name", "Runtimes" = EXCLUDED."Runtimes", "LastSeen" = EXCLUDED."LastSeen"
+                INSERT INTO "DaemonMachines" ("Sid", "Owner", "Name", "Runtimes", "LastSeen", "KeyX", "KeyY") VALUES ({sid}, {o}, {name}, {runtimes}, {Now}, {keyX}, {keyY})
+                ON CONFLICT ("Sid") DO UPDATE SET "Name" = EXCLUDED."Name", "Runtimes" = EXCLUDED."Runtimes", "LastSeen" = EXCLUDED."LastSeen",
+                    "KeyX" = EXCLUDED."KeyX", "KeyY" = EXCLUDED."KeyY"
                 """, ct);
         while (true)
         {
@@ -121,7 +123,7 @@ public sealed partial class DaemonBroker(IConfiguration config, TimeProvider tim
                                   ORDER BY "Attempts" DESC, "CreatedAt" LIMIT 1 FOR UPDATE SKIP LOCKED)
                     RETURNING *
                     """).AsNoTracking().ToListAsync(ct);
-                if (taken is [var w]) return new(w.Id, w.Runtime, w.Prompt);
+                if (taken is [var w]) return new(w.Id, w.Runtime, w.Prompt, w.Agent);
             }
             var left = until - Now;
             if (left <= TimeSpan.Zero) return null;
@@ -194,6 +196,23 @@ public sealed partial class DaemonBroker(IConfiguration config, TimeProvider tim
 
     [GeneratedRegex(@"^[\p{L}\p{N}_.-]{1,50}$")]
     internal static partial Regex RuntimeName();
+
+    // Un punto vero della curva P-256 (ImportParameters lo verifica): una chiave sbagliata renderebbe i segreti impossibili da aprire.
+    internal static bool ValidKey(DaemonKey k)
+    {
+        if (!SecretRules.ValidKeyPart(k.X) || !SecretRules.ValidKeyPart(k.Y)) return false;
+        static byte[] D(string s) => Convert.FromBase64String(s.Replace('-', '+').Replace('_', '/') + "=");
+        try
+        {
+            using var ec = System.Security.Cryptography.ECDiffieHellman.Create(new System.Security.Cryptography.ECParameters
+            {
+                Curve = System.Security.Cryptography.ECCurve.NamedCurves.nistP256,
+                Q = new System.Security.Cryptography.ECPoint { X = D(k.X), Y = D(k.Y) },
+            });
+            return true;
+        }
+        catch (System.Security.Cryptography.CryptographicException) { return false; }
+    }
 }
 
 public static class DaemonEndpoints
@@ -207,6 +226,7 @@ public static class DaemonEndpoints
         {
             if (req.Machine is not { Length: > 0 and <= 100 } || req.Runtimes is not { Count: > 0 and <= 20 } || !req.Runtimes.All(DaemonBroker.RuntimeName().IsMatch))
                 return Results.Text(T("broker.badPoll"), statusCode: 400);
+            if (req.Key is { } k && !DaemonBroker.ValidKey(k)) return Results.Text(T("secret.badKey"), statusCode: 400);
             if (Sid(u) is not { } sid) return Results.Unauthorized();
             try { return await b.PollAsync(u.Identity!.Name!, sid, req, ct) is { } w ? Results.Ok(w) : Results.NoContent(); }
             catch (OperationCanceledException) { return Results.NoContent(); } // il daemon ha chiuso la connessione
@@ -216,6 +236,11 @@ public static class DaemonEndpoints
         d.MapPost("/deliveries/{id}/complete", async (string id, DaemonResult r, DaemonBroker b, ClaimsPrincipal u) =>
             Sid(u) is { } sid && await b.CompleteAsync(sid, id, r) ? Results.NoContent() : Results.NotFound());
         d.MapGet("/machines", (DaemonBroker b, ClaimsPrincipal u) => b.MachinesAsync(u.Identity!.Name!));
+        // Segreti cifrati per la chiave di questo computer: il daemon li apre in locale e conferma (il server poi li cancella).
+        d.MapGet("/secrets", async (WorkspaceStore s, ClaimsPrincipal u) =>
+            Sid(u) is { } sid ? Results.Ok(await s.SecretsForAsync(u.Identity!.Name!, sid)) : Results.Unauthorized());
+        d.MapPost("/secrets/{id:long}/ack", async (long id, SecretAckRequest r, WorkspaceStore s, ClaimsPrincipal u) =>
+            Sid(u) is { } sid && await s.AckSecretAsync(u.Identity!.Name!, sid, id, r.Error) ? Results.NoContent() : Results.NotFound());
     }
 
     static string? Sid(ClaimsPrincipal u) => u.FindFirstValue(SessionStore.Claim);
@@ -223,10 +248,10 @@ public static class DaemonEndpoints
 
 // LLM "daemon": il modello gira sul computer dell'utente indicato (Url) con il runtime indicato (DefaultModel).
 // Niente strumenti di AgentWeb: il runtime locale ha i suoi. La conversazione diventa un unico prompt di testo.
-public sealed class DaemonChatClient(DaemonBroker daemons, string owner, string runtime) : IChatClient
+public sealed class DaemonChatClient(DaemonBroker daemons, string owner, string runtime, string? agent = null) : IChatClient
 {
     public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
-        new(new ChatMessage(ChatRole.Assistant, await daemons.AskAsync(owner, runtime, Prompt(messages), cancellationToken)));
+        new(new ChatMessage(ChatRole.Assistant, await daemons.AskAsync(owner, runtime, Prompt(messages), cancellationToken, agent)));
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)

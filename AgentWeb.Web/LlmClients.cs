@@ -60,7 +60,11 @@ public sealed class LlmClients(IConfiguration config, DaemonBroker daemons)
             .UseFunctionInvocation(configure: f => f.AllowConcurrentInvocation = true).Build());
     }
 
-    public IChatClient For(LocalAgentConfig agent) => For(agent.Llm);
+    // Agente daemon: client per agente (non condiviso), così la consegna porta il nome dell'agente e il daemon gli passa i suoi segreti.
+    public IChatClient For(LocalAgentConfig agent) => agent.Llm.Kind == LlmKinds.Daemon
+        ? cache.GetOrAdd(string.Join('\u0001', "daemon-agent", agent.Name, agent.Llm.Url.Trim(), agent.Llm.DefaultModel),
+            _ => new DaemonChatClient(daemons, agent.Llm.Url.Trim(), agent.Llm.DefaultModel, agent.Name))
+        : For(agent.Llm);
 
     // "Carica modelli": l'elenco dei modelli che il server LLM espone, con l'URL e il token inseriti (anche non ancora salvati).
     public static async Task<List<string>> ListModelsAsync(LlmProviderConfig p, CancellationToken ct)

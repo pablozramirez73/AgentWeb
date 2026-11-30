@@ -427,6 +427,20 @@
         {
             <div class="qcard-meta">@T("card.ui.expired")</div>
         }
+        else if (c.Kind == CardKind.Secret && CanAnswer(c))
+        {
+            @* Il valore si cifra qui, nel browser, per la chiave del computer dell'agente: al server arriva solo il testo cifrato. *@
+            <form class="qcard-form" @onsubmit="() => SendSecretAsync(c)">
+                <label class="qcard-secret-name">🔒 <code>@c.SecretName</code></label>
+                <input type="password" class="form-control form-control-sm" autocomplete="off" spellcheck="false" maxlength="4000"
+                       value="@secretValues.GetValueOrDefault(c.Id)" @oninput="e => SetSecret(c, e)"
+                       aria-label="@T("secret.ui.value", c.SecretName)" placeholder="@T("secret.ui.value", c.SecretName)" />
+                <div class="qcard-row">
+                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(string.IsNullOrEmpty(secretValues.GetValueOrDefault(c.Id)) || cardSending.Contains(c.Id))">@T("secret.ui.send")</button>
+                    <span class="qcard-meta">@T("secret.ui.note", c.Machine, c.Author)</span>
+                </div>
+            </form>
+        }
         else if (!CanAnswer(c))
         {
             <ul class="qcard-options qcard-readonly">@foreach (var o in c.Options) { <li>@o</li> }</ul>
@@ -480,6 +494,30 @@
         if (c.Kind == CardKind.Single && !string.IsNullOrWhiteSpace(text)) Picks(c).Clear();
     }
 
+    // ---------- Segreti: cifrati qui con Web Crypto (sealed.js), il testo in chiaro non lascia mai il browser ----------
+    readonly Dictionary<long, string> secretValues = [];
+    IJSObjectReference? sealer;
+
+    void SetSecret(ActionCardDto c, ChangeEventArgs e) => secretValues[c.Id] = e.Value?.ToString() ?? "";
+
+    Task SendSecretAsync(ActionCardDto c) => Run(async () =>
+    {
+        if (secretValues.GetValueOrDefault(c.Id) is not { Length: > 0 } value || c.KeyX is null || c.KeyY is null || !cardSending.Add(c.Id)) return;
+        try
+        {
+            sealer ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AgentWeb.Shared/sealed.js");
+            var sealedValue = await sealer.InvokeAsync<string>("sealEcdhEsA256Gcm", c.KeyX, c.KeyY, value);
+            secretValues.Remove(c.Id); // il valore non resta nella pagina un attimo più del necessario
+            UpsertCard(await Ws.AnswerCardAsync(c.Id, new(null, null, sealedValue)));
+        }
+        catch (Exception)
+        {
+            if ((await Ws.GetCardsAsync(c.ChannelId)).FirstOrDefault(x => x.Id == c.Id) is { } fresh) UpsertCard(fresh);
+            throw;
+        }
+        finally { cardSending.Remove(c.Id); }
+    });
+
     Task AnswerAsync(ActionCardDto c) => Run(async () =>
     {
         if (!Ready(c) || !cardSending.Add(c.Id)) return;
@@ -504,7 +542,8 @@
         else if (cards[i].Status == CardStatus.Open || card.Status != CardStatus.Open) cards[i] = card; // una risposta non torna aperta (eventi fuori ordine)
     }
 
-    static string AnswerText(ActionCardDto c) => string.Join("; ", (c.Selected ?? []).Concat(c.Other is { } o ? [o] : []));
+    static string AnswerText(ActionCardDto c) => c.Kind == CardKind.Secret ? T("secret.ui.sent", c.SecretName, c.Machine)
+        : string.Join("; ", (c.Selected ?? []).Concat(c.Other is { } o ? [o] : []));
 
     static string Who(string? user) => user is null ? T("card.ui.anyone") : user.Split('@')[0];
 
@@ -868,5 +907,6 @@
         Ws.Changed -= OnEvent;
         typingSweep?.Dispose();
         if (module is not null) try { await module.DisposeAsync(); } catch (JSDisconnectedException) { }
+        if (sealer is not null) try { await sealer.DisposeAsync(); } catch (JSDisconnectedException) { }
     }
 }

@@ -194,11 +194,22 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
 
     async Task ReplyAsync(AgentJob job, CancellationToken ct)
     {
-        var prompt = T("agent.prompt.reply", job.Agent, await ws.TranscriptAsync(job.ChannelId), TakeMarker, await TeamAsync(job.Agent, job.ChannelId));
+        var prompt = T("agent.prompt.reply", job.Agent, await ws.TranscriptAsync(job.ChannelId), TakeMarker, await TeamAsync(job.Agent, job.ChannelId)) + SecretHint(job.Agent);
         var request = job.MessageId is { } id ? await ws.MessageAsync(job.ChannelId, id)
             : (await ws.LatestMessagesAsync(job.ChannelId, 5)).LastOrDefault(m => m.Text.Contains('@' + job.Agent, StringComparison.OrdinalIgnoreCase));
         var focus = request?.Text;
         var reply = await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, focus, ThreadId: job.ParentId));
+        // Agente daemon che chiede un segreto: scheda cifrata per il suo computer; risponde chi l'ha menzionato.
+        if (IsDaemon(job.Agent) && SecretRules.ParseMarker(reply) is { } asked)
+        {
+            try
+            {
+                await ws.CreateSecretCardAsync(job.ChannelId, job.Agent, asked.Name, asked.Question, null, job.ParentId ?? request?.Id,
+                    request is { Kind: AuthorKind.User } r ? r.Author : null);
+                return;
+            }
+            catch (ArgumentException ex) { reply = ex.Message; } // es. computer senza chiave: lo si dice nel canale invece della scheda
+        }
         // Lavoro vero: diventa un task della richiesta (conferma nel suo thread, poi il lavoro parte dalla coda).
         if (reply.TrimStart().StartsWith(TakeMarker, StringComparison.OrdinalIgnoreCase))
         {
@@ -211,6 +222,11 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
 
     // Il task è del suo assegnatario, che lo coordina: può dividerlo tra gli altri agenti (ask_agent) e poi compone il risultato.
     const string TakeMarker = "TASK:";
+
+    bool IsDaemon(string agent) => settings.Get().FindLocal(agent)?.DaemonOwner is not null;
+
+    // Solo agli agenti daemon: un segreto cifrato ha senso solo se la chiave per aprirlo sta sul computer, non sul server.
+    string SecretHint(string agent) => IsDaemon(agent) ? "\n" + T("agent.prompt.secret", SecretRules.Marker) : "";
     static string HandMarker => T("agent.handMarker");
 
     async Task RunTaskAsync(AgentJob job, int taskId, CancellationToken ct)
@@ -225,7 +241,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             var answers = await ws.CardAnswersForTaskAsync(taskId);
             var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description,
                 (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)),
-                await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker);
+                await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
             startedAt = DateTimeOffset.UtcNow;
             result = (await runtime.AskAsync(job.Agent, prompt, ct,
                 new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId))).Trim();
@@ -237,6 +253,17 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
         // Da qui il lavoro è fatto: un errore nel pubblicare non deve trasformare il task in «Fallito» perdendo il risultato.
         if (result.Length == 0) result = T("agent.noResult");
+        // Agente daemon che chiede un segreto: scheda cifrata per il suo computer nel thread del task (OpenCardForTaskAsync lo ferma qui sotto).
+        if (IsDaemon(job.Agent) && SecretRules.ParseMarker(result) is { } asked)
+        {
+            try { await ws.CreateSecretCardAsync(job.ChannelId, job.Agent, asked.Name, asked.Question, taskId, task.MessageId, null); }
+            catch (ArgumentException ex) // computer senza chiave o task chiesto da un agente: il task si ferma con il motivo
+            {
+                await ws.FinishTaskAsync(taskId, WorkStatus.Failed, ex.Message);
+                await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("agent.stuck", task.Id, task.Title, ex.Message), WorkspaceStore.NoMentions, parentId: task.MessageId);
+                return;
+            }
+        }
         // Ha fatto una domanda con ask_question: il task aspetta la risposta, qualunque cosa abbia scritto dopo
         // (non ci si affida al modello per il marcatore). La scheda è già nel thread; qui solo l'avviso a chi deve rispondere.
         if (await ws.OpenCardForTaskAsync(taskId, startedAt) is { } card)
