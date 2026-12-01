@@ -106,23 +106,57 @@
 @media (min-width: 768px) {
     .navbar-toggler { display: none; }
 
+    /* Il marchio sta nella barra in alto: qui resta solo il binario di icone */
+    .brand-row { display: none; }
+
     .nav-scrollable {
         display: flex;
         flex-direction: column;
-        height: calc(100% - 4.25rem);
-        overflow-y: auto;
-        padding: .5rem .85rem 1rem;
+        height: 100%;
+        padding: .75rem .5rem 1rem;
     }
 
-    /* Piede: una piccola card pastello in fondo al pannello */
-    .nav-foot {
-        display: block;
-        margin: auto 0 0;
-        padding: .9rem 1rem;
-        font-size: .78rem;
-        line-height: 1.5;
-        color: var(--text-2);
-        background: linear-gradient(135deg, var(--surface-2), var(--peach-cream));
-        border-radius: var(--radius);
+    .nav-list { gap: .35rem; align-items: stretch; }
+
+    /* Voce del binario: icona in uno squircle, etichetta piccola sotto */
+    .nav-list ::deep .nav-item {
+        flex-direction: column;
+        justify-content: center;
+        gap: .2rem;
+        min-height: 0;
+        padding: .3rem .1rem;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--on-chrome);
+        font-size: .68rem;
+        font-weight: 650;
+        line-height: 1.2;
+        text-align: center;
+        box-shadow: none;
+    }
+
+    .nav-list ::deep .nav-item svg {
+        width: 2.6rem;
+        height: 2.6rem;
+        padding: .62rem;
+        border-radius: var(--radius-sm);
+        background: transparent;
+        color: var(--on-chrome);
+        border: 1.5px solid transparent;
+    }
+
+    .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .nav-list ::deep .nav-item:hover { background: transparent; color: var(--on-chrome); transform: none; }
+    .nav-list ::deep .nav-item:hover svg { background: var(--chrome-hover); transform: translateY(-1px); }
+    .nav-list ::deep .nav-item:active svg { transform: scale(.92); }
+
+    /* Attiva: lo squircle si riempie di bianco con il bordo della cornice, come una "tessera" in rilievo */
+    .nav-list ::deep .nav-item.active { background: transparent; color: var(--on-chrome); font-weight: 750; box-shadow: none; }
+    .nav-list ::deep .nav-item.active svg {
+        background: var(--surface);
+        color: var(--ink);
+        border-color: var(--on-chrome);
+        box-shadow: var(--shadow-sm);
     }
 }

@@ -1,0 +1,123 @@
+/* ==========================================================================
+   AgentWeb (sito web) — tavolozza "Laguna": acqua marina e corallo.
+   Caricato solo dal server web dopo app.css: ridefinisce i token, quindi componenti e regole restano quelli
+   del design system (vedi DESIGN_SYSTEM.md). L'app MAUI non carica questo file e resta sulla tavolozza viola.
+   Contrasti (WCAG): testo 15:1 sullo sfondo, --muted ≥ 4.5:1 su sfondo, cornice ed elenco, primario con testo
+   bianco 5.5:1, testo sulla voce attiva corallo 9.8:1.
+   ========================================================================== */
+
+:root {
+    --bg: #F6FAF9;
+    --bg-2: #F6FAF9;
+    --surface: #FFFFFF;
+    --surface-2: #E2F2ED;          /* hover, contenitori tinti */
+    --surface-3: #C7E7DE;          /* premuto, selezionato */
+    --mint-milk: #ECFDF5;
+    --peach-cream: #FFF1EC;
+    --border: rgba(15, 118, 110, .14);
+    --border-strong: rgba(15, 118, 110, .30);
+
+    --text: #0F2422;               /* inchiostro di laguna */
+    --text-2: #29423F;
+    --muted: #4F6965;
+
+    --ink: #0F766E;                /* primario: teal profondo */
+    --ink-hover: #115E59;
+    --ink-contrast: #FFFFFF;
+    --accent-2: #F97360;           /* corallo */
+    --peach: #FF8F78;
+    --ink-soft: #E2F2ED;
+    --focus: rgba(20, 184, 166, .40);
+
+    --shadow-sm: 0 2px 6px -2px rgba(15, 118, 110, .12), 0 1px 2px rgba(15, 36, 34, .04);
+    --shadow: 0 14px 32px -10px rgba(15, 118, 110, .16), 0 6px 16px -6px rgba(249, 115, 96, .08);
+    --shadow-lg: 0 24px 48px -12px rgba(15, 118, 110, .22), 0 10px 24px -8px rgba(249, 115, 96, .12);
+
+    --chrome: #CDE8E1;             /* acqua marina: barra in alto e binario */
+    --chrome-border: #A9D4C9;
+    --chrome-hover: #B7DFD5;
+    --on-chrome: #0F2422;
+    --sidebar: #EEF7F4;            /* elenco canali */
+    --highlight: #FFB199;          /* voce attiva: corallo chiaro */
+    --on-highlight: #2A1610;
+
+    --bs-link-color-rgb: 15, 118, 110;
+    --bs-link-hover-color-rgb: 17, 94, 89;
+    --maui-status-bar-safe-area-background: var(--chrome);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme=light]) {
+        --bg: #0B1615;
+        --bg-2: #0B1615;
+        --surface: #132624;
+        --surface-2: #1B3532;
+        --surface-3: #24453F;
+        --mint-milk: #0F3A31;
+        --peach-cream: #3A1F19;
+        --border: rgba(94, 234, 212, .14);
+        --border-strong: rgba(94, 234, 212, .30);
+        --text: #EAF6F3;
+        --text-2: #CBE3DE;
+        --muted: #93B2AC;
+        --ink: #2DD4BF;
+        --ink-hover: #5EEAD4;
+        --ink-contrast: #05201C;
+        --accent-2: #FB8A74;
+        --ink-soft: #1B3532;
+        --focus: rgba(94, 234, 212, .40);
+        --shadow-sm: 0 2px 6px -2px rgba(0, 0, 0, .45);
+        --shadow: 0 14px 32px -10px rgba(0, 0, 0, .55), 0 6px 16px -6px rgba(45, 212, 191, .10);
+        --shadow-lg: 0 24px 48px -14px rgba(0, 0, 0, .6), 0 10px 24px -8px rgba(45, 212, 191, .14);
+        --chrome: #12302F;
+        --chrome-border: #1F4744;
+        --chrome-hover: #1B3F3D;
+        --on-chrome: #EAF6F3;
+        --sidebar: #0F2120;
+        --highlight: #FF9F85;
+        --on-highlight: #2A1610;
+        --bs-link-color-rgb: 45, 212, 191;
+        --bs-link-hover-color-rgb: 94, 234, 212;
+    }
+}
+
+:root[data-theme=dark] {
+    --bg: #0B1615;
+    --bg-2: #0B1615;
+    --surface: #132624;
+    --surface-2: #1B3532;
+    --surface-3: #24453F;
+    --mint-milk: #0F3A31;
+    --peach-cream: #3A1F19;
+    --border: rgba(94, 234, 212, .14);
+    --border-strong: rgba(94, 234, 212, .30);
+    --text: #EAF6F3;
+    --text-2: #CBE3DE;
+    --muted: #93B2AC;
+    --ink: #2DD4BF;
+    --ink-hover: #5EEAD4;
+    --ink-contrast: #05201C;
+    --accent-2: #FB8A74;
+    --ink-soft: #1B3532;
+    --focus: rgba(94, 234, 212, .40);
+    --shadow-sm: 0 2px 6px -2px rgba(0, 0, 0, .45);
+    --shadow: 0 14px 32px -10px rgba(0, 0, 0, .55), 0 6px 16px -6px rgba(45, 212, 191, .10);
+    --shadow-lg: 0 24px 48px -14px rgba(0, 0, 0, .6), 0 10px 24px -8px rgba(45, 212, 191, .14);
+    --chrome: #12302F;
+    --chrome-border: #1F4744;
+    --chrome-hover: #1B3F3D;
+    --on-chrome: #EAF6F3;
+    --sidebar: #0F2120;
+    --highlight: #FF9F85;
+    --on-highlight: #2A1610;
+    --bs-link-color-rgb: 45, 212, 191;
+    --bs-link-hover-color-rgb: 94, 234, 212;
+}
+
+/* Sfondo piatto: la cornice dà già il colore, niente nuvole di gradiente */
+html, body { background: var(--bg); }
+
+/* Sul sito la ricerca sta nella barra in alto (⌘K): quella nell'elenco canali serve solo su telefono */
+@media (min-width: 768px) {
+    .workspace .search { display: none !important; }
+}

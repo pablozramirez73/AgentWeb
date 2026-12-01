@@ -1,5 +1,6 @@
-/* Guscio "bento": su desktop la navigazione è un pannello bianco che fluttua sul cielo pastello, con margine
-   attorno e angoli da 28px; il contenuto respira accanto. Su telefono il pannello diventa una barra in alto. */
+/* Guscio in stile chat: barra in alto a tutta larghezza e binario di icone a sinistra hanno lo stesso colore di "cornice"
+   (--chrome); il contenuto sta in un'area unica, senza margini, come in un'app di messaggistica.
+   Su telefono il binario diventa la barra in alto con il menu a tendina, come prima. */
 .shell {
     display: flex;
     flex-direction: column;
@@ -7,31 +8,110 @@
     min-height: 100dvh;
 }
 
-.main {
+.frame {
     flex: 1;
-    min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
 }
 
-/* Intestazione: vetro smerigliato chiaro, senza bordo duro */
+/* ---------- Barra in alto ---------- */
 .topbar {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-    height: 4rem;
+    z-index: 6;
+    height: 3.5rem;
     display: flex;
     align-items: center;
     justify-content: flex-end;
     gap: 1rem;
-    padding: 0 1.75rem;
-    background: color-mix(in srgb, var(--bg) 72%, transparent);
-    -webkit-backdrop-filter: saturate(170%) blur(16px);
-    backdrop-filter: saturate(170%) blur(16px);
+    padding: 0 1rem;
+    background: var(--chrome);
+    color: var(--on-chrome);
+    border-bottom: 1px solid var(--chrome-border);
+}
+
+.top-brand {
+    display: none;
+    align-items: center;
+    gap: .6rem;
+    color: var(--on-chrome);
+    text-decoration: none;
+    font-family: var(--font-display);
+    font-weight: 800;
+    font-size: 1.05rem;
+    letter-spacing: -.03em;
+    border-radius: var(--pill);
+}
+
+.top-brand-mark {
+    width: 2rem;
+    height: 2rem;
+    padding: .4rem;
+    border-radius: var(--r-xs);
+    background: var(--ink);
+    color: var(--ink-contrast);
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    transition: transform .4s var(--spring);
+}
+
+.top-brand:hover .top-brand-mark { transform: rotate(-8deg) scale(1.06); }
+.top-brand-mark circle { fill: currentColor; stroke: none; }
+
+/* Ricerca globale al centro: pillola bianca con la scorciatoia ⌘K a destra */
+.top-search {
+    display: none;
+    align-items: center;
+    gap: .55rem;
+    flex: 0 1 40rem;
+    height: 2.4rem;
+    margin: 0 auto;
+    padding: 0 .4rem 0 .9rem;
+    background: var(--surface);
+    border: 1.5px solid var(--chrome-border);
+    border-radius: var(--pill);
+    transition: border-color .2s var(--ease), box-shadow .2s var(--ease);
+}
+
+.top-search:focus-within { border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus); }
+
+.top-search svg {
+    width: 1.05rem;
+    height: 1.05rem;
+    flex: 0 0 auto;
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 2;
+    stroke-linecap: round;
+}
+
+.top-search input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text);
+    font-size: .92rem;
+}
+
+.top-search input::placeholder { color: var(--muted); }
+
+.top-search-key {
+    font-family: var(--font);
+    font-size: .72rem;
+    font-weight: 650;
+    color: var(--muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--r-xs);
+    padding: .1rem .45rem;
 }
 
 .content {
     flex: 1;
+    min-width: 0;
     width: 100%;
     max-width: 1240px;
     margin: 0 auto;
@@ -39,26 +119,36 @@
 }
 
 @media (min-width: 768px) {
-    .shell { flex-direction: row; }
+    .shell { height: 100dvh; min-height: 0; }
 
+    .top-brand, .top-search { display: inline-flex; }
+    .topbar { justify-content: space-between; padding: 0 1rem 0 .85rem; }
+
+    .frame { flex-direction: row; overflow: hidden; }
+
+    /* Binario: stessa cornice della barra in alto */
     .sidebar {
-        width: 264px;
-        flex: 0 0 264px;
-        height: calc(100dvh - 2rem);
-        position: sticky;
-        top: 1rem;
-        margin: 1rem 0 1rem 1rem;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-lg);
-        box-shadow: var(--shadow);
-        overflow: hidden;
+        width: 5.25rem;
+        flex: 0 0 5.25rem;
+        background: var(--chrome);
+        border-right: 1px solid var(--chrome-border);
+        overflow-y: auto;
+        overflow-x: hidden;
     }
 
-    .content { padding: .75rem 2.5rem 3.5rem; }
+    /* Il contenuto scorre nella sua area; la cornice resta ferma */
+    .content {
+        max-width: none;
+        margin: 0;
+        overflow-y: auto;
+        padding: 1.5rem 2.5rem 3.5rem;
+        background: var(--bg);
+    }
 }
 
 @media (max-width: 767.98px) {
+    .topbar { height: 3.25rem; }
+
     .sidebar {
         position: sticky;
         top: 0;
@@ -72,6 +162,5 @@
         box-shadow: var(--shadow);
     }
 
-    .topbar { position: static; padding: 0 1rem; height: 3.25rem; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; }
     .content { padding: .5rem 1rem 2.5rem; }
 }

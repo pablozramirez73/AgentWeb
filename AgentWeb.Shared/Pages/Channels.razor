@@ -4,6 +4,7 @@
 @implements IAsyncDisposable
 @inject IWorkspaceClient Ws
 @inject IJSRuntime JS
+@inject NavigationManager Nav
 
 <PageTitle>@(current is null ? T("nav.channels") : $"{(current.IsPrivate ? "🔒" : "#")} {current.Name} · AgentWeb")</PageTitle>
 
@@ -12,9 +13,9 @@
         <form class="search" role="search" @onsubmit="SearchAsync">
             <input class="form-control form-control-sm" type="search" @bind="searchQuery" @bind:event="oninput" placeholder="@T("ch.search")" aria-label="@T("ch.search")" maxlength="200" />
         </form>
-        <div class="channels-head">@T("nav.channels")</div>
+        <div class="channels-head">@T("nav.channels") <span class="channels-count">@Rooms.Count</span></div>
         <ul class="channel-links">
-            @foreach (var c in (ChannelList ?? []).Where(c => c.With is null)) @* i messaggi diretti stanno nella pagina Messaggi *@
+            @foreach (var c in Rooms)
             {
                 <li>
                     <a href="channels/@c.Id" class="channel-link @(c.Id == ChannelId ? "active" : "")" aria-current="@(c.Id == ChannelId ? "page" : null)">
@@ -35,6 +36,25 @@
                 </li>
             }
         </ul>
+        @if (Directs.Count > 0)
+        {
+            <div class="channels-head">@T("ch.directs") <span class="channels-count">@Directs.Count</span></div>
+            <ul class="channel-links">
+                @foreach (var c in Directs)
+                {
+                    <li>
+                        <a href="channels/@c.Id" class="channel-link @(c.Id == ChannelId ? "active" : "")" aria-current="@(c.Id == ChannelId ? "page" : null)">
+                            <span class="avatar" style="@AvatarColor.Style(c.With!, "1.3rem")" aria-hidden="true">@Initials(c.With!)</span>
+                            <span>@ShortName(c.With!)</span>
+                            @if (c.Unread > 0 && c.Id != ChannelId)
+                            {
+                                <span class="count" title="@T("act.unread", c.Unread)">@c.Unread</span>
+                            }
+                        </a>
+                    </li>
+                }
+            </ul>
+        }
         <form @onsubmit="CreateChannelAsync" class="new-channel">
             <input class="form-control form-control-sm" @bind="newChannel" @bind:event="oninput" placeholder="@T("ch.new")" aria-label="@T("ch.newName")" maxlength="50" />
             <label class="private-toggle" title="@T("ch.membersOnly")">
@@ -54,7 +74,7 @@
         {
             <header class="channel-head">
                 <div class="channel-title"><h1 class="h3">@T("ch.searchFor", searchedFor)</h1><p class="channel-meta">@T("ch.results", searchResults.Count)</p></div>
-                <button class="btn btn-outline-secondary btn-sm" @onclick="() => searchResults = null">@T("app.close")</button>
+                <button class="btn btn-outline-secondary btn-sm" @onclick="CloseSearch">@T("app.close")</button>
             </header>
             <ul class="search-results">
                 @foreach (var h in searchResults)
@@ -79,7 +99,14 @@
         {
             <header class="channel-head">
                 <div class="channel-title">
-                    <h1 class="h3">@(current.IsPrivate ? "🔒" : "#")&nbsp;@current.Name</h1>
+                    @if (current.With is { } with)
+                    {
+                        <h1 class="h3"><span class="avatar" style="@AvatarColor.Style(with, "1.9rem")" aria-hidden="true">@Initials(with)</span>@ShortName(with)</h1>
+                    }
+                    else
+                    {
+                        <h1 class="h3"><span class="channel-glyph" aria-hidden="true">@(current.IsPrivate ? "🔒" : "#")</span>@current.Name</h1>
+                    }
                     <p class="channel-meta">
                         @(current.IsPrivate ? T("ch.privateMembers", members.Count) : T("ch.public"))
                         @if (channelAgents.Agents.Count > 0) { <span> · @T(channelAgents.Agents.Count == 1 ? "ch.oneAgent" : "ch.agents", channelAgents.Agents.Count)</span> }
@@ -118,7 +145,7 @@
                 }
             </div>
 
-            @if (current.IsPrivate)
+            @if (current.IsPrivate && current.With is null) @* in un messaggio diretto i membri sono fissi *@
             {
                 <form @onsubmit="AddMemberAsync" class="members">
                     @foreach (var m in members) { <span class="chip"><span class="avatar" style="@AvatarColor.Style(m, "1.25rem")">@Initials(m)</span>@m</span> }
@@ -293,6 +320,13 @@
 
 @code {
     [Parameter] public int? ChannelId { get; set; }
+
+    // Ricerca globale della barra in alto (form GET): /?q=parola apre i risultati qui.
+    [SupplyParameterFromQuery(Name = "q")] public string? Query { get; set; }
+    string appliedQuery = "";
+
+    List<ChannelDto> Rooms => (ChannelList ?? []).Where(c => c.With is null).ToList();
+    List<ChannelDto> Directs => (ChannelList ?? []).Where(c => c.With is not null).ToList();
 
     // Stato persistito dal prerender (.NET 10+): il browser riceve i dati già caricati sul server dentro la pagina
     // e non li richiede di nuovo. Dopo l'iscrizione al canale basta una richiesta "dal messaggio N in poi".
@@ -591,6 +625,28 @@
     }
 
     protected override async Task OnParametersSetAsync()
+    {
+        await LoadChannelIfChangedAsync();
+        await ApplyQueryAsync();
+    }
+
+    async Task ApplyQueryAsync()
+    {
+        var q = Query?.Trim() ?? "";
+        if (q == appliedQuery) return;
+        appliedQuery = q;
+        searchQuery = q;
+        if (q.Length == 0) searchResults = null;
+        else await SearchAsync();
+    }
+
+    void CloseSearch()
+    {
+        searchResults = null;
+        if (!string.IsNullOrEmpty(Query)) Nav.NavigateTo(Nav.GetUriWithQueryParameter("q", (string?)null));
+    }
+
+    async Task LoadChannelIfChangedAsync()
     {
         if (loadedChannel == ChannelId) return;
         loadedChannel = ChannelId;
@@ -899,6 +955,8 @@
         var parts = name.Split(['.', '_', '-', ' '], StringSplitOptions.RemoveEmptyEntries);
         return parts.Length >= 2 ? $"{parts[0][0]}{parts[1][0]}" : name[..Math.Min(2, name.Length)];
     }
+
+    static string ShortName(string user) => user.Split('@')[0];
 
     static string Label(WorkStatus s) => s == WorkStatus.Backlog ? "Backlog" : T("task.status." + s);
 

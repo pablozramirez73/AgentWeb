@@ -132,6 +132,7 @@ public static class AccountEndpoints
             <title>{{T("login.signIn")}} · AgentWeb</title>
             <link rel="stylesheet" href="/_content/AgentWeb.Shared/lib/bootstrap/dist/css/bootstrap.min.css" />
             <link rel="stylesheet" href="/_content/AgentWeb.Shared/app.css" />
+            <link rel="stylesheet" href="/_content/AgentWeb.Shared/web.css" />
             <link rel="manifest" href="/_content/AgentWeb.Shared/manifest.webmanifest" />
             <link rel="apple-touch-icon" href="/_content/AgentWeb.Shared/icon-180.png" />
             <meta name="apple-mobile-web-app-title" content="AgentWeb" />

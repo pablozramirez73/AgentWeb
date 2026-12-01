@@ -7,3 +7,15 @@ if (navScrollable && navToggler) {
         navToggler.click();
     });
 }
+
+// ⌘K / Ctrl+K: porta il cursore nella ricerca globale della barra in alto (se visibile).
+document.addEventListener("keydown", e => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
+        const search = document.getElementById("global-search");
+        if (search && search.offsetParent !== null) {
+            e.preventDefault();
+            search.focus();
+            search.select();
+        }
+    }
+});
