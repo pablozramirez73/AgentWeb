@@ -147,7 +147,7 @@
 }
 
 @media (max-width: 767.98px) {
-    .topbar { height: 3.25rem; }
+    .topbar { height: 3.25rem; background: transparent; border-bottom: 0; }
 
     .sidebar {
         position: sticky;
