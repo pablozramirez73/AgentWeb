@@ -223,6 +223,7 @@
   "ch.create": "Create",
   "ch.createdBy": "created by {0}",
   "ch.delete": "Delete",
+  "ch.directs": "Direct messages",
   "ch.enterHint": "Enter to send · Shift+Enter for a new line",
   "ch.fileTooBig": "File too large: at most 1 MB.",
   "ch.mem.document": "Document",

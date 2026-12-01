@@ -11,3 +11,7 @@
 .flex-column, .navbar-brand {
     padding-left: env(safe-area-inset-left, 0px);
 }
+
+/* La ricerca globale della barra in alto è un form GET del sito web: nell'app la navigazione completa
+   ricaricherebbe la WebView, quindi si usa la ricerca dentro la pagina dei canali. */
+.top-search { display: none !important; }

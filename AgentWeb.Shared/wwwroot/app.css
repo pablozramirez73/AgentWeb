@@ -105,6 +105,16 @@
     --bs-focus-ring-color: var(--focus);
 
     --maui-status-bar-safe-area-background: var(--bg);
+
+    /* --- Guscio in stile chat (barra in alto, binario, elenco canali). Default derivati dalla tavolozza;
+           il sito web li ridefinisce in web.css con la tavolozza "Laguna". --- */
+    --chrome: var(--surface-2);          /* barra in alto e binario di icone */
+    --chrome-border: var(--border-strong);
+    --chrome-hover: var(--surface-3);
+    --on-chrome: var(--text);
+    --sidebar: var(--surface);           /* elenco canali */
+    --highlight: var(--ink);             /* voce attiva dell'elenco */
+    --on-highlight: var(--ink-contrast);
 }
 
 /* Tema scuro: stessa struttura, "uva notturna" con pastelli luminosi come accento. */
@@ -402,3 +412,8 @@ textarea.form-control, textarea.form-control-sm { border-radius: var(--radius-sm
 #blazor-error-ui .reload { margin-left: .5rem; font-weight: 650; }
 .blazor-error-boundary { background: var(--peach-cream); border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent); border-radius: var(--radius); padding: 1rem 1.25rem; color: var(--danger); }
 .blazor-error-boundary::after { content: "Si è verificato un errore."; }
+
+/* La pagina dei canali occupa tutta l'area del contenuto, come un'app di chat (desktop e tablet) */
+@media (min-width: 768px) {
+    .content:has(> .workspace) { padding: 0; overflow: hidden; }
+}

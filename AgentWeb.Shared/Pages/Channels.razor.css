@@ -89,15 +89,20 @@
 .typing { padding: .5rem .85rem; }
 
 /* ---------- Compositore ---------- */
+/* Riquadro unico: il testo sopra a tutta larghezza, sotto la barra degli strumenti (allega, "come task", invia a destra). */
 .composer {
-    display: flex; align-items: flex-end; gap: .5rem;
-    margin-top: .75rem; padding: .4rem .4rem .4rem .9rem;
-    background: var(--surface); border: 1.5px solid var(--border); border-radius: var(--radius-lg);
-    box-shadow: var(--shadow); transition: border-color .2s var(--ease), box-shadow .2s var(--ease);
+    display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .5rem;
+    margin-top: .75rem; padding: .55rem .55rem .45rem .9rem;
+    background: var(--surface); border: 1.5px solid var(--border-strong); border-radius: var(--radius);
+    box-shadow: var(--shadow-sm); transition: border-color .2s var(--ease), box-shadow .2s var(--ease);
 }
-.composer:focus-within { border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus), var(--shadow); }
-.composer textarea { border: 0; box-shadow: none !important; padding: .45rem 0; resize: none; background: transparent; min-height: 2.2rem; line-height: 1.4; }
+.composer:focus-within { border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus), var(--shadow-sm); }
+.composer textarea { order: -1; flex: 1 0 100%; border: 0; box-shadow: none !important; padding: .35rem 0; resize: none; background: transparent; min-height: 2.4rem; line-height: 1.45; }
 .composer textarea:focus { border: 0; }
+.composer .attach { order: 1; }
+.composer .as-task { order: 2; margin-left: auto; }
+.composer button[type=submit] { order: 3; }
+.composer:not(:has(.as-task)) button[type=submit] { margin-left: auto; }
 .composer .btn-icon svg { width: 1.05rem; height: 1.05rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .composer-hint { margin: .45rem .9rem 0; font-size: .74rem; color: var(--muted); }
 
@@ -151,7 +156,7 @@
 .empty-state p { color: var(--muted); }
 
 @media (max-width: 767.98px) {
-    .workspace { grid-template-columns: 1fr; gap: 1.25rem; }
+    .workspace { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; } /* minmax: gli elenchi orizzontali scorrono, non allargano la pagina */
     .channels { position: static; padding: .6rem; border-radius: var(--radius); }
     .channels-head, .new-channel { display: none; }
     .channel-links { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; gap: .35rem; padding-bottom: .1rem; margin: 0; }
@@ -273,3 +278,60 @@
 /* Scheda segreto */
 .qcard-secret-name { font-size: .85rem; color: var(--text-2); }
 .qcard-secret-name code { font-family: var(--mono); font-size: .85em; background: var(--surface-2); border-radius: var(--r-xs); padding: .08rem .4rem; }
+
+/* ---------- Desktop: layout da app di chat ----------
+   Elenco canali a sinistra a tutta altezza (colore --sidebar), il canale a destra con intestazione su una riga,
+   il flusso dei messaggi che riempie lo spazio e il compositore ancorato in basso. */
+@media (min-width: 768px) {
+    .workspace { grid-template-columns: 272px minmax(0, 1fr); gap: 0; height: 100%; align-items: stretch; }
+
+    .channels {
+        position: static; overflow-y: auto; padding: 1rem .7rem;
+        background: var(--sidebar); border: 0; border-right: 1px solid var(--chrome-border); border-radius: 0; box-shadow: none;
+    }
+
+    .channels-head { display: flex; align-items: center; gap: .4rem; padding: .35rem .7rem .4rem; font-size: .8rem; letter-spacing: .02em; text-transform: none; color: var(--muted); }
+    .channels-count { font-weight: 600; opacity: .85; }
+    .channel-links { gap: .1rem; }
+
+    .channel-link {
+        border: 1.5px solid transparent; border-radius: var(--radius-sm); padding: .42rem .7rem;
+        color: var(--text); font-weight: 600;
+    }
+    .channel-link:hover { background: var(--surface-2); color: var(--text); transform: none; }
+    .channel-link.active {
+        background: var(--highlight); color: var(--on-highlight); font-weight: 750;
+        border-color: color-mix(in srgb, var(--on-highlight) 75%, transparent); box-shadow: none;
+    }
+    .channel-link .glyph { opacity: .9; }
+    .channel-link .avatar { font-size: .6rem; }
+
+    .new-channel { margin: 0 .35rem; }
+
+    .channel { height: 100%; overflow-y: auto; padding: 0 1.5rem 1rem; background: var(--surface); }
+
+    .channel-head {
+        position: sticky; top: 0; z-index: 2;
+        flex-wrap: nowrap; align-items: center; gap: .75rem;
+        margin: 0 -1.5rem .75rem; padding: .65rem 1.5rem;
+        background: var(--surface); border-bottom: 1px solid var(--border-strong);
+    }
+    .channel-title { display: flex; align-items: center; gap: .75rem; min-width: 0; flex: 1; }
+    .channel-title h1 { display: flex; align-items: center; gap: .6rem; font-size: 1.2rem; white-space: nowrap; flex: 0 0 auto; }
+    .channel-meta { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .channel-glyph {
+        display: inline-grid; place-items: center; width: 2rem; height: 2rem;
+        border-radius: var(--r-xs); background: var(--highlight); color: var(--on-highlight);
+        border: 1.5px solid color-mix(in srgb, var(--on-highlight) 75%, transparent);
+        font-size: 1rem; font-weight: 800;
+    }
+
+    .agents-bar { margin: 0 0 .5rem; }
+
+    /* Il flusso riempie lo spazio tra intestazione e compositore: niente card, i messaggi stanno sul fondo del canale */
+    .feed { flex: 1 1 auto; height: auto; min-height: 240px; margin: 0 -.75rem; padding: .5rem .25rem; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+
+    .composer { margin-top: .5rem; }
+
+    .empty-state { margin-top: 4rem; }
+}

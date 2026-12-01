@@ -223,6 +223,7 @@
   "ch.create": "Crea",
   "ch.createdBy": "creato da {0}",
   "ch.delete": "Cancella",
+  "ch.directs": "Messaggi diretti",
   "ch.enterHint": "Invio per inviare · Maiusc+Invio per andare a capo",
   "ch.fileTooBig": "File troppo grande: massimo 1 MB.",
   "ch.mem.document": "Documento",

@@ -1,14 +1,29 @@
 ﻿@inherits LayoutComponentBase
 
+@* Guscio in stile chat: barra in alto a tutta larghezza (marchio, ricerca globale, utente), binario di icone a sinistra,
+   contenuto a destra. Su telefono il binario torna la barra con il menu a tendina. *@
 <div class="shell">
-    <aside class="sidebar">
-        <NavMenu />
-    </aside>
+    <header class="topbar">
+        <a class="top-brand" href="">
+            <svg class="top-brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="6" cy="12" r="3" /><circle cx="18" cy="6" r="3" /><circle cx="18" cy="18" r="3" />
+                <path d="M8.6 10.6 15.4 7.4M8.6 13.4l6.8 3.2" />
+            </svg>
+            <span>AgentWeb</span>
+        </a>
+        @* GET verso la pagina dei canali: la ricerca funziona anche senza interattività e il risultato ha un URL. *@
+        <form class="top-search" role="search" action="" method="get">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+            <input id="global-search" type="search" name="q" placeholder="@T("ch.search")" aria-label="@T("ch.search")" maxlength="200" autocomplete="off" />
+            <kbd class="top-search-key" aria-hidden="true">⌘K</kbd>
+        </form>
+        <UserBar />
+    </header>
 
-    <div class="main">
-        <header class="topbar">
-            <UserBar />
-        </header>
+    <div class="frame">
+        <aside class="sidebar">
+            <NavMenu />
+        </aside>
 
         <main class="content">
             @Body
