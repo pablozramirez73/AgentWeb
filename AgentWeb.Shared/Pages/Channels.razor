@@ -8,7 +8,7 @@
 
 <PageTitle>@(current is null ? T("nav.channels") : $"{(current.IsPrivate ? "🔒" : "#")} {current.Name} · AgentWeb")</PageTitle>
 
-<div class="workspace">
+<div class="workspace @IosClass">
     <aside class="channels" aria-label="@T("nav.channels")">
         <form class="search" role="search" @onsubmit="SearchAsync">
             <input class="form-control form-control-sm" type="search" @bind="searchQuery" @bind:event="oninput" placeholder="@T("ch.search")" aria-label="@T("ch.search")" maxlength="200" />
@@ -97,61 +97,154 @@
         }
         else
         {
-            <header class="channel-head">
-                <div class="channel-title">
-                    @if (current.With is { } with)
-                    {
-                        <h1 class="h3"><span class="avatar" style="@AvatarColor.Style(with, "1.9rem")" aria-hidden="true">@Initials(with)</span>@ShortName(with)</h1>
-                    }
-                    else
-                    {
-                        <h1 class="h3"><span class="channel-glyph" aria-hidden="true">@(current.IsPrivate ? "🔒" : "#")</span>@current.Name</h1>
-                    }
-                    <p class="channel-meta">
-                        @(current.IsPrivate ? T("ch.privateMembers", members.Count) : T("ch.public"))
-                        @if (channelAgents.Agents.Count > 0) { <span> · @T(channelAgents.Agents.Count == 1 ? "ch.oneAgent" : "ch.agents", channelAgents.Agents.Count)</span> }
-                    </p>
-                </div>
-                <NotifySelect ChannelId="current.Id" />
-                <div class="nav-tabs" role="tablist">
-                    <button class="nav-link @(tab == "msg" ? "active" : "")" role="tab" aria-selected="@(tab == "msg")" @onclick='() => tab = "msg"'>@T("nav.messages")</button>
-                    <button class="nav-link @(tab == "task" ? "active" : "")" role="tab" aria-selected="@(tab == "task")" @onclick='() => tab = "task"'>
-                        @T("nav.tasks") @if (OpenTasks > 0) { <span class="count">@OpenTasks</span> }
-                    </button>
-                    <button class="nav-link @(tab == "mem" ? "active" : "")" role="tab" aria-selected="@(tab == "mem")" @onclick="OpenMemoryAsync">@T("tools.memory")</button>
-                </div>
-            </header>
-
-            <div class="agents-bar">
-                @foreach (var a in channelAgents.Agents)
-                {
-                    <span class="chip chip-agent">@AgentAvatar(a, "1.25rem")@a
-                        @if (channelAgents.CanManage)
-                        {
-                            <button type="button" class="chip-x" title="@T("ch.removeAgent", a)" aria-label="@T("ch.remove", a)" @onclick="() => RemoveAgentAsync(a)">✕</button>
-                        }
-                    </span>
-                }
-                @if (channelAgents.CanManage && channelAgents.Available.Count > 0)
-                {
-                    <select class="form-select form-select-sm add-agent" value="" @onchange="AddAgentAsync" aria-label="@T("ch.addAgentLabel")">
-                        <option value="">+ @T("ch.addAgent")</option>
-                        @foreach (var a in channelAgents.Available) { <option value="@a">@a</option> }
-                    </select>
-                }
-                else if (channelAgents.Agents.Count == 0)
-                {
-                    <span class="text-muted small">@T(channelAgents.CanManage ? "ch.noAgentsEnabled" : "ch.noAgents")</span>
-                }
-            </div>
-
-            @if (current.IsPrivate && current.With is null) @* in un messaggio diretto i membri sono fissi *@
+            @if (Ios)
             {
-                <form @onsubmit="AddMemberAsync" class="members">
-                    @foreach (var m in members) { <span class="chip"><span class="avatar" style="@AvatarColor.Style(m, "1.25rem")">@Initials(m)</span>@m</span> }
-                    <input class="form-control form-control-sm" @bind="newMember" @bind:event="oninput" placeholder="@T("ch.addByEmail")" aria-label="@T("ch.userToAdd")" />
-                    <button class="btn btn-outline-secondary btn-sm" type="submit" disabled="@string.IsNullOrWhiteSpace(newMember)">@T("ch.add")</button>
-                </form>
+                @* iPhone: barra come nelle app di messaggistica. Indietro, chi/cosa è la conversazione, task, menu "…". *@
+                <header class="ios-head">
+                    <button type="button" class="ios-icon-btn" @onclick="Back" aria-label="@T("app.back")">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4M10 6l-6 6 6 6" /></svg>
+                    </button>
+                    <button type="button" class="ios-head-title" @onclick="ToggleDetails" aria-expanded="@(detailsOpen ? "true" : "false")">
+                        @if (current.With is { } dm)
+                        {
+                            <span class="avatar ios-head-avatar" style="@AvatarColor.Style(dm, "2.25rem")" aria-hidden="true">@Initials(dm)</span>
+                            <strong>@ShortName(dm)</strong>
+                        }
+                        else
+                        {
+                            <span class="ios-head-glyph" aria-hidden="true">@(current.IsPrivate ? "🔒" : "#")</span>
+                            <strong>@current.Name</strong>
+                        }
+                        <span class="ios-head-meta">@IosMeta</span>
+                    </button>
+                    <button type="button" class="ios-icon-btn @(tab == "task" ? "active" : "")" @onclick="ToggleTasks" aria-label="@T("ch.showTasks")" aria-pressed="@(tab == "task" ? "true" : "false")">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 6h9M11 12h9M11 18h9" /><rect x="3.5" y="4" width="4" height="4" rx="1.2" /><path d="m3.6 12.2 1.5 1.5 2.6-2.8M3.6 18.2l1.5 1.5 2.6-2.8" /></svg>
+                        @if (OpenTasks > 0) { <span class="ios-dot-count">@OpenTasks</span> }
+                    </button>
+                    <button type="button" class="ios-icon-btn" @onclick="() => menuOpen = !menuOpen" aria-label="@T("ch.moreActions")" aria-expanded="@(menuOpen ? "true" : "false")">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+                    </button>
+                    @if (menuOpen)
+                    {
+                        <div class="ios-backdrop" @onclick="() => menuOpen = false"></div>
+                        <div class="ios-menu" role="menu">
+                            <button type="button" role="menuitem" @onclick="OpenSearch">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>@T("ch.search")
+                            </button>
+                            <button type="button" role="menuitem" @onclick="OpenMemoryFromMenuAsync">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9" /></svg>@T("ch.openMemory")
+                            </button>
+                            <button type="button" role="menuitem" @onclick="ToggleDetails">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" /></svg>@T("ch.details")
+                            </button>
+                        </div>
+                    }
+                </header>
+                @if (searchOpen)
+                {
+                    <form class="ios-search" role="search" @onsubmit="SearchAsync">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                        <input type="search" @bind="searchQuery" @bind:event="oninput" placeholder="@T("ch.search")" aria-label="@T("ch.search")" maxlength="200" enterkeyhint="search" />
+                        <button type="button" class="chip-x" aria-label="@T("app.close")" @onclick="() => searchOpen = false">✕</button>
+                    </form>
+                }
+                @if (detailsOpen)
+                {
+                    @* Dettagli e impostazioni: notifiche, agenti del canale, membri (sul web stanno sotto l'intestazione). *@
+                    <div class="ios-details fade-in">
+                        <NotifySelect ChannelId="current.Id" />
+                        <div class="agents-bar">
+                            @foreach (var a in channelAgents.Agents)
+                            {
+                                <span class="chip chip-agent">@AgentAvatar(a, "1.25rem")@a
+                                    @if (channelAgents.CanManage)
+                                    {
+                                        <button type="button" class="chip-x" title="@T("ch.removeAgent", a)" aria-label="@T("ch.remove", a)" @onclick="() => RemoveAgentAsync(a)">✕</button>
+                                    }
+                                </span>
+                            }
+                            @if (channelAgents.CanManage && channelAgents.Available.Count > 0)
+                            {
+                                <select class="form-select form-select-sm add-agent" value="" @onchange="AddAgentAsync" aria-label="@T("ch.addAgentLabel")">
+                                    <option value="">+ @T("ch.addAgent")</option>
+                                    @foreach (var a in channelAgents.Available) { <option value="@a">@a</option> }
+                                </select>
+                            }
+                            else if (channelAgents.Agents.Count == 0)
+                            {
+                                <span class="text-muted small">@T(channelAgents.CanManage ? "ch.noAgentsEnabled" : "ch.noAgents")</span>
+                            }
+                        </div>
+
+                        @if (current.IsPrivate && current.With is null) @* in un messaggio diretto i membri sono fissi *@
+                        {
+                            <form @onsubmit="AddMemberAsync" class="members">
+                                @foreach (var m in members) { <span class="chip"><span class="avatar" style="@AvatarColor.Style(m, "1.25rem")">@Initials(m)</span>@m</span> }
+                                <input class="form-control form-control-sm" @bind="newMember" @bind:event="oninput" placeholder="@T("ch.addByEmail")" aria-label="@T("ch.userToAdd")" />
+                                <button class="btn btn-outline-secondary btn-sm" type="submit" disabled="@string.IsNullOrWhiteSpace(newMember)">@T("ch.add")</button>
+                            </form>
+                        }
+                    </div>
+                }
+            }
+            else
+            {
+                <header class="channel-head">
+                    <div class="channel-title">
+                        @if (current.With is { } with)
+                        {
+                            <h1 class="h3"><span class="avatar" style="@AvatarColor.Style(with, "1.9rem")" aria-hidden="true">@Initials(with)</span>@ShortName(with)</h1>
+                        }
+                        else
+                        {
+                            <h1 class="h3"><span class="channel-glyph" aria-hidden="true">@(current.IsPrivate ? "🔒" : "#")</span>@current.Name</h1>
+                        }
+                        <p class="channel-meta">
+                            @(current.IsPrivate ? T("ch.privateMembers", members.Count) : T("ch.public"))
+                            @if (channelAgents.Agents.Count > 0) { <span> · @T(channelAgents.Agents.Count == 1 ? "ch.oneAgent" : "ch.agents", channelAgents.Agents.Count)</span> }
+                        </p>
+                    </div>
+                    <NotifySelect ChannelId="current.Id" />
+                    <div class="nav-tabs" role="tablist">
+                        <button class="nav-link @(tab == "msg" ? "active" : "")" role="tab" aria-selected="@(tab == "msg")" @onclick='() => tab = "msg"'>@T("nav.messages")</button>
+                        <button class="nav-link @(tab == "task" ? "active" : "")" role="tab" aria-selected="@(tab == "task")" @onclick='() => tab = "task"'>
+                            @T("nav.tasks") @if (OpenTasks > 0) { <span class="count">@OpenTasks</span> }
+                        </button>
+                        <button class="nav-link @(tab == "mem" ? "active" : "")" role="tab" aria-selected="@(tab == "mem")" @onclick="OpenMemoryAsync">@T("tools.memory")</button>
+                    </div>
+                </header>
+
+                <div class="agents-bar">
+                    @foreach (var a in channelAgents.Agents)
+                    {
+                        <span class="chip chip-agent">@AgentAvatar(a, "1.25rem")@a
+                            @if (channelAgents.CanManage)
+                            {
+                                <button type="button" class="chip-x" title="@T("ch.removeAgent", a)" aria-label="@T("ch.remove", a)" @onclick="() => RemoveAgentAsync(a)">✕</button>
+                            }
+                        </span>
+                    }
+                    @if (channelAgents.CanManage && channelAgents.Available.Count > 0)
+                    {
+                        <select class="form-select form-select-sm add-agent" value="" @onchange="AddAgentAsync" aria-label="@T("ch.addAgentLabel")">
+                            <option value="">+ @T("ch.addAgent")</option>
+                            @foreach (var a in channelAgents.Available) { <option value="@a">@a</option> }
+                        </select>
+                    }
+                    else if (channelAgents.Agents.Count == 0)
+                    {
+                        <span class="text-muted small">@T(channelAgents.CanManage ? "ch.noAgentsEnabled" : "ch.noAgents")</span>
+                    }
+                </div>
+
+                @if (current.IsPrivate && current.With is null) @* in un messaggio diretto i membri sono fissi *@
+                {
+                    <form @onsubmit="AddMemberAsync" class="members">
+                        @foreach (var m in members) { <span class="chip"><span class="avatar" style="@AvatarColor.Style(m, "1.25rem")">@Initials(m)</span>@m</span> }
+                        <input class="form-control form-control-sm" @bind="newMember" @bind:event="oninput" placeholder="@T("ch.addByEmail")" aria-label="@T("ch.userToAdd")" />
+                        <button class="btn btn-outline-secondary btn-sm" type="submit" disabled="@string.IsNullOrWhiteSpace(newMember)">@T("ch.add")</button>
+                    </form>
+                }
             }
 
             @if (tab == "msg")
@@ -211,25 +304,67 @@
                         }
                     </ul>
                 }
-                <form @onsubmit="SendAsync" class="composer">
-                    @if (replyTo is null)
+                @if (Ios)
+                {
+                    @* iPhone: riquadro unico con il testo sopra e gli strumenti sotto (galleria, fotocamera, documento, "come task", invia). *@
+                    <form @onsubmit="SendAsync" class="composer composer-ios">
+                        <textarea class="form-control" rows="1" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
+                                  placeholder="@IosPlaceholder"></textarea>
+                        <div class="composer-tools">
+                            <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9M18 2v4M16 4h4" /></svg>
+                                <span class="visually-hidden">@T("att.add")</span>
+                                <InputFile OnChange="SendImageAsync" accept="image/png,image/jpeg,image/webp,image/gif" disabled="@sendingImage" />
+                            </label>
+                            <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.camera")">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4Z" /><circle cx="12" cy="13" r="3.5" /></svg>
+                                <span class="visually-hidden">@T("att.camera")</span>
+                                @* capture: apre direttamente la fotocamera; iOS converte lo scatto in JPEG. *@
+                                <InputFile OnChange="SendImageAsync" accept="image/jpeg,image/png" capture="environment" disabled="@sendingImage" />
+                            </label>
+                            <label class="tool attach" title="@T("att.document")">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9" /></svg>
+                                <span class="visually-hidden">@T("att.document")</span>
+                                <InputFile OnChange="UploadAsync" accept=".txt,.md,.markdown,.csv,.json,.xml,.html,.log" />
+                            </label>
+                            @if (replyTo is null)
+                            {
+                                <label class="as-task" title="@T("ch.asTask.help")">
+                                    <input type="checkbox" class="form-check-input" @bind="asTask" /> @T("ch.asTask")
+                                </label>
+                            }
+                            <button class="send" type="submit" disabled="@string.IsNullOrWhiteSpace(draft)" aria-label="@T("chat.send")">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z" /></svg>
+                            </button>
+                        </div>
+                    </form>
+                    @if (memoryStatus is { } up)
                     {
-                        <label class="as-task" title="@T("ch.asTask.help")">
-                            <input type="checkbox" @bind="asTask" /> @T("ch.asTask")
-                        </label>
+                        <div class="composer-status small @(up.Ok ? "text-success" : "text-danger")" role="status">@up.Text</div>
                     }
-                    <label class="btn btn-outline-secondary btn-icon attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 8" /></svg>
-                        <span class="visually-hidden">@T("att.add")</span>
-                        <InputFile OnChange="SendImageAsync" accept="image/png,image/jpeg,image/webp,image/gif" disabled="@sendingImage" />
-                    </label>
-                    <textarea class="form-control" rows="1" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
-                              placeholder="@T("ch.composer", current.Name)"></textarea>
-                    <button class="btn btn-primary btn-icon" type="submit" disabled="@string.IsNullOrWhiteSpace(draft)" aria-label="@T("chat.send")">
-                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
-                    </button>
-                </form>
-                <p class="composer-hint">
+                }
+                else
+                {
+                    <form @onsubmit="SendAsync" class="composer">
+                        @if (replyTo is null)
+                        {
+                            <label class="as-task" title="@T("ch.asTask.help")">
+                                <input type="checkbox" @bind="asTask" /> @T("ch.asTask")
+                            </label>
+                        }
+                        <label class="btn btn-outline-secondary btn-icon attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 8" /></svg>
+                            <span class="visually-hidden">@T("att.add")</span>
+                            <InputFile OnChange="SendImageAsync" accept="image/png,image/jpeg,image/webp,image/gif" disabled="@sendingImage" />
+                        </label>
+                        <textarea class="form-control" rows="1" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
+                                  placeholder="@T("ch.composer", current.Name)"></textarea>
+                        <button class="btn btn-primary btn-icon" type="submit" disabled="@string.IsNullOrWhiteSpace(draft)" aria-label="@T("chat.send")">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6" /></svg>
+                        </button>
+                    </form>
+                }
+                <p class="composer-hint @(Ios ? "d-none" : "")">
                     @T("ch.enterHint")
                     @if (channelAgents.Agents.Count > 0) { <span> · @string.Join("  ", channelAgents.Agents.Select(a => "@" + a))</span> }
                 </p>
@@ -321,6 +456,40 @@
 @code {
     [Parameter] public int? ChannelId { get; set; }
 
+    // Solo nell'app MAUI (AppRoot): su iPhone la pagina usa il layout nativo, sul sito e su Android quello di sempre.
+    [CascadingParameter] public AgentWeb.Shared.Services.NativeShell? Shell { get; set; }
+    bool Ios => Shell?.IsIos == true;
+
+    // iPhone: elenco dei canali a tutto schermo ("home"), oppure la conversazione (o i risultati di ricerca) a schermo intero.
+    string IosClass => !Ios ? "" : current is null && searchResults is null ? "ios-home" : "ios-room";
+
+    bool menuOpen, detailsOpen, searchOpen;
+
+    string IosPlaceholder => current is null ? "" : T("ch.messageTo", current.With is { } to ? ShortName(to) : "#" + current.Name);
+
+    string IosMeta => current is null ? "" :
+        (current.IsPrivate ? T("ch.privateMembers", members.Count) : T("ch.public"))
+        + (channelAgents.Agents.Count > 0 ? " · " + T(channelAgents.Agents.Count == 1 ? "ch.oneAgent" : "ch.agents", channelAgents.Agents.Count) : "");
+
+    // Indietro: da task o memoria si torna ai messaggi, dai messaggi all'elenco dei canali.
+    void Back()
+    {
+        menuOpen = false;
+        if (detailsOpen || searchOpen) { detailsOpen = searchOpen = false; return; }
+        if (tab != "msg") { tab = "msg"; return; }
+        Nav.NavigateTo("");
+    }
+
+    void ToggleTasks() { menuOpen = false; tab = tab == "task" ? "msg" : "task"; }
+    void ToggleDetails() { menuOpen = false; detailsOpen = !detailsOpen; }
+    void OpenSearch() { menuOpen = false; searchOpen = true; }
+
+    Task OpenMemoryFromMenuAsync()
+    {
+        menuOpen = false;
+        return OpenMemoryAsync();
+    }
+
     // Ricerca globale della barra in alto (form GET): /?q=parola apre i risultati qui.
     [SupplyParameterFromQuery(Name = "q")] public string? Query { get; set; }
     string appliedQuery = "";
@@ -379,7 +548,7 @@
         }
         else
         {
-            <article class="msg fade-in @(x.Grouped ? "grouped" : "") @(x.Reply ? "reply" : "")" @key="x.M.Id">
+            <article class="msg fade-in @(x.Grouped ? "grouped" : "") @(x.Reply ? "reply" : "")" @key="x.M.Id" tabindex="@(Ios ? "-1" : null)">
                 @if (x.Grouped)
                 {
                     <span class="msg-gutter"><time>@x.M.At.ToLocalTime().ToString("HH:mm")</time></span>
@@ -653,6 +822,7 @@
         current = ChannelList?.FirstOrDefault(c => c.Id == ChannelId);
         _ = LoadIconsAsync(); // a ogni cambio di canale: le icone appena disegnate sostituiscono quelle provvisorie
         typing.Clear(); peopleTyping.Clear(); tab = "msg"; memoryItems = null; replyTo = null; lastMarked = 0; searchResults = null;
+        menuOpen = detailsOpen = searchOpen = false; memoryStatus = null;
         await Run(async () =>
         {
             if (current is null) { await Ws.WatchChannelAsync(null); messages = []; tasks = []; cards = []; reactions = []; members = []; channelAgents = NoAgents; Snapshot = null; return; }

@@ -7,10 +7,31 @@
     <title>AgentWeb</title>
     <base href="/" />
     <script src="_content/AgentWeb.Shared/theme.js"></script>
+    <script>
+        // iPhone/iPad: aspetto "nativo" (ios.css). Il markup lo decide il C# (NativeShell); la classe serve subito, prima del primo disegno.
+        (() => {
+            const ua = navigator.userAgent;
+            if (!/iPhone|iPad|iPod/.test(ua) && !(/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
+            const root = document.documentElement;
+            root.classList.add("ios");
+            // La WebView non si accorcia quando compare la tastiera: la conversazione segue la parte visibile (visualViewport).
+            const vv = window.visualViewport;
+            if (!vv) return;
+            const sync = () => {
+                root.style.setProperty("--vvh", vv.height + "px");
+                root.style.setProperty("--vvt", vv.offsetTop + "px");
+                root.classList.toggle("kb", window.innerHeight - vv.height > 120);
+            };
+            vv.addEventListener("resize", sync);
+            vv.addEventListener("scroll", sync);
+            sync();
+        })();
+    </script>
     <link rel="stylesheet" href="_content/AgentWeb.Shared/lib/bootstrap/dist/css/bootstrap.min.css" />
     <link rel="stylesheet" href="_content/Microsoft.AspNetCore.Components.AI/ai-chat.css" />
     <link rel="stylesheet" href="_content/AgentWeb.Shared/app.css" />
     <link rel="stylesheet" href="app.css" />
+    <link rel="stylesheet" href="ios.css" />
     <link rel="stylesheet" href="AgentWeb.styles.css" />
     <link rel="icon" href="data:,">
 </head>
