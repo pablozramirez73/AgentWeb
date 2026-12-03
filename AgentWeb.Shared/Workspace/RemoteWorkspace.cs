@@ -164,6 +164,27 @@ public sealed class RemoteUserAdminService(HttpClient http) : IUserAdminService
         await EnsureOkAsync(r);
     }
 
+    public async Task<List<UserAdminDto>> GetUserDetailsAsync()
+    {
+        using var r = await http.GetAsync("api/admin/users/details");
+        await EnsureOkAsync(r);
+        return await r.Content.ReadFromJsonAsync<List<UserAdminDto>>() ?? [];
+    }
+
+    public async Task UpdateUserAsync(string userName, UpdateUserRequest request)
+    {
+        using var r = await http.PutAsJsonAsync(UserUrl(userName), request);
+        await EnsureOkAsync(r);
+    }
+
+    public async Task DeleteUserAsync(string userName)
+    {
+        using var r = await http.DeleteAsync(UserUrl(userName));
+        await EnsureOkAsync(r);
+    }
+
+    static string UserUrl(string userName) => "api/admin/users/" + Uri.EscapeDataString(userName);
+
     // Il 403 della policy arriva senza corpo: messaggio chiaro invece di "HTTP 403". Gli altri errori sono testo del server.
     static async Task EnsureOkAsync(HttpResponseMessage r)
     {

@@ -237,7 +237,17 @@ public interface IUserAdminService
     Task<bool> IsAdminAsync();
     Task<List<string>> GetUsersAsync();                  // UnauthorizedAccessException se non sei amministratore
     Task CreateUserAsync(string email, string password); // InvalidOperationException con il messaggio da mostrare
+    Task<List<UserAdminDto>> GetUserDetailsAsync();      // come GetUsersAsync, con nome, ruolo e "sei tu"
+    // InvalidOperationException con il messaggio da mostrare (utente inesistente, ultimo amministratore, password debole…).
+    Task UpdateUserAsync(string userName, UpdateUserRequest request);
+    Task DeleteUserAsync(string userName);               // non te stesso, non l'ultimo amministratore
 }
+
+// Riga della pagina Utenti. L'email (UserName) non si modifica: è l'identità a cui puntano messaggi, canali e sessioni.
+public sealed record UserAdminDto(string UserName, string? DisplayName, bool IsAdmin, bool IsYou);
+
+// NewPassword null o vuota = password invariata. Cambiare ruolo o password chiude le sessioni aperte dell'utente.
+public sealed record UpdateUserRequest(string? DisplayName, bool IsAdmin, string? NewPassword = null);
 
 public static class UserLimits
 {
