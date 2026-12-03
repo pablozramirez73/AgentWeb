@@ -102,9 +102,10 @@ public sealed class UserAdminTests
         using var http = await app.LoginAsync("capo@test.it");
         var admin = new RemoteUserAdminService(http);
 
-        await admin.UpdateUserAsync("bob@test.it", new UpdateUserRequest(null, IsAdmin: false, NewPassword: "Nuova456!y"));
+        var changed = TestApp.Password + "2"; // derivata da quella di test: niente credenziali letterali nel repo
+        await admin.UpdateUserAsync("bob@test.it", new UpdateUserRequest(null, IsAdmin: false, NewPassword: changed));
 
-        Assert.Equal(HttpStatusCode.OK, await LoginStatusAsync(app, "bob@test.it", "Nuova456!y"));
+        Assert.Equal(HttpStatusCode.OK, await LoginStatusAsync(app, "bob@test.it", changed));
         Assert.NotEqual(HttpStatusCode.OK, await LoginStatusAsync(app, "bob@test.it", TestApp.Password));
     }
 
