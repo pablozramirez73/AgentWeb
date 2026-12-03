@@ -2,6 +2,17 @@
 .section-label { font-size: .9rem; font-weight: 600; color: var(--muted); margin: 1.5rem 0 .6rem; }
 .section-label:first-of-type { margin-top: 0; }
 .user-row { display: flex; align-items: center; gap: .85rem; padding: .8rem 1.4rem; min-width: 0; }
-.user-row + .user-row { border-top: 1px solid var(--border); }
 .user-avatar { flex: 0 0 auto; }
 .user-email { font-family: var(--mono); font-size: .88rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-item + .user-item { border-top: 1px solid var(--border); }
+.user-body { flex: 1 1 auto; min-width: 0; }
+.user-name { font-weight: 600; font-size: .92rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-tags { display: flex; gap: .35rem; flex: 0 0 auto; }
+.user-actions { display: flex; gap: .4rem; flex: 0 0 auto; }
+.user-panel { padding: 0 1.4rem 1rem; max-width: 460px; }
+/* Telefono: etichette e pulsanti vanno a capo sotto l'email, niente scroll orizzontale a 390px. */
+@media (max-width: 560px) {
+    .user-row { flex-wrap: wrap; }
+    .user-body { flex-basis: calc(100% - 3.5rem); }
+    .user-tags, .user-actions { margin-left: 3.35rem; }
+}

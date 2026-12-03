@@ -184,13 +184,15 @@ public sealed class LocalAgentSettingsService(AgentSettingsStore store, Authenti
 }
 
 // Pagina Impostazioni → Utenti: stesse regole di /api/admin/users (solo amministratori, limite di account, validazione).
-public sealed class LocalUserAdminService(AuthenticationStateProvider auth, UserManager<AppUser> users, RoleManager<IdentityRole> roles) : IUserAdminService
+public sealed class LocalUserAdminService(AuthenticationStateProvider auth, UserManager<AppUser> users, RoleManager<IdentityRole> roles, UserAdmin admin) : IUserAdminService
 {
     public async Task<bool> IsAdminAsync() => (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole);
 
-    async Task RequireAdminAsync()
+    async Task<ClaimsPrincipal> RequireAdminAsync()
     {
-        if (!await IsAdminAsync()) throw new UnauthorizedAccessException(T("users.adminOnly"));
+        var user = (await auth.GetAuthenticationStateAsync()).User;
+        if (!user.IsInRole(AccountEndpoints.AdminRole)) throw new UnauthorizedAccessException(T("users.adminOnly"));
+        return user;
     }
 
     public async Task<List<string>> GetUsersAsync()
@@ -204,6 +206,27 @@ public sealed class LocalUserAdminService(AuthenticationStateProvider auth, User
         await RequireAdminAsync();
         var (_, error) = await AccountEndpoints.CreateUserAsync(users, roles, email, password, admin: false);
         if (error is not null) throw new InvalidOperationException(error);
+    }
+
+    public async Task<List<UserAdminDto>> GetUserDetailsAsync() => await admin.ListAsync((await RequireAdminAsync()).Identity!.Name!);
+
+    public async Task UpdateUserAsync(string userName, UpdateUserRequest request)
+    {
+        var me = await RequireAdminAsync();
+        await AsShown(() => admin.UpdateAsync(me.Identity!.Name!, me.FindFirstValue(SessionStore.Claim), userName, request));
+    }
+
+    public async Task DeleteUserAsync(string userName)
+    {
+        var me = await RequireAdminAsync();
+        await AsShown(() => admin.DeleteAsync(me.Identity!.Name!, userName));
+    }
+
+    // Stesso contratto del client HTTP (RemoteUserAdminService): InvalidOperationException con il testo da mostrare.
+    static async Task AsShown(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) when (ex is ArgumentException or KeyNotFoundException) { throw new InvalidOperationException(ex.Message, ex); }
     }
 }
 

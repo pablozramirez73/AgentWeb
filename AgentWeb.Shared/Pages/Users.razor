@@ -43,12 +43,62 @@
         </div>
 
         <h3 class="section-label">@T("users.list", users.Count, UserLimits.MaxHumanUsers)</h3>
+        @if (listNotice is { } ln) { <div class="alert @(ln.Ok ? "alert-success" : "alert-danger") py-2" role="status">@ln.Text</div> }
         <div class="card-block p-0">
             @foreach (var u in users)
             {
-                <div class="user-row">
-                    <span class="avatar user-avatar" style="@AvatarColor.Style(u)" aria-hidden="true">@Initial(u)</span>
-                    <span class="user-email">@u</span>
+                <div class="user-item" @key="u.UserName">
+                    <div class="user-row">
+                        <span class="avatar user-avatar" style="@AvatarColor.Style(u.UserName)" aria-hidden="true">@Initial(u.UserName)</span>
+                        <div class="user-body">
+                            @if (u.DisplayName is { } dn) { <div class="user-name">@dn</div> }
+                            <div class="user-email">@u.UserName</div>
+                        </div>
+                        <div class="user-tags">
+                            @if (u.IsAdmin) { <span class="badge bg-info">@T("users.admin")</span> }
+                            @if (u.IsYou) { <span class="badge bg-success">@T("users.you")</span> }
+                        </div>
+                        <div class="user-actions">
+                            <button class="btn btn-sm btn-outline-secondary" type="button" disabled="@busy" aria-expanded="@(editing == u.UserName ? "true" : "false")"
+                                    aria-label="@T("users.editOf", u.UserName)" @onclick="() => StartEdit(u)">@T("users.edit")</button>
+                            @if (!u.IsYou)
+                            {
+                                <button class="btn btn-sm btn-outline-danger" type="button" disabled="@busy" @onclick="() => AskDelete(u)">@T("users.delete")</button>
+                            }
+                        </div>
+                    </div>
+
+                    @if (deleting == u.UserName)
+                    {
+                        <div class="user-panel fade-in" role="alertdialog" aria-labelledby="user-delete-text">
+                            <p id="user-delete-text" class="mb-2">@T("users.deleteConfirm", u.UserName)</p>
+                            <div class="d-flex gap-2 flex-wrap">
+                                <button class="btn btn-danger btn-sm" type="button" disabled="@busy" @onclick="() => DeleteAsync(u)">@T(busy ? "users.deleting" : "users.delete")</button>
+                                <button class="btn btn-outline-secondary btn-sm" type="button" disabled="@busy" @onclick="CloseRow">@T("common.cancel")</button>
+                            </div>
+                        </div>
+                    }
+                    else if (editing == u.UserName)
+                    {
+                        <form class="user-panel d-flex flex-column gap-2 fade-in" @onsubmit="() => SaveAsync(u)" novalidate>
+                            <label class="form-label mb-0" for="edit-name">@T("account.displayName")</label>
+                            <input class="form-control" id="edit-name" maxlength="60" autocomplete="off" @bind="editName" @bind:event="oninput" />
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="edit-admin" @bind="editAdmin" disabled="@(u.IsYou && u.IsAdmin)" />
+                                <label class="form-check-label" for="edit-admin">@T("users.isAdmin")</label>
+                            </div>
+                            <label class="form-label mb-0" for="edit-password">@T("account.newPassword")</label>
+                            <input class="form-control" id="edit-password" type="password" autocomplete="new-password" @bind="editPassword" @bind:event="oninput" />
+                            <label class="form-label mb-0" for="edit-confirm">@T("account.repeatPassword")</label>
+                            <input class="form-control" id="edit-confirm" type="password" autocomplete="new-password" @bind="editConfirm" @bind:event="oninput" />
+                            <div class="form-text">@T("users.newPasswordHint") @T("account.passwordRules")</div>
+                            @if (editError is not null) { <div class="alert alert-danger py-2 mb-0" role="alert">@editError</div> }
+                            <div class="d-flex gap-2 flex-wrap">
+                                <button class="btn btn-primary btn-sm" type="submit" disabled="@busy">@T(busy ? "users.saving" : "common.save")</button>
+                                <button class="btn btn-outline-secondary btn-sm" type="button" disabled="@busy" @onclick="CloseRow">@T("common.cancel")</button>
+                            </div>
+                        </form>
+                    }
                 </div>
             }
         </div>
@@ -56,11 +106,16 @@
 </SettingsShell>
 
 @code {
-    List<string>? users;
+    List<UserAdminDto>? users;
     string? loadError, emailError;
     string email = "", password = "", confirm = "";
-    (bool Ok, string Text)? notice;
+    (bool Ok, string Text)? notice, listNotice;
     bool busy;
+
+    // Una riga alla volta: in modifica o in attesa di conferma della cancellazione.
+    string? editing, deleting, editError;
+    string editName = "", editPassword = "", editConfirm = "";
+    bool editAdmin;
 
     bool Full => users is { Count: var c } && c >= UserLimits.MaxHumanUsers;
     bool CanSubmit => !busy && !Full && email.Trim().Length > 0 && password.Length > 0 && confirm.Length > 0;
@@ -69,7 +124,7 @@
 
     async Task LoadAsync()
     {
-        try { users = await Admin.GetUsersAsync(); loadError = null; }
+        try { users = await Admin.GetUserDetailsAsync(); loadError = null; }
         catch (UnauthorizedAccessException ex) { loadError = ex.Message; }
         catch (Exception ex) { loadError = T("users.loadFailed", ex.GetBaseException().Message); }
     }
@@ -91,6 +146,57 @@
             await LoadAsync();
         }
         catch (Exception ex) { notice = (false, ex.GetBaseException().Message); } // come le altre pagine: l'errore accanto al modulo
+        finally { busy = false; }
+    }
+
+    void StartEdit(UserAdminDto u)
+    {
+        CloseRow();
+        editing = u.UserName;
+        editName = u.DisplayName ?? "";
+        editAdmin = u.IsAdmin;
+    }
+
+    void AskDelete(UserAdminDto u)
+    {
+        CloseRow();
+        deleting = u.UserName;
+    }
+
+    void CloseRow()
+    {
+        editing = deleting = editError = null;
+        editName = editPassword = editConfirm = "";
+        listNotice = null;
+    }
+
+    async Task SaveAsync(UserAdminDto u)
+    {
+        editError = null;
+        if (editPassword != editConfirm) { editError = T("account.mismatch"); return; }
+        busy = true;
+        try
+        {
+            await Admin.UpdateUserAsync(u.UserName, new UpdateUserRequest(editName, editAdmin, editPassword.Length > 0 ? editPassword : null));
+            CloseRow();
+            listNotice = (true, T("users.saved", u.UserName));
+            await LoadAsync();
+        }
+        catch (Exception ex) { editError = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    async Task DeleteAsync(UserAdminDto u)
+    {
+        busy = true;
+        try
+        {
+            await Admin.DeleteUserAsync(u.UserName);
+            CloseRow();
+            listNotice = (true, T("users.deleted", u.UserName));
+            await LoadAsync();
+        }
+        catch (Exception ex) { deleting = null; listNotice = (false, ex.GetBaseException().Message); }
         finally { busy = false; }
     }
 

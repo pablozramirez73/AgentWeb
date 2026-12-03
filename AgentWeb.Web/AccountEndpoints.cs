@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using AgentWeb.Shared.Workspace;
 using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Web;
@@ -79,11 +80,25 @@ public static class AccountEndpoints
             var (user, error) = await CreateUserAsync(users, roles, c.Email, c.Password, admin: false);
             return user is null ? Results.Text(error!, statusCode: 400) : Results.Created($"/api/admin/users/{user.UserName}", user.UserName);
         });
+        // Con nome visualizzato, ruolo e "sei tu": la lista semplice resta per i client già installati.
+        admin.MapGet("/users/details", (ClaimsPrincipal u, UserAdmin a, CancellationToken ct) => a.ListAsync(u.Identity!.Name!, ct));
+        admin.MapPut("/users/{userName}", (string userName, UpdateUserRequest req, ClaimsPrincipal u, UserAdmin a, CancellationToken ct) =>
+            AdminResult(() => a.UpdateAsync(u.Identity!.Name!, u.FindFirstValue(SessionStore.Claim), userName, req, ct)));
+        admin.MapDelete("/users/{userName}", (string userName, ClaimsPrincipal u, UserAdmin a, CancellationToken ct) =>
+            AdminResult(() => a.DeleteAsync(u.Identity!.Name!, userName, ct)));
         // Revoca tutte le sessioni di un utente (es. dispositivo perso): fuori subito da HTTP e realtime.
         admin.MapPost("/users/{userName}/revoke-sessions", async (string userName, SessionStore sessions) => Results.Ok(await sessions.RevokeAllAsync(userName)));
     }
 
     static string ClosedMessage => T("auth.registrationClosed");
+
+    // Errori come testo semplice, come POST /api/admin/users: i client mostrano il messaggio così com'è.
+    static async Task<IResult> AdminResult(Func<Task> action)
+    {
+        try { await action(); return Results.NoContent(); }
+        catch (KeyNotFoundException ex) { return Results.Text(ex.Message, statusCode: 404); }
+        catch (ArgumentException ex) { return Results.Text(ex.Message, statusCode: 400); }
+    }
 
     internal static async Task SignInWebAsync(AppUser user, SignInManager<AppUser> signIn, SessionStore sessions, HttpContext http)
     {
