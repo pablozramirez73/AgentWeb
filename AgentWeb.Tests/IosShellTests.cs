@@ -31,6 +31,32 @@ public sealed class IosShellTests : IAsyncLifetime
     public void NativeShell_IsIos_OnlyOnIPhoneAndIPad(string platform, bool expected) =>
         Assert.Equal(expected, new NativeShell(platform).IsIos);
 
+    [Theory]
+    [InlineData("1.1", "2", "a1b2c3d", "1.1 (build 2) · a1b2c3d")]
+    [InlineData("1.1", "2", null, "1.1 (build 2)")]
+    [InlineData("1.1", "", null, "1.1")]
+    [InlineData(null, "2", "a1b2c3d", null)]
+    public void NativeShell_VersionLabel(string? version, string? build, string? commit, string? expected) =>
+        Assert.Equal(expected, new NativeShell("iOS", version, build, commit).VersionLabel);
+
+    [Theory]
+    [InlineData("1.0.0+a1b2c3d4e5f60718", "a1b2c3d")]
+    [InlineData("1.0.0+abc", "abc")]
+    [InlineData("1.0.0", null)]
+    [InlineData("1.0.0+", null)]
+    [InlineData(null, null)]
+    public void NativeShell_CommitFrom_InformationalVersion(string? informational, string? expected) =>
+        Assert.Equal(expected, NativeShell.CommitFrom(informational));
+
+    // La versione dell'app compare solo nell'app (NativeShell); sul sito l'account non la mostra.
+    [Fact]
+    public async Task Website_Account_HasNoAppVersion()
+    {
+        var html = await PageAsync("/account");
+        Assert.Contains("Cambia password", html);
+        Assert.DoesNotContain("Versione dell'app", html);
+    }
+
     [Fact]
     public async Task Website_ChannelList_KeepsTheWebShell_WithoutIosMarkup()
     {

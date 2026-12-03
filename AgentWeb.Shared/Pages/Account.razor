@@ -96,6 +96,17 @@
             </form>
         </div>
 
+        @if (Shell?.VersionLabel is { } version)
+        {
+            @* Solo nell'app: quale build è installata su questo telefono (utile per capire se un aggiornamento è arrivato). *@
+            <div class="card-block card-row">
+                <div>
+                    <h4>@T("account.appVersion")</h4>
+                    <p class="text-muted mb-0"><span class="app-version">@version</span></p>
+                </div>
+            </div>
+        }
+
         <div class="card-block card-row">
             <div>
                 <h4>@T("nav.signOut")</h4>
@@ -107,6 +118,9 @@
 </SettingsShell>
 
 @code {
+    // Presente solo nell'app MAUI (AppRoot): versione e build installate.
+    [CascadingParameter] public AgentWeb.Shared.Services.NativeShell? Shell { get; set; }
+
     ProfileDto? profile;
     string? loadError;
     string displayName = "";

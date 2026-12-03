@@ -110,7 +110,7 @@ html.ios .count-mention { box-shadow: none; }
 
 .ios-tabbar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
-    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
     padding: .3rem max(.25rem, env(safe-area-inset-left, 0px)) calc(.3rem + env(safe-area-inset-bottom, 0px));
     background: color-mix(in srgb, var(--bg) 90%, transparent);
     -webkit-backdrop-filter: saturate(160%) blur(18px);
@@ -121,7 +121,7 @@ html.ios .count-mention { box-shadow: none; }
 .ios-tab {
     display: flex; flex-direction: column; align-items: center; gap: .1rem;
     padding: .3rem 0 .1rem; border: 0; background: none; border-radius: var(--r-xs);
-    color: var(--muted); font-size: .68rem; font-weight: 600; text-decoration: none;
+    color: var(--muted); font-size: .64rem; font-weight: 600; text-decoration: none; white-space: nowrap;
 }
 .ios-tab svg { width: 1.55rem; height: 1.55rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .ios-tab svg circle { fill: currentColor; stroke: none; }
