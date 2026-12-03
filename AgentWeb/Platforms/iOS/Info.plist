@@ -52,6 +52,9 @@
     <!-- iOS chiede il permesso "Rete locale" alla prima connessione al server sul Mac (es. macbook.local) -->
     <key>NSLocalNetworkUsageDescription</key>
     <string>AgentWeb si collega al server AgentWeb nella tua rete locale.</string>
+    <!-- Fotocamera dal compositore (pulsante "Scatta una foto"): senza questa chiave iOS chiude l'app al primo uso -->
+    <key>NSCameraUsageDescription</key>
+    <string>AgentWeb usa la fotocamera per scattare foto da inviare nei canali.</string>
     <key>XSAppIconAssets</key>
     <string>Assets.xcassets/appicon.appiconset</string>
 </dict>

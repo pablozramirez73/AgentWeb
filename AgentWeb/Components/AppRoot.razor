@@ -12,11 +12,15 @@ else if (Session.NeedsLogin)
 }
 else
 {
-    <Routes />
+    @* Le pagine condivise sanno di girare nell'app (e su quale sistema) da questo valore a cascata. *@
+    <CascadingValue Value="Shell" IsFixed="true">
+        <Routes />
+    </CascadingValue>
 }
 
 @code {
     bool ready;
+    static readonly AgentWeb.Shared.Services.NativeShell Shell = new(DeviceInfo.Current.Platform.ToString());
 
     protected override async Task OnInitializedAsync()
     {

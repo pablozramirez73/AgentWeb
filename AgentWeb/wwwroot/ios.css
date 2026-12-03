@@ -1,0 +1,305 @@
+/* ==========================================================================
+   AgentWeb su iPhone/iPad: aspetto da app di messaggistica nativa.
+   Attivo solo con <html class="ios"> (script in index.html) e, per il markup, con NativeShell.IsIos (AppRoot).
+   Android e sito restano con il sistema "Pastel Pop" di AgentWeb.Shared/wwwroot/app.css.
+   - Tavolozza neutra e calda: carbone caldo nel tema scuro, bianco nel chiaro; testo e icone chiari, niente viola.
+   - Elenco canali a tutto schermo con tab bar in basso; la conversazione copre tutto lo schermo,
+     con barra in alto (indietro · nome · task · "…") e compositore ancorato sopra la tastiera.
+   ========================================================================== */
+
+/* ---------- Token (stessi nomi di app.css: le pagine condivise li usano già) ---------- */
+/* Specificità: :root.ios (0,2,0) viene dopo app.css e vince sul tema chiaro; i blocchi scuri sotto (0,3,0) su quello scuro. */
+:root.ios {
+    --bg: #FFFFFF;
+    --bg-2: #FFFFFF;
+    --surface: #FFFFFF;
+    --surface-2: #F4F1EE;
+    --surface-3: #E8E3DE;
+    --border: rgba(35, 28, 22, .12);
+    --border-strong: rgba(35, 28, 22, .24);
+    --text: #1D1813;
+    --text-2: #3A322B;
+    --muted: #6E655C;            /* 5.6:1 su bianco */
+    --ink: #1D1813;
+    --ink-hover: #3A322B;
+    --ink-contrast: #FFFFFF;
+    --ink-soft: #F4F1EE;
+    --accent-2: #E0594A;         /* badge dei non letti */
+    --on-accent: #FFFFFF;
+    --focus: rgba(35, 28, 22, .22);
+    --agent-a: #7C5CFA;          /* avatar degli agenti senza icona */
+    --agent-b: #E0598F;
+    --shadow-sm: 0 1px 2px rgba(35, 28, 22, .06);
+    --shadow: 0 8px 24px -10px rgba(35, 28, 22, .18);
+    --shadow-lg: 0 18px 40px -12px rgba(35, 28, 22, .28);
+    --bs-link-color-rgb: 29, 24, 19;
+    --bs-link-hover-color-rgb: 58, 50, 43;
+    --chrome: var(--bg);
+    --sidebar: var(--bg);
+    --highlight: var(--surface-3);
+    --on-highlight: var(--text);
+    --maui-status-bar-safe-area-background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root.ios:not([data-theme=light]) {
+        --bg: #231C16;           /* carbone caldo dello sfondo */
+        --bg-2: #231C16;
+        --surface: #2C241D;      /* card e compositore */
+        --surface-2: #342A22;    /* menu, campi */
+        --surface-3: #43372D;
+        --border: rgba(255, 240, 225, .12);
+        --border-strong: rgba(255, 240, 225, .26);
+        --text: #F3EFEA;
+        --text-2: #E2DBD3;
+        --muted: #A69C92;        /* 6.3:1 sul fondo */
+        --ink: #F3EFEA;
+        --ink-hover: #FFFFFF;
+        --ink-contrast: #231C16;
+        --ink-soft: rgba(255, 240, 225, .08);
+        --accent-2: #E8695A;
+        --on-accent: #FFFFFF;
+        --focus: rgba(255, 240, 225, .28);
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+        --shadow: 0 10px 28px -10px rgba(0, 0, 0, .6);
+        --shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, .7);
+        --bs-link-color-rgb: 243, 239, 234;
+        --bs-link-hover-color-rgb: 255, 255, 255;
+    }
+}
+:root.ios[data-theme=dark] {
+    --bg: #231C16;
+    --bg-2: #231C16;
+    --surface: #2C241D;
+    --surface-2: #342A22;
+    --surface-3: #43372D;
+    --border: rgba(255, 240, 225, .12);
+    --border-strong: rgba(255, 240, 225, .26);
+    --text: #F3EFEA;
+    --text-2: #E2DBD3;
+    --muted: #A69C92;
+    --ink: #F3EFEA;
+    --ink-hover: #FFFFFF;
+    --ink-contrast: #231C16;
+    --ink-soft: rgba(255, 240, 225, .08);
+    --accent-2: #E8695A;
+    --on-accent: #FFFFFF;
+    --focus: rgba(255, 240, 225, .28);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, .4);
+    --shadow: 0 10px 28px -10px rgba(0, 0, 0, .6);
+    --shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, .7);
+    --bs-link-color-rgb: 243, 239, 234;
+    --bs-link-hover-color-rgb: 255, 255, 255;
+}
+
+/* Sfondo pieno, senza le nuvole di colore del web */
+html.ios, html.ios body { background: var(--bg); }
+html.ios body { -webkit-tap-highlight-color: transparent; }
+
+/* Avatar "squircle" come nello screenshot di riferimento */
+html.ios .avatar { border-radius: 28%; box-shadow: none; }
+html.ios .avatar-agent { background: linear-gradient(135deg, var(--agent-a), var(--agent-b)); color: #fff; }
+
+/* Badge dei non letti */
+html.ios .count { background: var(--accent-2); color: var(--on-accent); }
+html.ios .count-mention { box-shadow: none; }
+
+/* ---------- Guscio: contenuto + tab bar ---------- */
+.ios-shell { min-height: 100dvh; }
+.ios-content { padding: .5rem 1rem calc(5rem + env(safe-area-inset-bottom, 0px)); }
+
+.ios-tabbar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 20;
+    display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+    padding: .3rem max(.25rem, env(safe-area-inset-left, 0px)) calc(.3rem + env(safe-area-inset-bottom, 0px));
+    background: color-mix(in srgb, var(--bg) 90%, transparent);
+    -webkit-backdrop-filter: saturate(160%) blur(18px);
+    backdrop-filter: saturate(160%) blur(18px);
+    border-top: 1px solid var(--border);
+}
+
+.ios-tab {
+    display: flex; flex-direction: column; align-items: center; gap: .1rem;
+    padding: .3rem 0 .1rem; border: 0; background: none; border-radius: var(--r-xs);
+    color: var(--muted); font-size: .68rem; font-weight: 600; text-decoration: none;
+}
+.ios-tab svg { width: 1.55rem; height: 1.55rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.ios-tab svg circle { fill: currentColor; stroke: none; }
+.ios-tab.active { color: var(--text); }
+.ios-tab:active { transform: scale(.94); }
+
+/* Tocco fuori da un menu: lo chiude (trasparente sui menu, velato sotto il foglio "Altro") */
+.ios-backdrop { position: fixed; inset: 0; z-index: 30; background: transparent; }
+.ios-shell > .ios-backdrop { background: rgba(0, 0, 0, .25); }
+
+.ios-sheet {
+    position: fixed; z-index: 31; left: .75rem; right: .75rem; bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    padding: .35rem; background: var(--surface-2); border: 1px solid var(--border-strong);
+    border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.ios-sheet-item {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; width: 100%;
+    padding: .8rem .85rem; border: 0; background: none; text-align: left; text-decoration: none;
+    color: var(--text); font-size: 1.05rem; font-weight: 550; border-radius: calc(var(--radius) - .35rem);
+}
+.ios-sheet-item:active, .ios-menu button:active { background: var(--surface-3); }
+.ios-sheet-note { flex-basis: 100%; padding-left: 2rem; margin-top: -.45rem; font-size: .8rem; font-weight: 500; color: var(--muted); }
+
+.ios-sheet svg, .ios-menu svg {
+    width: 1.25rem; height: 1.25rem; flex: none; color: var(--text-2);
+    fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* ---------- Home: elenco dei canali a tutto schermo ---------- */
+html.ios .workspace.ios-home { display: block; }
+html.ios .ios-home .channel { display: none; } /* niente card di benvenuto: l'elenco è la pagina */
+html.ios .ios-home .channels { position: static; padding: 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
+html.ios .ios-home .search { margin: .25rem 0 .5rem; }
+html.ios .ios-home .search input { height: 2.6rem; border: 0; border-radius: var(--r-xs); background: var(--surface-2); font-size: 1rem; }
+html.ios .ios-home .channels-head {
+    display: flex; align-items: center; gap: .4rem; padding: 1rem .2rem .35rem;
+    font-size: .95rem; font-weight: 750; letter-spacing: 0; text-transform: none; color: var(--text);
+}
+html.ios .ios-home .channels-count { color: var(--muted); font-weight: 600; }
+html.ios .ios-home .channel-links { flex-direction: column; flex-wrap: nowrap; overflow: visible; gap: 0; margin: 0; padding: 0; }
+html.ios .ios-home .channel-link {
+    gap: .75rem; padding: .62rem .35rem; background: transparent; border: 0; border-radius: var(--r-xs);
+    color: var(--text-2); font-size: 1.05rem; font-weight: 500; transform: none; box-shadow: none; white-space: nowrap;
+}
+html.ios .ios-home .channel-link:active { background: var(--surface-2); }
+html.ios .ios-home .channel-link .glyph { width: 1.2rem; height: 1.2rem; opacity: .85; }
+html.ios .ios-home .channel-link .avatar { --size: 1.6rem !important; font-size: .6rem; }
+html.ios .ios-home .new-channel { display: grid; margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--border); }
+
+/* ---------- Conversazione a schermo intero ---------- */
+/* --vvh/--vvt (script in index.html) seguono la parte visibile: con la tastiera aperta il compositore resta sopra. */
+html.ios .workspace.ios-room {
+    position: fixed; z-index: 25; left: 0; right: 0;
+    top: var(--vvt, 0px); height: var(--vvh, 100dvh);
+    display: flex; flex-direction: column; align-items: stretch; gap: 0; background: var(--bg);
+}
+html.ios .ios-room .channels { display: none; }
+html.ios .ios-room .channel { flex: 1; min-height: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+html.ios .ios-room .channel > :not(.ios-head, .ios-search, .ios-details, .feed, .composer) { margin-left: .85rem; margin-right: .85rem; }
+html.ios .ios-room .channel > .channel-head:first-child { margin-top: calc(env(safe-area-inset-top, 0px) + .75rem); }
+
+.ios-head {
+    position: sticky; top: 0; z-index: 5; flex: none;
+    display: flex; align-items: center; gap: .1rem;
+    padding: calc(env(safe-area-inset-top, 0px) + .2rem) .35rem .45rem;
+    background: var(--bg); border-bottom: 1px solid var(--border-strong);
+}
+.ios-icon-btn {
+    position: relative; flex: none; width: 2.75rem; height: 2.75rem;
+    display: grid; place-items: center; border: 0; background: none; border-radius: var(--pill); color: var(--text);
+}
+.ios-icon-btn svg { width: 1.55rem; height: 1.55rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ios-icon-btn svg circle { fill: currentColor; stroke: none; }
+.ios-icon-btn:active, .ios-icon-btn.active { background: var(--surface-2); }
+.ios-dot-count {
+    position: absolute; top: .2rem; right: .15rem; min-width: 1.1rem; height: 1.1rem; padding: 0 .28rem;
+    display: grid; place-items: center; border-radius: var(--pill);
+    background: var(--accent-2); color: var(--on-accent); font-size: .62rem; font-weight: 800;
+}
+
+.ios-head-title {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: .55rem;
+    padding: 0 .2rem; border: 0; background: none; color: var(--text); text-align: left;
+}
+.ios-head-title strong {
+    flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 1.3rem; font-weight: 800; letter-spacing: -.02em;
+}
+.ios-head-meta { flex: 1 1 0; min-width: 2.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .82rem; color: var(--muted); }
+.ios-head-glyph {
+    flex: none; width: 2.25rem; height: 2.25rem; display: grid; place-items: center;
+    border-radius: 28%; background: var(--surface-3); color: var(--text); font-size: 1.05rem; font-weight: 800;
+}
+
+/* Menu "…": Cerca, Memoria e file, Dettagli e impostazioni */
+.ios-menu {
+    position: absolute; z-index: 31; top: calc(100% - .2rem); right: .5rem; min-width: 16rem;
+    padding: .35rem; background: var(--surface-2); border: 1px solid var(--border-strong);
+    border-radius: var(--radius); box-shadow: var(--shadow-lg);
+    animation: ios-pop .18s var(--ease);
+}
+.ios-menu button {
+    display: flex; align-items: center; gap: .8rem; width: 100%; padding: .7rem .8rem;
+    border: 0; background: none; text-align: left; color: var(--text); font-size: 1.05rem; font-weight: 500;
+    border-radius: calc(var(--radius) - .35rem);
+}
+@keyframes ios-pop { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+
+.ios-search {
+    flex: none; display: flex; align-items: center; gap: .5rem; height: 2.6rem;
+    margin: .55rem .85rem 0; padding: 0 .45rem 0 .8rem; background: var(--surface-2); border-radius: var(--r-xs);
+}
+.ios-search svg { width: 1.1rem; height: 1.1rem; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+.ios-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: 1rem; }
+
+.ios-details {
+    flex: none; display: flex; flex-direction: column; gap: .65rem; max-height: 45vh; overflow-y: auto;
+    padding: .8rem .85rem; background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.ios-details .agents-bar, .ios-details .members { margin: 0; }
+
+/* Messaggi: piatti, a tutta larghezza, avatar quadrato a sinistra */
+html.ios .ios-room .feed {
+    flex: 1 1 auto; height: auto; min-height: 0; margin: 0; padding: .35rem 0 .5rem;
+    background: transparent; border: 0; border-radius: 0; box-shadow: none;
+}
+html.ios .msg { grid-template-columns: 2.6rem minmax(0, 1fr); gap: 0 .75rem; padding: .5rem 1rem; border-radius: 0; outline: none; }
+html.ios .msg:not(.grouped) { margin-top: .4rem; }
+html.ios .msg.grouped { padding-top: .1rem; padding-bottom: .1rem; }
+html.ios .msg:hover { background: transparent; }
+html.ios .msg:focus-within { background: var(--ink-soft); }
+html.ios .msg > .avatar { --size: 2.6rem !important; justify-self: start; font-size: .85rem; }
+html.ios .msg-head { gap: .5rem; margin-bottom: .05rem; }
+html.ios .msg-head strong { font-size: 1.05rem; font-weight: 800; }
+html.ios .msg-head time { font-size: .8rem; }
+html.ios .msg-text { font-size: 1.06rem; line-height: 1.45; color: var(--text-2); }
+html.ios .thread { margin-left: 3.35rem; }
+html.ios .tag { color: var(--muted); background: var(--surface-2); }
+
+/* Azioni del messaggio (Task, Rispondi, reazioni): compaiono toccando il messaggio */
+html.ios .msg-actions { display: none; }
+html.ios .msg:focus-within > .msg-actions { display: flex; opacity: 1; top: -.85rem; right: .75rem; z-index: 2; }
+html.ios .msg-reply { padding: .3rem .8rem; font-size: .85rem; }
+
+/* Compositore: riquadro arrotondato, testo sopra e strumenti sotto */
+html.ios .ios-room .mention-menu, html.ios .ios-room .replying { margin: 0 .6rem .35rem; }
+html.ios .composer.composer-ios {
+    flex: none; display: block; margin: .35rem .6rem calc(.45rem + env(safe-area-inset-bottom, 0px));
+    padding: .5rem .5rem .4rem .85rem; background: var(--surface);
+    border: 1.5px solid var(--border-strong); border-radius: var(--radius-sm); box-shadow: none;
+}
+html.ios.kb .composer.composer-ios { margin-bottom: .45rem; } /* tastiera aperta: niente spazio per la barra home */
+html.ios .composer.composer-ios:focus-within { border-color: var(--muted); box-shadow: none; }
+html.ios .composer-ios textarea {
+    width: 100%; min-height: 2.3rem; padding: .3rem 0; border: 0; background: transparent; box-shadow: none !important;
+    resize: none; color: var(--text); font-size: 1.06rem; line-height: 1.4;
+}
+html.ios .composer-ios textarea::placeholder { color: var(--muted); }
+.composer-tools { display: flex; align-items: center; gap: .1rem; margin-top: .2rem; }
+.composer-tools .tool {
+    position: relative; overflow: hidden; width: 2.6rem; height: 2.6rem; margin: 0;
+    display: grid; place-items: center; border-radius: var(--r-xs); color: var(--text-2);
+}
+.composer-tools .tool svg { width: 1.45rem; height: 1.45rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.composer-tools .tool input[type=file] { position: absolute; inset: 0; opacity: 0; }
+.composer-tools .tool:active { background: var(--surface-2); }
+.composer-tools .tool.disabled { opacity: .45; pointer-events: none; }
+.composer-tools .as-task { margin: 0 0 0 auto; gap: .5rem; font-size: 1.02rem; color: var(--text-2); }
+.composer-tools .as-task .form-check-input { width: 1.3rem; height: 1.3rem; margin: 0; border-radius: .35rem; }
+.composer-tools .send {
+    flex: none; width: 2.6rem; height: 2.6rem; margin-left: auto; display: grid; place-items: center;
+    border: 1px solid var(--border-strong); border-radius: var(--r-xs); background: var(--surface-2); color: var(--muted);
+    transition: background-color .15s var(--ease), color .15s var(--ease);
+}
+.composer-tools .as-task + .send { margin-left: .75rem; }
+.composer-tools .send svg { width: 1.3rem; height: 1.3rem; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.composer-tools .send:not(:disabled) { background: var(--ink); color: var(--ink-contrast); border-color: transparent; }
+.composer-tools .send:not(:disabled):active { transform: scale(.94); }
+.composer-status { flex: none; margin: -.2rem 1rem .35rem; }
+
+@media (prefers-reduced-motion: reduce) { .ios-menu { animation: none; } }
