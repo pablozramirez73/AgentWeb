@@ -27,6 +27,28 @@ public sealed class SettingsPagesTests
         Assert.Contains(content, html);
     }
 
+    // Agenti: come Utenti, voce del menu e pagina solo per gli amministratori. Prima un utente normale vedeva
+    // un modulo vuoto con "Impossibile leggere le impostazioni: … 403".
+    [Fact]
+    public async Task AgentsSection_IsOnlyForAdmins()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("capo@test.it", admin: true);
+        await app.CreateUserAsync("bob@test.it");
+
+        using var admin = await BrowserLoginAsync(app, "capo@test.it");
+        Assert.Contains("href=\"settings\"", await (await admin.GetAsync("/account")).Content.ReadAsStringAsync());
+
+        using var bob = await BrowserLoginAsync(app, "bob@test.it");
+        Assert.DoesNotContain("href=\"settings\"", await (await bob.GetAsync("/account")).Content.ReadAsStringAsync());
+        var page = await bob.GetAsync("/settings");
+        var denied = WebUtility.HtmlDecode(await page.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode);
+        Assert.Contains("Solo gli amministratori possono vedere e modificare gli agenti.", denied);
+        Assert.DoesNotContain("Impossibile leggere le impostazioni", denied);
+        Assert.DoesNotContain("Server MCP", denied);
+    }
+
     // Utenti: la voce del menu e la pagina sono solo per gli amministratori.
     [Fact]
     public async Task UsersSection_IsOnlyForAdmins()

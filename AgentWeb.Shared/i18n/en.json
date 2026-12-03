@@ -12,6 +12,7 @@
   "2fa.sixDigits": "6-digit code",
   "2fa.title": "Two-step verification",
   "a2a.notExposed": "Agent not found or not exposed via A2A.",
+  "account.appVersion": "App version",
   "account.changePassword": "Change password",
   "account.changePhoto": "Change photo",
   "account.changing": "Changing…",

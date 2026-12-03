@@ -20,7 +20,11 @@ else
 
 @code {
     bool ready;
-    static readonly AgentWeb.Shared.Services.NativeShell Shell = new(DeviceInfo.Current.Platform.ToString());
+    static readonly AgentWeb.Shared.Services.NativeShell Shell = new(
+        DeviceInfo.Current.Platform.ToString(), AppInfo.Current.VersionString, AppInfo.Current.BuildString,
+        AgentWeb.Shared.Services.NativeShell.CommitFrom(typeof(AppRoot).Assembly
+            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .Cast<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion));
 
     protected override async Task OnInitializedAsync()
     {

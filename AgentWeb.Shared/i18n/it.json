@@ -12,6 +12,7 @@
   "2fa.sixDigits": "Codice a 6 cifre",
   "2fa.title": "Verifica in due passaggi",
   "a2a.notExposed": "Agente inesistente o non esposto via A2A.",
+  "account.appVersion": "Versione dell'app",
   "account.changePassword": "Cambia password",
   "account.changePhoto": "Cambia foto",
   "account.changing": "Cambio in corso…",
