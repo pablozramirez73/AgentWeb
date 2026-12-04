@@ -85,6 +85,40 @@ public sealed class IosShellTests : IAsyncLifetime
         AssertNoIosMarkup(html);
     }
 
+    // Pagina Task: il sito tiene board e filtri; l'elenco a sezioni con la testata pesca è solo dell'app per iPhone.
+    [Fact]
+    public async Task Website_Tasks_KeepsBoardAndToolbar_WithoutIosMarkup()
+    {
+        var html = await PageAsync("/tasks");
+
+        Assert.Contains("class=\"tasks-page\"", html);
+        Assert.Contains("class=\"toolbar\"", html);
+        AssertNoIosMarkup(html);
+        foreach (var marker in new[] { "ios-tasks", "ios-task-section", "Creati da te" })
+            Assert.DoesNotContain(marker, html);
+    }
+
+    [Fact]
+    public void TaskGroups_EachTaskOnce_AssignedBeforeStarted()
+    {
+        static TaskDto Task(int id, string? assignee, string createdBy) =>
+            new(id, 1, $"t{id}", "", assignee, false, WorkStatus.Todo, null, createdBy, DateTimeOffset.UtcNow);
+        var me = "alice@test.it";
+
+        var groups = TaskGroups.Split(
+        [
+            Task(1, me, "bob@test.it"),          // assegnato a me
+            Task(2, "Alice@Test.it", me),        // creato e assegnato a me: solo tra gli assegnati (email senza distinzione di maiuscole)
+            Task(3, null, me),                   // creato da me, senza assegnatario
+            Task(4, "bob@test.it", me),          // creato da me, assegnato ad altri
+            Task(5, "bob@test.it", "bob@test.it"),
+        ], me);
+
+        Assert.Equal([1, 2], groups.AssignedToMe.Select(t => t.Id));
+        Assert.Equal([3, 4], groups.StartedByMe.Select(t => t.Id));
+        Assert.Equal([5], groups.Others.Select(t => t.Id));
+    }
+
     static void AssertNoIosMarkup(string html)
     {
         foreach (var marker in new[] { "ios-tabbar", "ios-head", "ios-home", "ios-room", "composer-ios", "tabindex=\"-1\"" })

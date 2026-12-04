@@ -5,7 +5,76 @@
 
 <PageTitle>@T("nav.tasks") · AgentWeb</PageTitle>
 
-@* Tutti i task dei canali che vedi: board per stato (trascinabile) o elenco, con filtri. *@
+@* Tutti i task dei canali che vedi: board per stato (trascinabile) o elenco, con filtri.
+   Nell'app per iPhone (NativeShell.IsIos): elenco a sezioni come le app di messaggistica, stili in AgentWeb/wwwroot/ios.css. *@
+@if (Ios)
+{
+    var groups = TaskGroups.Split(Shown, me);
+    <div class="ios-tasks">
+        <div class="ios-tasks-top">
+            <header class="ios-tasks-head">
+                <div class="ios-tasks-heading">
+                    <h2>@T("nav.tasks")</h2>
+                    <span class="ios-tasks-count">@T(Shown.Count == 1 ? "tasks.countOne" : "tasks.count", Shown.Count)</span>
+                </div>
+                <button type="button" class="ios-icon-btn" @onclick="OpenNew" aria-label="@T("tasks.new")">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+                </button>
+            </header>
+            <div class="ios-tasks-bar">
+                <label class="ios-chip">
+                    <select @bind="Which" aria-label="@T("tasks.which")">
+                        <option value="mine">@T("tasks.mine")</option>
+                        <option value="all">@T("tasks.all")</option>
+                    </select>
+                    <span class="ios-chip-chev" aria-hidden="true">⌄</span>
+                </label>
+                <label class="ios-tasks-search">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                    <input type="search" placeholder="@T("tasks.search")" aria-label="@T("tasks.search")" @bind="query" @bind:event="oninput" />
+                </label>
+                <button type="button" class="ios-icon-btn" @onclick="() => menuOpen = !menuOpen" aria-label="@T("ch.moreActions")" aria-expanded="@(menuOpen ? "true" : "false")">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+                </button>
+                @if (menuOpen)
+                {
+                    <div class="ios-backdrop" @onclick="() => menuOpen = false"></div>
+                    <div class="ios-menu" role="menu">
+                        @foreach (var (value, key) in SortOptions)
+                        {
+                            <button type="button" role="menuitemradio" aria-checked="@(sort == value ? "true" : "false")" @onclick="() => { sort = value; menuOpen = false; }">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="@(sort == value ? "m5 12.5 4.5 4.5L19 7" : "")" /></svg>@T(key)
+                            </button>
+                        }
+                        @if (Filtering)
+                        {
+                            <button type="button" role="menuitem" @onclick="() => { ClearFilters(); menuOpen = false; }">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>@T("tasks.clear")
+                            </button>
+                        }
+                    </div>
+                }
+            </div>
+            <div class="ios-tasks-filters">
+                @Filter(T("tasks.channels"), "#", channelFilter, channels.Select(c => (c.Id.ToString(), ChannelName(c.Id))))
+                @Filter(T("tasks.status"), "◷", statusFilter, Columns.Select(c => (c.Status.ToString(), c.Label)).Append((WorkStatus.Failed.ToString(), Label(WorkStatus.Failed))))
+                @Filter(T("tasks.assignedTo"), "@", assigneeFilter, tasks.Select(t => t.Assignee ?? "").Distinct().Order().Select(u => (u, u == "" ? T("tasks.unassigned") : Name(u))))
+                @Filter(T("tasks.createdBy"), "✎", creatorFilter, tasks.Select(t => t.CreatedBy).Distinct().Order().Select(u => (u, Name(u))))
+            </div>
+        </div>
+
+        @if (error is not null) { <div class="alert alert-danger py-2 mt-3" role="alert">@error</div> }
+        @if (loading) { <p class="text-muted mt-3">@T("common.loading")</p> }
+        else
+        {
+            @IosSection(T("tasks.assignedToMe"), groups.AssignedToMe)
+            @IosSection(T("tasks.startedByMe"), groups.StartedByMe)
+            @if (!mine) { @IosSection(T("tasks.others"), groups.Others) }
+        }
+    </div>
+}
+else
+{
 <div class="tasks-page">
     <header class="tasks-head">
         <h2>@T("nav.tasks")</h2>
@@ -98,6 +167,7 @@
         </div>
     }
 </div>
+}
 
 @if (selected is { } s)
 {
@@ -352,6 +422,37 @@
                 }
             </div>
         </details>;
+
+    [CascadingParameter] public AgentWeb.Shared.Services.NativeShell? Shell { get; set; }
+    bool Ios => Shell?.IsIos == true;
+    bool menuOpen;
+    string Which { get => mine ? "mine" : "all"; set => mine = value != "all"; }
+    static readonly (string Value, string Key)[] SortOptions = [("updated", "tasks.sort.updated"), ("created", "tasks.sort.created"), ("title", "tasks.title")];
+
+    // Sezione dell'elenco iOS: titolo con conteggio, righe "#id titolo" e sotto canale · assegnatario · stato · quando.
+    RenderFragment IosSection(string title, IReadOnlyList<TaskDto> items) =>
+        @<section class="ios-task-section" aria-label="@title">
+            <h3>@title <span class="n">@items.Count</span></h3>
+            @if (items.Count == 0) { <div class="ios-task-empty">@T("stats.noTasks")</div> }
+            else
+            {
+                <div class="ios-task-list">
+                    @foreach (var t in items)
+                    {
+                        <button type="button" class="ios-task" @key="t.Id" @onclick="() => selected = t">
+                            <span class="ios-task-id">#@t.Id</span>
+                            <span class="ios-task-title">@t.Title</span>
+                            <span class="ios-task-meta">
+                                <span class="ios-task-ch">@ChannelName(t.ChannelId)</span>
+                                <span class="ios-task-who">@(t.Assignee is { } a ? Name(a) : T("tasks.unassigned"))</span>
+                                <span class="ios-task-st st-bg-@t.Status" title="@Label(t.Status)"><span class="sq st-@t.Status" aria-hidden="true"></span><span class="visually-hidden">@Label(t.Status)</span></span>
+                                <span class="ios-task-ago">@Ago(t.UpdatedAt)</span>
+                            </span>
+                        </button>
+                    }
+                </div>
+            }
+        </section>;
 
     public void Dispose() { stop.Cancel(); stop.Dispose(); }
 }
