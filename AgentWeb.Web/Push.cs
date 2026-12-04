@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading.Channels;
 using AgentWeb.Shared.Workspace;
 using dotAPNS;
 using Lib.Net.Http.WebPush;
@@ -153,19 +154,50 @@ public sealed partial class PushSender
 
 // Chi riceve cosa: menzioni (@nome), messaggi nei canali privati, task assegnati a una persona.
 // Mai all'autore, mai a chi non vede il canale, solo se l'utente ha lasciato attivo quel tipo di avviso.
+// Il bus è sincrono: OnEvent mette l'evento in una coda limitata e un solo consumer apre il DbContext e invia,
+// così un burst (agente che posta 20 messaggi) non apre 20 task e 20 connessioni in parallelo. A coda piena: warning e scarto.
 public sealed partial class PushNotifier(WorkspaceBus bus, IDbContextFactory<AppDb> dbf, PushSender sender, ILogger<PushNotifier> log) : IHostedService
 {
-    public Task StartAsync(CancellationToken ct) { bus.Published += OnEvent; return Task.CompletedTask; }
-    public Task StopAsync(CancellationToken ct) { bus.Published -= OnEvent; return Task.CompletedTask; }
+    public const int Capacity = 1_000;
+    readonly Channel<WorkspaceEvent> events = Channel.CreateBounded<WorkspaceEvent>(new BoundedChannelOptions(Capacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+    readonly CancellationTokenSource stopping = new();
+    Task consumer = Task.CompletedTask;
+
+    public Task StartAsync(CancellationToken ct)
+    {
+        consumer = ConsumeAsync(stopping.Token);
+        bus.Published += OnEvent;
+        return Task.CompletedTask;
+    }
+
+    public async Task StopAsync(CancellationToken ct)
+    {
+        bus.Published -= OnEvent;
+        events.Writer.TryComplete();
+        await stopping.CancelAsync(); // allo shutdown le notifiche ancora in coda si perdono: non sono dati da conservare
+        try { await consumer.WaitAsync(ct); } catch (OperationCanceledException) { }
+    }
 
     void OnEvent(WorkspaceEvent e)
     {
         if (e.Kind is not ("message" or "task")) return;
-        _ = Task.Run(async () => // il bus è sincrono: chi pubblica non aspetta i servizi push
+        if (!events.Writer.TryWrite(e))
+            log.LogWarning("Coda delle notifiche push piena ({Capacity}): evento {Kind} del canale {Channel} scartato", Capacity, e.Kind, e.ChannelId);
+    }
+
+    async Task ConsumeAsync(CancellationToken ct)
+    {
+        await Task.Yield(); // StartAsync non aspetta il primo evento
+        try
         {
-            try { foreach (var (user, note) in await RecipientsAsync(e)) await sender.SendAsync(user, note); }
-            catch (Exception ex) { log.LogWarning(ex, "Notifiche push non inviate per l'evento {Kind}", e.Kind); }
-        });
+            await foreach (var e in events.Reader.ReadAllAsync(ct))
+            {
+                try { foreach (var (user, note) in await RecipientsAsync(e)) await sender.SendAsync(user, note); }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                { log.LogWarning(ex, "Notifiche push non inviate per l'evento {Kind}", e.Kind); }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     public async Task<List<(string User, PushNote Note)>> RecipientsAsync(WorkspaceEvent e)

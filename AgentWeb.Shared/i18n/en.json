@@ -722,6 +722,7 @@
   "sys.addedMember": "{0} added {1} to the channel.",
   "sys.agentCreatedTask": "{0} created task #{1} «{2}» for {3}.",
   "sys.agentNotInChannel": "@{0} is not in this channel: its creator can add it.",
+  "sys.agentQueueFull": "@{0} cannot answer right now: too many requests are queued. Try again in a few minutes.",
   "sys.createdChannel": "{0} created the channel.",
   "sys.createdPrivateChannel": "{0} created the private channel.",
   "sys.createdTask": "{0} created task #{1} «{2}».",

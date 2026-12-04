@@ -122,19 +122,22 @@ public sealed class MemoryStore(IDbContextFactory<AppDb> dbf, IConfiguration con
             .ExecuteDeleteAsync(ct) > 0;
     }
 
+    // I documenti caricati sono spezzati in molti pezzi: dal database escono solo un riga per documento (primo pezzo, numero di pezzi)
+    // e i primi 200 caratteri, non il contenuto di tutti i pezzi. Note e riassunti restano interi.
     public async Task<List<MemoryDto>> ListChannelAsync(int channelId, CancellationToken ct = default)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var rows = await db.Memories.AsNoTracking().Where(m => m.Scope == "channel" && m.ChannelId == channelId).OrderByDescending(m => m.Id).ToListAsync(ct);
-        var docs = rows.Where(m => m.Kind == "document").GroupBy(m => m.SourceId)
-            .Select(g => new MemoryDto(g.Min(m => m.Id), "document", g.First().Title, Preview(g.MinBy(m => m.Id)!.Content),
-                g.First().CreatedBy, g.First().CreatedAt, g.Key, g.Count()));
-        var others = rows.Where(m => m.Kind != "document").Select(m => new MemoryDto(m.Id, m.Kind, m.Title, m.Content, m.CreatedBy, m.CreatedAt, null, 1));
+        var channel = db.Memories.AsNoTracking().Where(m => m.Scope == "channel" && m.ChannelId == channelId);
+        var others = await channel.Where(m => m.Kind != "document")
+            .Select(m => new MemoryDto(m.Id, m.Kind, m.Title, m.Content, m.CreatedBy, m.CreatedAt, null, 1)).ToListAsync(ct);
+        var groups = channel.Where(m => m.Kind == "document").GroupBy(m => m.SourceId).Select(g => new { FirstId = g.Min(m => m.Id), Chunks = g.Count() });
+        var docs = await groups.Join(channel, g => g.FirstId, m => m.Id, (g, m) =>
+                new MemoryDto(m.Id, "document", m.Title, m.Content.Substring(0, PreviewChars), m.CreatedBy, m.CreatedAt, m.SourceId, g.Chunks))
+            .ToListAsync(ct);
         return [.. others.Concat(docs).OrderByDescending(m => m.CreatedAt)];
     }
 
-    // Anteprima del primo pezzo del documento (le righe sono ordinate per Id decrescente: First() è l'ultimo pezzo).
-    static string Preview(string content) => content.Length > 200 ? content[..200] : content;
+    const int PreviewChars = 200;
 
     public async Task<bool> DeleteChannelMemoryAsync(int channelId, long id, CancellationToken ct = default)
     {
@@ -165,9 +168,12 @@ public sealed class MemoryStore(IDbContextFactory<AppDb> dbf, IConfiguration con
         var previous = await LatestSummaryAsync(channelId, ct);
         var upTo = previous?.UpTo ?? 0;
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var pending = await db.Messages.AsNoTracking().Where(m => m.ChannelId == channelId && m.Id > upTo).OrderBy(m => m.Id).ToListAsync(ct);
-        if (pending.Count <= threshold) return;
-        var old = pending.Take(pending.Count - keep).ToList();
+        // Prima si conta (indice (ChannelId, Id)), poi si leggono solo i messaggi da riassumere: né gli ultimi `keep` né, sotto soglia, niente.
+        var pending = db.Messages.AsNoTracking().Where(m => m.ChannelId == channelId && m.Id > upTo);
+        var count = await pending.CountAsync(ct);
+        if (count <= threshold) return;
+        var old = await pending.OrderBy(m => m.Id).Take(count - keep).Select(m => new { m.Id, m.Author, m.Text }).ToListAsync(ct);
+        if (old.Count == 0) return;
         var transcript = string.Join("\n", old.Select(m => $"[{m.Author}]: {m.Text}"));
         var prompt = T("memory.summaryPrompt", previous is { } p ? T("memory.previousSummary", p.Text) : "", transcript);
         var summary = (await llm.GetResponseAsync([new(ChatRole.User, prompt)], cancellationToken: ct)).Text.Trim();

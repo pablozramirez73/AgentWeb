@@ -579,6 +579,11 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
                 b.HasIndex("ChannelId", "Id");
 
+                var rootsIndex = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
+                    .HasFilter("\"ParentId\" IS NULL");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(rootsIndex, new[] { "Author", "Kind" });
+
                 b.HasIndex("ChannelId", "Author", "ClientId")
                     .IsUnique()
                     .HasFilter("\"ClientId\" IS NOT NULL");

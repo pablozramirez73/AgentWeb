@@ -25,10 +25,22 @@ public sealed class WorkspaceBus(ILogger<WorkspaceBus> log)
 // ParentId: risponde in quel thread. MessageId: il messaggio che l'ha attivato (la richiesta, anche senza @menzione nei messaggi diretti).
 public sealed record AgentJob(int ChannelId, string Agent, int? TaskId, int Depth, long? ParentId = null, long? MessageId = null);
 
-public sealed class AgentQueue
+// Coda limitata come quella del realtime (WorkspaceHubBridge): se il worker resta indietro (LLM lento, daemon offline) la memoria
+// non cresce senza fine. A coda piena il job viene scartato con un warning; i task scartati restano "da fare" e
+// AgentWorker li riprende all'avvio (RecoverAgentTasksAsync).
+public sealed class AgentQueue(ILogger<AgentQueue> log)
 {
-    readonly Channel<AgentJob> jobs = Channel.CreateUnbounded<AgentJob>();
-    public void Enqueue(AgentJob job) => jobs.Writer.TryWrite(job);
+    public const int Capacity = 5_000;
+    readonly Channel<AgentJob> jobs = Channel.CreateBounded<AgentJob>(new BoundedChannelOptions(Capacity) { FullMode = BoundedChannelFullMode.Wait });
+
+    public bool Enqueue(AgentJob job)
+    {
+        if (jobs.Writer.TryWrite(job)) return true; // con FullMode.Wait TryWrite fallisce a coda piena invece di scartare in silenzio
+        log.LogWarning("Coda degli agenti piena ({Capacity}): job di {Agent} nel canale {Channel} scartato", Capacity, job.Agent, job.ChannelId);
+        return false;
+    }
+
+    public int Count => jobs.Reader.Count;
     public IAsyncEnumerable<AgentJob> ReadAllAsync(CancellationToken ct) => jobs.Reader.ReadAllAsync(ct);
 }
 
@@ -160,7 +172,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return new(Visible(running), Visible(recent).Take(30).ToList(), open.Select(ToDto).ToList());
     }
 
-    // shortcut: aggrega in memoria i lavori e gli orari dei messaggi del periodo (al massimo 90 giorni); con volumi grandi va fatto in SQL.
+    // Aggregati calcolati in SQL (al massimo 90 giorni): dal database escono solo righe per giorno/agente/modello e gli ultimi 20 errori.
     public async Task<StatsDto> GetStatsAsync(string user, int days)
     {
         days = Math.Clamp(days, 1, 90);
@@ -168,24 +180,30 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await using var db = await dbf.CreateDbContextAsync();
         var channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
         var ids = channels.Keys.ToList();
-        var runs = await db.AgentRuns.Where(r => r.StartedAt >= since && ids.Contains(r.ChannelId)).ToListAsync();
-        var messages = await db.Messages.Where(m => m.At >= since && ids.Contains(m.ChannelId) && m.Kind != AuthorKind.System).Select(m => m.At).ToListAsync();
+        var runs = db.AgentRuns.AsNoTracking().Where(r => r.StartedAt >= since && ids.Contains(r.ChannelId));
+        var runsByDay = (await runs.GroupBy(r => EF.Functions.DateTrunc("day", r.StartedAt, "UTC"))
+            .Select(g => new { Day = g.Key, Runs = g.Count(), Errors = g.Count(r => r.Error != null), In = g.Sum(r => r.InputTokens), Out = g.Sum(r => r.OutputTokens) })
+            .ToListAsync()).ToDictionary(x => Day(x.Day));
+        var messagesByDay = (await db.Messages.Where(m => m.At >= since && ids.Contains(m.ChannelId) && m.Kind != AuthorKind.System)
+            .GroupBy(m => EF.Functions.DateTrunc("day", m.At, "UTC")).Select(g => new { Day = g.Key, Count = g.Count() })
+            .ToListAsync()).ToDictionary(x => Day(x.Day), x => x.Count);
+        var agents = (await runs.GroupBy(r => r.Agent).Select(g => new AgentStatDto(g.Key, g.Count(), g.Count(r => r.Error != null),
+                g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens), g.Average(r => r.Seconds), g.Max(r => r.Seconds))).ToListAsync())
+            .OrderByDescending(a => a.InputTokens + a.OutputTokens).ThenByDescending(a => a.Runs).ToList();
+        var models = (await runs.Where(r => r.Model != null).GroupBy(r => r.Model!)
+                .Select(g => new ModelStatDto(g.Key, g.Count(), g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens))).ToListAsync())
+            .OrderByDescending(m => m.InputTokens + m.OutputTokens).ToList();
+        var errors = await runs.Where(r => r.Error != null).OrderByDescending(r => r.StartedAt).Take(20)
+            .Select(r => new { r.Agent, r.ChannelId, r.Kind, r.StartedAt, r.Seconds, r.Error }).ToListAsync();
         var tasks = await db.Tasks.Where(t => ids.Contains(t.ChannelId)).GroupBy(t => t.Status).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();
 
         static DateOnly Day(DateTimeOffset at) => DateOnly.FromDateTime(at.UtcDateTime);
-        var runsByDay = runs.ToLookup(r => Day(r.StartedAt));
-        var messagesByDay = messages.CountBy(Day).ToDictionary();
-        var daily = Enumerable.Range(0, days).Select(i => DateOnly.FromDateTime(since.UtcDateTime).AddDays(i)).Select(d => new DayStatDto(d,
-            runsByDay[d].Count(), runsByDay[d].Count(r => r.Error != null), runsByDay[d].Sum(r => r.InputTokens), runsByDay[d].Sum(r => r.OutputTokens),
-            messagesByDay.GetValueOrDefault(d))).ToList();
-        var agents = runs.GroupBy(r => r.Agent).Select(g => new AgentStatDto(g.Key, g.Count(), g.Count(r => r.Error != null),
-            g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens), g.Average(r => r.Seconds), g.Max(r => r.Seconds)))
-            .OrderByDescending(a => a.InputTokens + a.OutputTokens).ThenByDescending(a => a.Runs).ToList();
-        var models = runs.Where(r => r.Model != null).GroupBy(r => r.Model!).Select(g => new ModelStatDto(g.Key, g.Count(), g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens)))
-            .OrderByDescending(m => m.InputTokens + m.OutputTokens).ToList();
-        var errors = runs.Where(r => r.Error != null).OrderByDescending(r => r.StartedAt).Take(20)
-            .Select(r => new AgentRunDto(r.Agent, r.ChannelId, channels[r.ChannelId], r.Kind, r.StartedAt, r.Seconds, r.Error)).ToList();
-        return new(days, daily, agents, models, errors, tasks.Select(t => new StatusCountDto(t.Key, t.Count)).OrderBy(t => t.Status).ToList());
+        var daily = Enumerable.Range(0, days).Select(i => DateOnly.FromDateTime(since.UtcDateTime).AddDays(i)).Select(d =>
+            runsByDay.TryGetValue(d, out var r) ? new DayStatDto(d, r.Runs, r.Errors, r.In, r.Out, messagesByDay.GetValueOrDefault(d))
+                : new DayStatDto(d, 0, 0, 0, 0, messagesByDay.GetValueOrDefault(d))).ToList();
+        return new(days, daily, agents, models,
+            errors.Select(r => new AgentRunDto(r.Agent, r.ChannelId, channels[r.ChannelId], r.Kind, r.StartedAt, r.Seconds, r.Error)).ToList(),
+            tasks.Select(t => new StatusCountDto(t.Key, t.Count)).OrderBy(t => t.Status).ToList());
     }
 
     // Statistiche → Agenti: cosa fa un agente (storico dei lavori) e la sua comunicazione con persone e altri agenti
@@ -433,15 +451,22 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             // Se la risposta ha appena ripreso un task di quell'agente, il task basta: niente seconda risposta di chat.
             if (kind == AuthorKind.User && await DirectAgentAsync(channelId) is { } direct && inChannel.Contains(direct, StringComparer.OrdinalIgnoreCase)
                 && !direct.Equals(resumed, StringComparison.OrdinalIgnoreCase) && !Mentions(text).Contains(direct, StringComparer.OrdinalIgnoreCase))
-                queue.Enqueue(new(channelId, direct, null, depth + 1, parentId, dto.Id)); // in un messaggio diretto con un agente non serve la @menzione
+                await EnqueueOrTellAsync(new(channelId, direct, null, depth + 1, parentId, dto.Id), kind); // in un messaggio diretto con un agente non serve la @menzione
             foreach (var agent in Mentions(text).Where(a => !a.Equals(author, StringComparison.OrdinalIgnoreCase) && !a.Equals(resumed, StringComparison.OrdinalIgnoreCase)))
             {
-                if (inChannel.Contains(agent, StringComparer.OrdinalIgnoreCase)) queue.Enqueue(new(channelId, agent, null, depth + 1, parentId, dto.Id));
+                if (inChannel.Contains(agent, StringComparer.OrdinalIgnoreCase)) await EnqueueOrTellAsync(new(channelId, agent, null, depth + 1, parentId, dto.Id), kind);
                 else if (kind == AuthorKind.User)
                     await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.agentNotInChannel", agent), parentId: parentId);
             }
         }
         return dto;
+    }
+
+    // Coda degli agenti piena: alla persona che ha scritto si dice che l'agente non risponderà, invece di tacere.
+    async Task EnqueueOrTellAsync(AgentJob job, AuthorKind kind)
+    {
+        if (!queue.Enqueue(job) && kind == AuthorKind.User)
+            await PostAsync(job.ChannelId, "Sistema", AuthorKind.System, T("sys.agentQueueFull", job.Agent), parentId: job.ParentId);
     }
 
     // Task passato a una persona (Da fare, non di un agente, con il suo agente ancora nel canale): torna all'agente e riparte.
@@ -583,12 +608,22 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
 
     public async Task<List<MessageDto>> SearchMessagesAsync(int channelId, string query, int take)
     {
-        var words = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(6).ToList();
-        if (words.Count == 0) return [];
+        // Stessa espressione dell'indice GIN (to_tsvector('simple', "Text")) e di SearchAsync: niente ILIKE '%…%' riga per riga.
+        // Ogni parola vale anche come prefisso ("deploy" trova "deployment"), così la ricerca degli agenti resta tollerante.
+        var tsQuery = PrefixTsQuery(query);
+        if (tsQuery is null) return [];
         await using var db = await dbf.CreateDbContextAsync();
-        var q = db.Messages.Where(m => m.ChannelId == channelId);
-        foreach (var w in words) { var pattern = $"%{w.Replace("%", "").Replace("_", "")}%"; q = q.Where(m => EF.Functions.ILike(m.Text, pattern)); }
-        return (await q.OrderByDescending(m => m.Id).Take(take).ToListAsync()).AsEnumerable().Reverse().Select(ToDto).ToList();
+        var hits = await db.Messages.AsNoTracking()
+            .Where(m => m.ChannelId == channelId && EF.Functions.ToTsVector("simple", m.Text).Matches(EF.Functions.ToTsQuery("simple", tsQuery)))
+            .OrderByDescending(m => m.Id).Take(Math.Clamp(take, 1, 100)).ToListAsync();
+        return hits.AsEnumerable().Reverse().Select(ToDto).ToList();
+    }
+
+    // "Fonti  sul-tema!" → "fonti:* & sul:* & tema:*": al massimo 6 parole, solo lettere e cifre (nessun operatore tsquery dall'input).
+    public static string? PrefixTsQuery(string? query)
+    {
+        var words = TsWordRegex().Matches(query ?? "").Select(m => m.Value.ToLowerInvariant()).Distinct().Take(6).ToList();
+        return words.Count == 0 ? null : string.Join(" & ", words.Select(w => w + ":*"));
     }
 
     public async Task<List<TaskDto>> TasksForAgentsAsync(int channelId)
@@ -862,4 +897,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
 
     [GeneratedRegex(@"@([\p{L}\p{N}_-]+)")]
     private static partial Regex MentionRegex();
+
+    [GeneratedRegex(@"[\p{L}\p{N}]+")]
+    private static partial Regex TsWordRegex();
 }
