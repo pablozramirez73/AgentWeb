@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.RegularExpressions;
 using AgentWeb.Shared.Workspace;
 
 namespace AgentWeb.Tests;
@@ -35,6 +36,20 @@ public sealed class WebShellTests : IAsyncLifetime
         Assert.Contains("_content/AgentWeb.Shared/web.css", html);
         Assert.Matches("class=\"nav-label\"[^>]*>Canali<", html);
         Assert.Matches("class=\"nav-label\"[^>]*>Impostazioni<", html);
+    }
+
+    // Binario: etichette per intero (niente abbreviazioni) e nome completo anche nel title della voce,
+    // per quando lo spazio non basta (lingue future, font di ripiego).
+    [Fact]
+    public async Task IconRail_ShowsFullLabels_WithTheFullNameAsTitle()
+    {
+        var html = await PageAsync("/");
+
+        var labels = Regex.Matches(html, "class=\"nav-label\"[^>]*>([^<]+)<").Select(m => m.Groups[1].Value).ToList();
+        Assert.Equal(["Canali", "Attività", "Messaggi", "Task", "Dibattito", "Statistiche", "Impostazioni"],
+            labels);
+        foreach (var label in labels)
+            Assert.Matches($"<a [^>]*title=\"{Regex.Escape(label)}\"[^>]*>", html);
     }
 
     [Fact]
