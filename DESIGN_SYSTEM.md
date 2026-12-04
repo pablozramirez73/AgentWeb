@@ -2,7 +2,9 @@
 
 Interfaccia luminosa, morbida e tutta arrotondata. Le fonti sono:
 - **`AgentWeb.Shared/wwwroot/app.css`**: token e primitivi;
-- **i file `.razor.css`** accanto a ogni componente: layout delle singole pagine, sempre costruito sui token.
+- **i file `.razor.css`** accanto a ogni componente: layout delle singole pagine, sempre costruito sui token;
+- **`AgentWeb.Shared/wwwroot/web.css`**: palette del sito web ("Laguna"), caricata solo dal server dopo `app.css`;
+- **`AgentWeb/wwwroot/ios.css`**: layout e palette dell'app per iPhone/iPad.
 
 Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom properties, Bootstrap 5 solo per griglia e utility. I colori e i raggi di Bootstrap sono rimappati sui token. Non c'è Tailwind.
 
@@ -32,7 +34,24 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 | `--peach` · `--mint` · `--lemon` · `--sky` | `#FF8A7A` · `#34D399` · `#FACC15` · `#38BDF8` | Accenti per stati, grafici e badge (testo `--on-pastel`) |
 | `--success` · `--danger` · `--warning` · `--info` | `#047857` · `#BE123C` · `#B45309` · `#0284C7` | Testo di stato: AA su bianco e sui fondi pastello |
 
+Questa è la palette dell'app MAUI (Android, Windows, Mac). Il sito e l'iPhone ridefiniscono gli stessi token, vedi sotto.
+
 **Tema scuro** ("uva notturna"): stessi token con valori scuri, attivo con `prefers-color-scheme: dark` o `data-theme="dark"`. Il primario diventa `#C084FC`, con testo `#1E1633`.
+
+### Palette del sito: "Laguna" (`web.css`)
+Stessi token, valori diversi: acqua marina e corallo al posto del viola. In più ci sono i token del guscio chat:
+
+| Token | Chiaro | Uso |
+|---|---|---|
+| `--ink` | `#0F766E` | Primario teal (testo bianco 5.5:1) |
+| `--accent-2` | `#F97360` | Corallo: contatori dei non letti |
+| `--chrome` / `--chrome-border` / `--chrome-hover` | `#CDE8E1` / `#A9D4C9` / `#B7DFD5` | Barra in alto e binario di icone |
+| `--sidebar` | `#EEF7F4` | Elenco canali |
+| `--highlight` / `--on-highlight` | `#FFB199` / `#2A1610` | Voce attiva dell'elenco (9.8:1) |
+
+Nell'app i token del guscio derivano dalla palette (`--chrome` = `--surface-2`, `--highlight` = `--ink`).
+
+**Asset in data-URI** (le frecce dei `select`): un `url("data:…")` non legge `var(--…)`. Il colore va in un token per tema (`--select-chevron`), da ridefinire in `app.css`, `web.css` e `ios.css`, chiaro e scuro. Le icone nel markup usano `stroke: currentColor` e non hanno questo problema: si preferiscono sempre.
 
 **Colori degli stati dei task** (pallini `.sq`):
 
@@ -54,6 +73,7 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 | `--radius-lg` | 28px | Card di layout e bento: sidebar, elenco canali, feed, toolbar, colonne kanban |
 | `--radius` | 20px | Card annidate, messaggi, task, miniature, alert, menu a discesa |
 | `--radius-sm` | 16px | Input e textarea, pannelli piccoli |
+| `--r-squircle` | 14px | Squircle delle icone da 2.25rem: tile, icone di account e dispositivi, marchio. I più grandi lo scalano con `calc()` |
 | `--r-xs` | 10px | Chip minimi: codice in riga, segmenti dei grafici |
 
 ## Elevazione
@@ -95,10 +115,18 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 - [ ] Interattivi a pillola, con `transition: transform .35s var(--spring)`, hover sollevato e `:active` con `scale(.95)`.
 - [ ] Testo con `--text`/`--muted`; sui pastelli vivaci `--on-pastel`.
 - [ ] Focus visibile (l'anello globale basta, se non lo togli).
+- [ ] Bersagli di almeno 24×24px (WCAG 2.5.8) e 32px con `pointer: coarse`. Se l'icona è più piccola, si allarga l'area (`min-width`/`min-height`) e la si compensa con margini negativi.
+- [ ] Nessuna azione solo all'hover: con `hover: none` resta visibile.
+- [ ] Interruttori (menu, pannelli) come `<button aria-expanded>`, mai come checkbox stilizzate.
 - [ ] A 390px di larghezza nessuno scroll orizzontale.
 
+## Stato attivo per breakpoint
+È voluto che cambi forma:
+- **Telefono** (< 768px): voce di navigazione e canale attivi sono pillole piene `--ink` con testo `--ink-contrast`.
+- **Desktop**: nel binario lo squircle dell'icona diventa una "tessera" bianca con bordo `--on-chrome`; nell'elenco canali la voce attiva è `--highlight`.
+
 ## App per iPhone (layout "nativo")
-Su iPhone/iPad l'app MAUI ha l'aspetto di un'app di messaggistica nativa; Android e sito restano come sopra.
+Su iPhone/iPad l'app MAUI ha l'aspetto di un'app di messaggistica nativa. Android resta con la palette viola, il sito con "Laguna".
 - **Quando**: `AppRoot` passa a cascata `NativeShell` (`AgentWeb.Shared/Services/NativeShell.cs`); con `IsIos` le pagine condivise disegnano il markup iOS. Lo script in `AgentWeb/wwwroot/index.html` mette `class="ios"` su `<html>` prima del primo disegno.
 - **Stile**: tutto in `AgentWeb/wwwroot/ios.css`, solo sotto `html.ios`. Ridefinisce i token: carbone caldo (`#231C16`) nel tema scuro, bianco nel chiaro, primario neutro (niente viola), badge corallo.
 - **Struttura**: tab bar in basso (Canali, Messaggi, Attività, Task, Dibattito, Altro); elenco canali a tutto schermo; la conversazione copre lo schermo con barra in alto (indietro · nome · task · menu "…" con Cerca, Memoria e file, Dettagli e impostazioni), messaggi piatti con avatar squircle e compositore in basso (galleria, fotocamera, documento, "Come task", invia).

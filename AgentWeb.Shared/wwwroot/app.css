@@ -59,6 +59,8 @@
     --info: #0284C7;
     --ink-soft: #F3E8FF;
     --focus: rgba(192, 132, 252, .40); /* purple-400/40: anello di focus da 4px */
+    /* Freccia dei select: un data-URI non legge le variabili, quindi il colore (= --ink) è ripetuto per ogni tema */
+    --select-chevron: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%239333EA' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e");
 
     /* --- Elevazione: ombre pastello diffuse --- */
     --shadow-sm: 0 2px 6px -2px rgba(168, 85, 247, .12), 0 1px 2px rgba(30, 22, 51, .04);
@@ -67,6 +69,7 @@
 
     /* --- Raggi: scala concentrica (R interno = R esterno − padding) --- */
     --r-xs: 10px;                  /* chip minimi: codice in riga, quadratini di stato */
+    --r-squircle: 14px;            /* squircle delle icone (2.25rem): icone di navigazione, tile, marchio */
     --radius-sm: 16px;             /* input, select, pannelli piccoli */
     --radius: 20px;                /* card annidate, miniature, pannelli interni (rounded-2xl) */
     --radius-lg: 28px;             /* card di layout, bento, modali (rounded-3xl) */
@@ -142,6 +145,7 @@
         --info: #7DD3FC;
         --ink-soft: #2E2260;
         --focus: rgba(216, 180, 254, .45);
+        --select-chevron: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23C084FC' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e");
         --shadow-sm: 0 2px 6px -2px rgba(0, 0, 0, .45);
         --shadow: 0 14px 32px -10px rgba(0, 0, 0, .55), 0 6px 16px -6px rgba(192, 132, 252, .12);
         --shadow-lg: 0 24px 48px -14px rgba(0, 0, 0, .6), 0 10px 24px -8px rgba(192, 132, 252, .16);
@@ -175,6 +179,7 @@
     --info: #7DD3FC;
     --ink-soft: #2E2260;
     --focus: rgba(216, 180, 254, .45);
+    --select-chevron: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23C084FC' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e");
     --shadow-sm: 0 2px 6px -2px rgba(0, 0, 0, .45);
     --shadow: 0 14px 32px -10px rgba(0, 0, 0, .55), 0 6px 16px -6px rgba(192, 132, 252, .12);
     --shadow-lg: 0 24px 48px -14px rgba(0, 0, 0, .6), 0 10px 24px -8px rgba(192, 132, 252, .16);
@@ -296,7 +301,7 @@ textarea.form-control, textarea.form-control-sm { border-radius: var(--radius-sm
 .form-control::placeholder { color: color-mix(in srgb, var(--muted) 78%, transparent); }
 .form-control:hover, .form-select:hover { border-color: var(--border-strong); background-color: color-mix(in srgb, var(--surface-2) 30%, var(--surface)); }
 .form-control:focus, .form-select:focus { background-color: var(--surface); color: var(--text); border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus); }
-.form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%239333EA' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); padding-right: 2.4rem; background-position: right .9rem center; }
+.form-select { background-image: var(--select-chevron); padding-right: 2.4rem; background-position: right .9rem center; }
 .form-check-input { background-color: var(--surface); border: 1.5px solid var(--border-strong); transition: background-color .18s var(--ease), transform .3s var(--spring); }
 .form-check-input[type=checkbox] { border-radius: 8px; } /* 8px su un quadrato da 1em: morbido ma ancora riconoscibile come casella */
 .form-check-input:active { transform: scale(.9); }
@@ -357,7 +362,7 @@ textarea.form-control, textarea.form-control-sm { border-radius: var(--radius-sm
 @keyframes pill-in { from { transform: scale(.88); } to { transform: scale(1); } }
 
 /* Pillola-icona: icona a tratto arrotondato dentro un "squircle" pastello */
-.icon-pill { display: inline-grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: 14px; background: var(--surface-2); color: var(--ink); flex: 0 0 auto; }
+.icon-pill { display: inline-grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: var(--r-squircle); background: var(--surface-2); color: var(--ink); flex: 0 0 auto; }
 .icon-pill svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Avatar a iniziali (persone) e simbolo per gli agenti */

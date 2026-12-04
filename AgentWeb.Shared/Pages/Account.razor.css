@@ -14,6 +14,6 @@
 .badge-unverified { color: var(--muted); }
 .linked-row { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.4rem; }
 .linked-row + .linked-row { border-top: 1px solid var(--border); }
-.linked-icon { width: 2.6rem; height: 2.6rem; display: grid; place-items: center; border-radius: 14px; background: var(--surface-2); flex: 0 0 auto; }
+.linked-icon { width: 2.6rem; height: 2.6rem; display: grid; place-items: center; border-radius: var(--r-squircle); background: var(--surface-2); flex: 0 0 auto; }
 .linked-icon ::deep svg { width: 1.3rem; height: 1.3rem; }
 .linked-body { flex: 1; min-width: 0; }
