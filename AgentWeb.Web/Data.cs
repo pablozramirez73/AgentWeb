@@ -284,6 +284,9 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<ChannelEntity>().HasIndex(c => c.DirectKey).IsUnique();
         // (ChannelId, Id): i non letti (Id > cursore) si contano leggendo solo i messaggi nuovi, non tutta la storia del canale.
         b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Id });
+        // Feed della pagina Attività: ultimo messaggio e non letti fuori dai thread di ogni canale letti dal solo indice (index-only scan).
+        b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Id }, "IX_Messages_ChannelId_Id_Roots")
+            .IncludeProperties(m => new { m.Author, m.Kind }).HasFilter("\"ParentId\" IS NULL");
         b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Author, m.ClientId }).IsUnique().HasFilter("\"ClientId\" IS NOT NULL");
         b.Entity<MessageEntity>().HasIndex(m => m.ParentId).HasFilter("\"ParentId\" IS NOT NULL");
         // Ricerca full-text dei messaggi (to_tsvector 'simple': nessuna lingua imposta, parole intere).
