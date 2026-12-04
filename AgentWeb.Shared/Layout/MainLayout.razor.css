@@ -128,8 +128,9 @@
 
     /* Binario: stessa cornice della barra in alto */
     .sidebar {
-        width: 5.25rem;
-        flex: 0 0 5.25rem;
+        /* 5.75rem: l'etichetta più lunga ("Impostazioni", .68rem) sta intera senza ellissi */
+        width: 5.75rem;
+        flex: 0 0 5.75rem;
         background: var(--chrome);
         border-right: 1px solid var(--chrome-border);
         overflow-y: auto;
