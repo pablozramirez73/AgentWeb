@@ -46,6 +46,39 @@ public sealed class WebShellTests : IAsyncLifetime
         Assert.Contains("[data-theme=dark]", css);
     }
 
+    // Il menu su telefono è un pulsante vero con aria-expanded (non una checkbox); sul sito il guscio è statico,
+    // quindi porta data-static e lo gestisce NavMenu.razor.js.
+    [Fact]
+    public async Task MobileMenuToggler_IsAButton_WithExpandedState()
+    {
+        var html = await browser.GetStringAsync("/");
+
+        var toggler = Assert.Single(System.Text.RegularExpressions.Regex.Matches(html, "<button[^>]*class=\"navbar-toggler\"[^>]*>"));
+        Assert.Contains("type=\"button\"", toggler.Value);
+        Assert.Contains("aria-expanded=\"false\"", toggler.Value);
+        Assert.Contains("aria-controls=\"nav-scrollable\"", toggler.Value);
+        Assert.Contains("data-static", toggler.Value);
+        Assert.DoesNotContain("type=\"checkbox\" title=\"Menu\"", html);
+        Assert.Contains("id=\"nav-scrollable\"", html);
+    }
+
+    // La freccia dei select segue il primario di ogni palette: niente viola fisso sul sito teal.
+    [Fact]
+    public async Task SelectChevron_IsAThemeToken_InEveryPalette()
+    {
+        var appCss = await browser.GetStringAsync("/_content/AgentWeb.Shared/app.css");
+        var web = await browser.GetStringAsync("/_content/AgentWeb.Shared/web.css");
+
+        Assert.Contains(".form-select { background-image: var(--select-chevron);", appCss);
+        Assert.Equal(3, CountOf(appCss, "--select-chevron: url("));  // chiaro + scuro di sistema + scuro forzato
+        Assert.Equal(3, CountOf(web, "--select-chevron: url("));
+        Assert.Contains("stroke='%230F766E'", web);
+        Assert.Contains("stroke='%232DD4BF'", web);
+        Assert.Contains("--r-squircle:", appCss);
+
+        static int CountOf(string text, string value) => text.Split(value).Length - 1;
+    }
+
     [Fact]
     public async Task GlobalSearch_QueryParameter_ShowsResultsOnlyFromVisibleChannels()
     {

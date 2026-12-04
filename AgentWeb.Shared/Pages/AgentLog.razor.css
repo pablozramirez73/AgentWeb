@@ -29,7 +29,7 @@
 .caret { width: .8rem; color: var(--muted); font-size: .75rem; }
 .count { margin-left: auto; font-size: .75rem; font-variant-numeric: tabular-nums; }
 .dot { flex: none; width: .55rem; height: .55rem; border-radius: 50%; background: var(--border); display: inline-block; }
-.dot.live { background: var(--success, #2e9d5b); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success, #2e9d5b) 25%, transparent); }
+.dot.live { background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 25%, transparent); }
 
 .agent-detail { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
 .now { display: flex; flex-direction: column; gap: .3rem; font-size: .9rem; }

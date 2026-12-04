@@ -11,7 +11,12 @@
         </svg>
         <span>AgentWeb</span>
     </a>
-    <input type="checkbox" title="Menu" class="navbar-toggler" aria-label="@T("nav.openMenu")" />
+    @* Pulsante vero (non una checkbox): lo screen reader annuncia "pulsante, compresso/espanso".
+       Interattivo (app MAUI): lo stato è in C#. Statico (sito): data-static, e lo gestisce NavMenu.razor.js. *@
+    <button type="button" class="navbar-toggler" aria-label="@T("nav.openMenu")" aria-controls="nav-scrollable"
+            aria-expanded="@(menuOpen ? "true" : "false")" data-static="@(!RendererInfo.IsInteractive)" @onclick="ToggleMenu">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8h14M5 16h14" /></svg>
+    </button>
 </div>
 
 <div id="nav-scrollable" class="nav-scrollable">
@@ -53,7 +58,10 @@
     static readonly string[] SettingsPages = ["account", "appearance", "notifications", "devices", "settings", "users"];
     // Nell'app (tutto interattivo) il menu non si ridisegna da solo cambiando pagina.
     protected override void OnInitialized() => Nav.LocationChanged += Redraw;
-    void Redraw(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => InvokeAsync(StateHasChanged);
+    // Cambiando pagina il menu a tendina si chiude.
+    void Redraw(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => InvokeAsync(() => { menuOpen = false; StateHasChanged(); });
+    bool menuOpen;
+    void ToggleMenu() => menuOpen = !menuOpen;
     public void Dispose() => Nav.LocationChanged -= Redraw;
 
     bool InSettings => SettingsPages.Contains(Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].TrimEnd('/'));
