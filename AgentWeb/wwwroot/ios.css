@@ -39,6 +39,8 @@
     --highlight: var(--surface-3);
     --on-highlight: var(--text);
     --maui-status-bar-safe-area-background: var(--bg);
+    --ios-band: #F0CBA9;         /* fascia pesca della testata Task */
+    --ios-band-text: #2A1E14;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -65,6 +67,8 @@
         --shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, .7);
         --bs-link-color-rgb: 243, 239, 234;
         --bs-link-hover-color-rgb: 255, 255, 255;
+        --ios-band: #4A3525;
+        --ios-band-text: #F6E7DA;
     }
 }
 :root.ios[data-theme=dark] {
@@ -90,6 +94,8 @@
     --shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, .7);
     --bs-link-color-rgb: 243, 239, 234;
     --bs-link-hover-color-rgb: 255, 255, 255;
+    --ios-band: #4A3525;
+    --ios-band-text: #F6E7DA;
 }
 
 /* Sfondo pieno, senza le nuvole di colore del web */
@@ -303,3 +309,91 @@ html.ios .composer-ios textarea::placeholder { color: var(--muted); }
 .composer-status { flex: none; margin: -.2rem 1rem .35rem; }
 
 @media (prefers-reduced-motion: reduce) { .ios-menu { animation: none; } }
+
+/* ---------- Task: elenco a sezioni (Assegnati a te · Creati da te · Altri) ---------- */
+/* Testata pesca a tutta larghezza, poi barra (Miei/Tutti · cerca · "…") e filtri a pillola scorrevoli. */
+.ios-tasks-top {
+    position: sticky; top: 0; z-index: 6;
+    margin: -.5rem -1rem 0; background: var(--bg); border-bottom: 1px solid var(--border-strong);
+}
+.ios-tasks-head {
+    display: flex; align-items: flex-end; gap: .5rem;
+    padding: calc(env(safe-area-inset-top, 0px) + .75rem) .5rem .55rem 1rem;
+    background: var(--ios-band); color: var(--ios-band-text);
+}
+.ios-tasks-heading { flex: 1; min-width: 0; }
+.ios-tasks-head h2 { margin: 0; font-size: 1.75rem; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; color: inherit; }
+.ios-tasks-count { font-size: .95rem; opacity: .78; }
+.ios-tasks-head .ios-icon-btn { color: inherit; }
+.ios-tasks-head .ios-icon-btn:active { background: color-mix(in srgb, var(--ios-band-text) 12%, transparent); }
+
+.ios-tasks-bar { position: relative; display: flex; align-items: center; gap: .5rem; padding: .6rem .5rem 0 1rem; }
+.ios-chip, .ios-tasks-search {
+    display: inline-flex; align-items: center; gap: .35rem; height: 2.5rem;
+    border: 1.5px solid var(--border-strong); border-radius: var(--r-xs); background: var(--bg); color: var(--text);
+}
+.ios-chip { position: relative; flex: none; padding: 0 .7rem; font-weight: 700; }
+.ios-chip select { appearance: none; -webkit-appearance: none; border: 0; outline: none; background: transparent; color: inherit; font: inherit; font-size: 1.02rem; padding-right: 1rem; }
+.ios-chip-chev { position: absolute; right: .6rem; pointer-events: none; color: var(--muted); }
+.ios-tasks-search { flex: 1; min-width: 0; padding: 0 .7rem; }
+.ios-tasks-search:focus-within { border-color: var(--text); }
+.ios-tasks-search svg { width: 1.1rem; height: 1.1rem; flex: none; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+.ios-tasks-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: 1.02rem; }
+.ios-tasks-bar .ios-menu { top: calc(100% + .2rem); }
+
+.ios-tasks-filters {
+    display: flex; gap: .5rem; padding: .55rem 1rem .7rem; overflow-x: auto; scrollbar-width: none;
+}
+.ios-tasks-filters::-webkit-scrollbar { display: none; }
+/* I filtri restano i <details> della pagina web (stili scoped), qui a pillola squadrata come nello screenshot */
+html.ios .ios-tasks-filters .dd { flex: none; position: static; }
+html.ios .ios-tasks-filters .dd > summary {
+    height: 2.4rem; padding: 0 .75rem; border: 1.5px solid var(--border-strong); border-radius: var(--r-xs);
+    background: var(--bg); color: var(--text); white-space: nowrap; font-size: .98rem;
+}
+html.ios .ios-tasks-filters .dd.active > summary { border-color: var(--text); }
+/* Menu dei filtri: foglio in basso (il contenitore scorre in orizzontale e taglierebbe un menu a tendina) */
+html.ios .ios-tasks-filters .dd[open] > summary::before { content: ""; position: fixed; inset: 0; z-index: 30; background: rgba(0, 0, 0, .25); cursor: default; }
+html.ios .ios-tasks-filters .dd-menu {
+    position: fixed; z-index: 31; top: auto; left: .75rem; right: .75rem; bottom: calc(4.75rem + env(safe-area-inset-bottom, 0px));
+    min-width: 0; max-height: 55dvh; padding: .35rem; background: var(--surface-2); border: 1px solid var(--border-strong);
+    border-radius: var(--radius); box-shadow: var(--shadow-lg); animation: ios-pop .18s var(--ease);
+}
+html.ios .ios-tasks-filters .dd-option { padding: .75rem .8rem; font-size: 1.02rem; white-space: normal; }
+html.ios .ios-tasks-filters .dd-option:active { background: var(--surface-3); }
+html.ios .ios-tasks-filters .dd-option input { width: 1.15rem; height: 1.15rem; accent-color: var(--text); }
+
+.ios-task-section { margin-top: 1.5rem; }
+.ios-task-section h3 { display: flex; align-items: baseline; gap: .45rem; margin: 0 0 .7rem; font-size: 1.3rem; font-weight: 800; letter-spacing: -.01em; }
+.ios-task-section h3 .n { font-family: var(--mono); font-size: .95rem; font-weight: 400; color: var(--muted); }
+.ios-task-empty {
+    padding: 1.6rem 1rem; text-align: center; color: var(--muted);
+    border: 1.5px dashed var(--border-strong); border-radius: var(--radius);
+}
+.ios-task-list { border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; }
+.ios-task {
+    display: grid; grid-template-columns: 2.4rem minmax(0, 1fr); column-gap: .25rem; row-gap: .3rem; width: 100%;
+    padding: .75rem .9rem .8rem; border: 0; background: none; color: var(--text); text-align: left;
+}
+.ios-task + .ios-task { border-top: 1px solid var(--border-strong); }
+.ios-task:active { background: var(--surface-2); }
+.ios-task-id { padding-top: .1rem; font-family: var(--mono); font-size: .9rem; color: var(--muted); text-align: right; padding-right: .35rem; }
+.ios-task-title { font-size: 1.08rem; line-height: 1.35; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.ios-task-meta { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: .6rem; min-width: 0; font-size: .9rem; }
+.ios-task-ch { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); color: var(--muted); }
+.ios-task-who { flex: none; font-weight: 600; color: var(--muted); }
+.ios-task-st { flex: none; display: grid; place-items: center; width: 1.65rem; height: 1.65rem; border-radius: .45rem; background: var(--surface-2); }
+html.ios .ios-task-st .sq { width: .72rem; height: .72rem; border-radius: .2rem; border: 1.5px solid color-mix(in srgb, var(--text) 70%, transparent); }
+.ios-task-st.st-bg-Todo { background: color-mix(in srgb, var(--peach) 22%, transparent); }
+.ios-task-st.st-bg-InProgress { background: color-mix(in srgb, var(--sky) 24%, transparent); }
+.ios-task-st.st-bg-Done { background: color-mix(in srgb, var(--mint) 24%, transparent); }
+.ios-task-st.st-bg-Failed { background: color-mix(in srgb, var(--danger) 22%, transparent); }
+.ios-task-ago { flex: none; font-family: var(--mono); color: var(--muted); }
+
+/* Dettaglio del task: foglio dal basso invece del pannello laterale */
+html.ios .drawer {
+    top: auto; left: .5rem; right: .5rem; bottom: calc(.5rem + env(safe-area-inset-bottom, 0px)); width: auto; max-height: 85dvh;
+    background: var(--surface); animation: ios-sheet-in .3s var(--ease) both;
+}
+@keyframes ios-sheet-in { from { transform: translateY(24px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { html.ios .drawer, html.ios .ios-tasks-filters .dd-menu { animation: none; } }
