@@ -46,7 +46,7 @@ public sealed class AgentQueue(ILogger<AgentQueue> log)
 
 // Metodi con parametro "user": chiamati per conto di una persona, passano da ChannelVisibility.
 // PostAsync/StartTaskAsync/FinishTaskAsync: autorità interna del server (agenti e messaggi di sistema).
-public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons)
+public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons, ChannelCache channelCache)
 {
     const int MaxMentionDepth = 3;          // agente che menziona agente: massimo 3 salti, niente loop infiniti
     public const int NoMentions = MaxMentionDepth; // depth per messaggi le cui @menzioni non devono attivare agenti (deleghe)
@@ -81,7 +81,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task MarkReadAsync(int channelId, string user, long lastId)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO "ReadCursors" ("UserName", "ChannelId", "LastReadId") VALUES ({user}, {channelId}, {lastId})
             ON CONFLICT ("UserName", "ChannelId") DO UPDATE SET "LastReadId" = GREATEST("ReadCursors"."LastReadId", EXCLUDED."LastReadId")
@@ -91,7 +91,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<ChannelNotifyDto> GetChannelNotifyAsync(int channelId, string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         return new(await db.ChannelNotify.Where(n => n.UserName == user && n.ChannelId == channelId).Select(n => n.Level).FirstOrDefaultAsync() ?? NotifyLevels.Default);
     }
 
@@ -99,7 +99,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     {
         if (!NotifyLevels.Values.Contains(level)) throw new ArgumentException(T("ws.badNotifyLevel", level));
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         await db.ChannelNotify.Where(n => n.UserName == user && n.ChannelId == channelId).ExecuteDeleteAsync();
         if (level == NotifyLevels.Default) return;
         db.ChannelNotify.Add(new() { UserName = user, ChannelId = channelId, Level = level });
@@ -109,7 +109,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task MarkThreadReadAsync(int channelId, string user, long rootId, long lastId)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         if (!await db.Messages.AnyAsync(m => m.Id == rootId && m.ChannelId == channelId && m.ParentId == null)) throw new KeyNotFoundException(T("nf.thread", rootId));
         await db.Database.ExecuteSqlAsync($"""
             INSERT INTO "ThreadReadCursors" ("UserName", "RootId", "LastReadId") VALUES ({user}, {rootId}, {lastId})
@@ -252,7 +252,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<List<MessageDto>> GetThreadAsync(int channelId, string user, long rootId)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var list = await db.Messages.Where(m => m.ChannelId == channelId && (m.Id == rootId || m.ParentId == rootId)).OrderBy(m => m.Id).ToListAsync();
         if (list.All(m => m.Id != rootId)) throw new KeyNotFoundException(T("nf.message", rootId));
         return list.Select(ToDto).ToList();
@@ -261,7 +261,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<bool> CanAccessAsync(int channelId, string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        return await ChannelVisibility.CanAccessAsync(db, channelId, user);
+        return await channelCache.CanAccessAsync(channelId, user);
     }
 
     // L'altro partecipante visto da "user" (persona o agente), null se non è un messaggio diretto.
@@ -306,6 +306,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             if (agent is not null) db.ChannelAgents.Add(new() { ChannelId = existing.Id, AgentName = agent, AddedAt = DateTimeOffset.UtcNow });
             await db.SaveChangesAsync();
             await tx.CommitAsync();
+            channelCache.Invalidate(existing.Id); // letto a metà (canale senza membri) mentre la transazione era aperta
         }
         return new(existing.Id, existing.Name, true, existing.CreatedBy, With: DirectWith(key, user));
     }
@@ -326,7 +327,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await using var db = await dbf.CreateDbContextAsync();
         if (await db.Channels.FirstOrDefaultAsync(c => c.Name == name) is { } existing)
         {
-            if (await ChannelVisibility.CanAccessAsync(db, existing.Id, user)) return new(existing.Id, existing.Name, existing.IsPrivate, existing.CreatedBy);
+            if (await channelCache.CanAccessAsync(existing.Id, user)) return new(existing.Id, existing.Name, existing.IsPrivate, existing.CreatedBy);
             throw new ArgumentException(T("ws.channelNameTaken"));
         }
         var c = new ChannelEntity { Name = name, IsPrivate = isPrivate, CreatedAt = DateTimeOffset.UtcNow, CreatedBy = user };
@@ -338,6 +339,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }
+        channelCache.Invalidate(c.Id);
         var dto = new ChannelDto(c.Id, c.Name, c.IsPrivate, c.CreatedBy);
         bus.Publish(new("channel", c.Id, Channel: dto));
         await PostAsync(c.Id, "Sistema", AuthorKind.System, T(isPrivate ? "sys.createdPrivateChannel" : "sys.createdChannel", user));
@@ -348,7 +350,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<List<string>> GetMembersAsync(int channelId, string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         return await db.ChannelMembers.Where(m => m.ChannelId == channelId).OrderBy(m => m.UserName).Select(m => m.UserName).ToListAsync();
     }
 
@@ -356,7 +358,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     {
         newMember = Required(newMember, 256, "field.user");
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var channel = await db.Channels.SingleAsync(c => c.Id == channelId);
         if (!channel.IsPrivate) throw new ArgumentException(T("ws.channelIsPublic"));
         if (channel.DirectKey is not null) throw new ArgumentException(T("ws.dmIsForTwo"));
@@ -364,6 +366,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (await db.ChannelMembers.AnyAsync(m => m.ChannelId == channelId && m.UserName == newMember)) return;
         db.ChannelMembers.Add(new() { ChannelId = channelId, UserName = newMember, AddedAt = DateTimeOffset.UtcNow });
         await db.SaveChangesAsync();
+        channelCache.Invalidate(channelId);
         bus.Publish(new("channel", channelId, Channel: new(channel.Id, channel.Name, true, channel.CreatedBy))); // il nuovo membro lo vede comparire
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.addedMember", user, newMember));
     }
@@ -373,29 +376,54 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     {
         member = Required(member, 256, "field.user");
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var channel = await db.Channels.SingleAsync(c => c.Id == channelId);
         if (channel.DirectKey is not null) throw new ArgumentException(T("ws.cannotLeaveDm"));
         if (member == channel.CreatedBy) throw new ArgumentException(T("ws.cannotRemoveCreator"));
         if (member != user && user != channel.CreatedBy) throw new UnauthorizedAccessException(T("ws.onlyCreatorRemoves"));
         if (await db.ChannelMembers.Where(m => m.ChannelId == channelId && m.UserName == member).ExecuteDeleteAsync() == 0)
             throw new ArgumentException(T("ws.notMember", member));
+        channelCache.Invalidate(channelId); // prima dell'evento e del messaggio: chi è uscito non deve più riceverli
         bus.Publish(new("members", channelId));
         await PostAsync(channelId, "Sistema", AuthorKind.System, member == user ? T("sys.leftChannel", user) : T("sys.removedMember", user, member));
     }
 
-    public async Task<List<MessageDto>> GetMessagesAsync(int channelId, string user, int take = 200)
+    public async Task<List<MessageDto>> GetMessagesAsync(int channelId, string user, int take = ChannelCache.RecentWindow)
     {
-        await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
-        return await LatestAsync(db, channelId, take);
+        await channelCache.EnsureAccessAsync(channelId, user);
+        return [.. await RecentAsync(channelId, take)];
     }
+
+    // Pagina Canali: le ultime `roots` conversazioni (messaggi fuori dai thread) con le loro risposte; before = Id della radice
+    // più vecchia già mostrata, per "Messaggi precedenti". La prima pagina esce dalla cache se la finestra la contiene tutta:
+    // le risposte hanno Id maggiore della radice, quindi una radice nella finestra ha lì anche tutte le sue risposte.
+    public async Task<List<MessageDto>> GetConversationsAsync(int channelId, string user, int roots, long? before = null)
+    {
+        roots = Math.Clamp(roots, 1, 50);
+        await channelCache.EnsureAccessAsync(channelId, user);
+        if (before is null)
+        {
+            var recent = await RecentAsync(channelId, ChannelCache.RecentWindow);
+            var ids = recent.Where(m => m.ParentId is null).Select(m => m.Id).TakeLast(roots).ToHashSet();
+            if (ids.Count == roots || recent.Count < ChannelCache.RecentWindow) // finestra = canale intero, oppure abbastanza radici
+                return recent.Where(m => ids.Contains(m.ParentId ?? m.Id)).ToList();
+        }
+        await using var db = await dbf.CreateDbContextAsync();
+        var page = await db.Messages.Where(m => m.ChannelId == channelId && m.ParentId == null && (before == null || m.Id < before))
+            .OrderByDescending(m => m.Id).Take(roots).Select(m => m.Id).ToListAsync();
+        var list = await db.Messages.Where(m => m.ChannelId == channelId && page.Contains(m.ParentId ?? m.Id))
+            .OrderBy(m => m.Id).Take(roots * 100).ToListAsync(); // tetto alle risposte, come GetThreadAsync
+        return list.Select(ToDto).ToList();
+    }
+
+    Task<IReadOnlyList<MessageDto>> RecentAsync(int channelId, int take) =>
+        channelCache.RecentAsync(channelId, take, db => LatestAsync(db, channelId, ChannelCache.RecentWindow));
 
     // Replay dopo una disconnessione: fino a replayHorizon messaggi dopo afterId; oltre, Reset e il client ricarica.
     public async Task<ReplayDto> GetMessagesSinceAsync(int channelId, string user, long afterId)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var list = await db.Messages.Where(m => m.ChannelId == channelId && m.Id > afterId).OrderBy(m => m.Id).Take(replayHorizon + 1).ToListAsync();
         return list.Count > replayHorizon ? new([], Reset: true) : new(list.Select(ToDto).ToList(), Reset: false);
     }
@@ -406,7 +434,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (clientId is { Length: > 64 }) throw new ArgumentException(T("field.tooLong", "ClientId", 64));
         await using (var db = await dbf.CreateDbContextAsync())
         {
-            await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+            await channelCache.EnsureAccessAsync(channelId, user);
             if (parentId is { } p)
                 // Un solo livello: rispondere a una risposta vuol dire rispondere nel suo thread.
                 parentId = await db.Messages.Where(m => m.Id == p && m.ChannelId == channelId).Select(m => (long?)(m.ParentId ?? m.Id)).FirstOrDefaultAsync()
@@ -423,7 +451,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         try
         {
             await using var db = await dbf.CreateDbContextAsync();
-            if (!await db.Channels.AnyAsync(c => c.Id == channelId)) throw new KeyNotFoundException(T("nf.channel", channelId));
+            if (await channelCache.GetAsync(channelId) is null) throw new KeyNotFoundException(T("nf.channel", channelId));
             // Idempotenza: stesso (canale, autore, ClientId) -> stesso messaggio, nessun nuovo evento, nessuna nuova menzione.
             if (clientId != null && await db.Messages.FirstOrDefaultAsync(m => m.ChannelId == channelId && m.Author == author && m.ClientId == clientId) is { } dup)
                 return ToDto(dup);
@@ -431,6 +459,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             db.Messages.Add(m);
             await db.SaveChangesAsync();
             dto = ToDto(m);
+            await channelCache.AppendAsync(dto); // prima dell'evento: chi ricarica dopo averlo ricevuto lo trova già
             bus.Publish(new("message", channelId, Message: dto));
         }
         finally { gate.Release(); }
@@ -488,12 +517,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return true;
     }
 
-    async Task<string?> DirectAgentAsync(int channelId)
-    {
-        await using var db = await dbf.CreateDbContextAsync();
-        var key = await db.Channels.Where(c => c.Id == channelId).Select(c => c.DirectKey).FirstOrDefaultAsync();
-        return key?.Split("|agent:") is [_, var agent] ? agent : null;
-    }
+    async Task<string?> DirectAgentAsync(int channelId) =>
+        (await channelCache.GetAsync(channelId))?.DirectKey?.Split("|agent:") is [_, var agent] ? agent : null;
 
     public Task<List<string>> GetAgentsAsync() => Task.FromResult(settings.Get().EnabledAgentNames().ToList());
     public Task<Dictionary<string, string>> GetAgentIconsAsync() => Task.FromResult(icons.For(settings.Get().LocalAgents.Where(a => a.Enabled)));
@@ -502,20 +527,20 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     // cancella chi ha creato l'elemento o il canale.
     public async Task<List<MemoryDto>> GetChannelMemoryAsync(int channelId, string user)
     {
-        await using (var db = await dbf.CreateDbContextAsync()) await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         return await memory.ListChannelAsync(channelId);
     }
 
     // Ricerca per significato nella memoria del canale (documenti e note), per chi vede il canale.
     public async Task<List<MemoryHit>> SearchChannelMemoryAsync(int channelId, string user, string query, int take)
     {
-        await using (var db = await dbf.CreateDbContextAsync()) await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         return await memory.SearchAsync("", channelId, Required(query, 500, "field.search"), take); // agente "": solo la memoria del canale
     }
 
     public async Task<int> UploadDocumentAsync(int channelId, string user, string fileName, string text)
     {
-        await using (var db = await dbf.CreateDbContextAsync()) await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var chunks = await memory.AddDocumentAsync(channelId, fileName, text, user);
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.uploadedDocument", user, fileName));
         return chunks;
@@ -524,7 +549,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task DeleteChannelMemoryAsync(int channelId, string user, long memoryId, string? sourceId)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var owner = await db.Channels.Where(c => c.Id == channelId).Select(c => c.CreatedBy).SingleAsync();
         var author = await db.Memories.Where(m => m.ChannelId == channelId && (sourceId != null ? m.SourceId == sourceId : m.Id == memoryId))
             .Select(m => m.CreatedBy).FirstOrDefaultAsync() ?? throw new KeyNotFoundException(T("ws.memoryNotFound"));
@@ -535,17 +560,14 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     // Agenti del canale ancora abilitati nelle impostazioni (autorità interna: menzioni, task, deleghe).
     public async Task<List<string>> ChannelAgentNamesAsync(int channelId)
     {
-        await using var db = await dbf.CreateDbContextAsync();
-        var chosen = await db.ChannelAgents.Where(a => a.ChannelId == channelId).OrderBy(a => a.AddedAt).Select(a => a.AgentName).ToListAsync();
+        var chosen = (await channelCache.GetAsync(channelId))?.Agents ?? [];
         var enabled = settings.Get().EnabledAgentNames().ToList();
         return chosen.Select(n => enabled.FirstOrDefault(e => e.Equals(n, StringComparison.OrdinalIgnoreCase))).OfType<string>().ToList();
     }
 
     public async Task<ChannelAgentsDto> GetChannelAgentsAsync(int channelId, string user)
     {
-        await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
-        var owner = await db.Channels.Where(c => c.Id == channelId).Select(c => c.CreatedBy).SingleAsync();
+        var owner = (await channelCache.EnsureAccessAsync(channelId, user)).CreatedBy;
         var agents = await ChannelAgentNamesAsync(channelId);
         var available = settings.Get().EnabledAgentNames().Where(n => !agents.Contains(n, StringComparer.OrdinalIgnoreCase)).ToList();
         return new(agents, available, owner == user);
@@ -555,12 +577,13 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task AddChannelAgentAsync(int channelId, string user, string agent)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await EnsureOwnerAsync(db, channelId, user);
+        await EnsureOwnerAsync(channelId, user);
         var name = settings.Get().EnabledAgentNames().FirstOrDefault(a => a.Equals(agent?.Trim().TrimStart('@'), StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException(T("ws.agentNotFound", agent));
         if (await db.ChannelAgents.AnyAsync(a => a.ChannelId == channelId && a.AgentName == name)) return;
         db.ChannelAgents.Add(new() { ChannelId = channelId, AgentName = name, AddedAt = DateTimeOffset.UtcNow });
         await db.SaveChangesAsync();
+        channelCache.Invalidate(channelId);
         bus.Publish(new("agents", channelId));
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.addedAgent", user, name));
     }
@@ -568,17 +591,17 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task RemoveChannelAgentAsync(int channelId, string user, string agent)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await EnsureOwnerAsync(db, channelId, user);
+        await EnsureOwnerAsync(channelId, user);
         var removed = await db.ChannelAgents.Where(a => a.ChannelId == channelId && a.AgentName.ToLower() == agent.Trim().ToLower()).ExecuteDeleteAsync();
         if (removed == 0) return;
+        channelCache.Invalidate(channelId);
         bus.Publish(new("agents", channelId));
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.removedAgent", user, agent.Trim()));
     }
 
-    static async Task EnsureOwnerAsync(AppDb db, int channelId, string user)
+    async Task EnsureOwnerAsync(int channelId, string user)
     {
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
-        if (await db.Channels.Where(c => c.Id == channelId).Select(c => c.CreatedBy).SingleAsync() != user)
+        if ((await channelCache.EnsureAccessAsync(channelId, user)).CreatedBy != user)
             throw new UnauthorizedAccessException(T("ws.onlyCreatorAgents"));
     }
 
@@ -663,7 +686,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<TaskDto> CreateTaskFromMessageAsync(int channelId, long messageId, string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var m = await db.Messages.FirstOrDefaultAsync(x => x.Id == messageId && x.ChannelId == channelId && x.Kind != AuthorKind.System)
             ?? throw new KeyNotFoundException(T("nf.message", messageId));
         if (m.ParentId is { } root) m = await db.Messages.SingleAsync(x => x.Id == root); // il task è della richiesta, non di una risposta
@@ -679,7 +702,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<TaskDto> SendAsTaskAsync(int channelId, string user, string text)
     {
         text = Required(text, 4000, "field.message");
-        await using (var check = await dbf.CreateDbContextAsync()) await ChannelVisibility.EnsureAccessAsync(check, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var posted = await PostAsync(channelId, user, AuthorKind.User, text, NoMentions);
         return await CreateTaskFromMessageAsync(channelId, posted.Id, user);
     }
@@ -748,7 +771,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<List<TaskDto>> GetTasksAsync(int channelId, string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         return (await db.Tasks.Where(t => t.ChannelId == channelId).OrderBy(t => t.Id).ToListAsync()).Select(ToDto).ToList();
     }
 
@@ -768,7 +791,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         }
 
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var t = new TaskEntity
         {
             ChannelId = channelId, Title = title, Description = description, Assignee = assignee, AssigneeIsAgent = isAgent, Agent = isAgent ? assignee : null,
@@ -797,7 +820,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     {
         await using var db = await dbf.CreateDbContextAsync();
         var t = await db.Tasks.FindAsync(taskId);
-        if (t is null || !await ChannelVisibility.CanAccessAsync(db, t.ChannelId, user)) throw new KeyNotFoundException(T("nf.task", taskId));
+        if (t is null || !await channelCache.CanAccessAsync(t.ChannelId, user)) throw new KeyNotFoundException(T("nf.task", taskId));
         if (status == t.Status) return;
         if (status == WorkStatus.Failed) throw new ArgumentException(T("ws.statusNotAllowed"));
         // Gli agenti gestiscono da soli "In corso" e "Fatto"; mentre ci lavorano il task non si sposta.
@@ -851,12 +874,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     }
 
     // Membri di un canale privato (null se pubblico): serve all'hub per mandare gli eventi "channel" solo a loro.
-    public async Task<List<string>?> PrivateMembersAsync(int channelId)
-    {
-        await using var db = await dbf.CreateDbContextAsync();
-        if (!await db.Channels.AnyAsync(c => c.Id == channelId && c.IsPrivate)) return null;
-        return await db.ChannelMembers.Where(m => m.ChannelId == channelId).Select(m => m.UserName).ToListAsync();
-    }
+    public async Task<List<string>?> PrivateMembersAsync(int channelId) =>
+        await channelCache.GetAsync(channelId) is { IsPrivate: true } c ? [.. c.Members] : null;
 
     async Task<TaskDto> SaveStatusAsync(AppDb db, TaskEntity t, WorkStatus status, string? result)
     {

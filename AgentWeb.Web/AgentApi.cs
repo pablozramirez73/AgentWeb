@@ -67,6 +67,9 @@ public static class AgentApi
         ws.MapPost("/channels/{id:int}/agents/{agent}/stop", async (int id, string agent, AgentStops stops, ClaimsPrincipal u) =>
             await stops.StopAsync(id, agent, User(u)) ? Results.NoContent() : Results.Problem(T("agent.nothingToStop", agent), statusCode: 409));
         ws.MapGet("/channels/{id:int}/messages", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetMessagesAsync(id, User(u)));
+        // Pagina Canali: ultime `roots` conversazioni con le risposte (1–50, default 5); before = radice più vecchia già mostrata.
+        ws.MapGet("/channels/{id:int}/conversations", (int id, int? roots, long? before, WorkspaceStore s, ClaimsPrincipal u) =>
+            s.GetConversationsAsync(id, User(u), roots ?? ChannelPaging.ConversationPage, before));
         ws.MapGet("/channels/{id:int}/messages/since/{afterId:long}", (int id, long afterId, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetMessagesSinceAsync(id, User(u), afterId));
         ws.MapPost("/channels/{id:int}/messages", async (int id, NewMessageRequest b, WorkspaceStore s, ClaimsPrincipal u) =>

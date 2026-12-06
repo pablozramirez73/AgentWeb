@@ -9,7 +9,7 @@ namespace AgentWeb.Web;
 // Regole: nessuno cancella sé stesso o si toglie da solo il ruolo, e resta sempre almeno un amministratore.
 // L'email (UserName) non si cambia: è la chiave testuale di messaggi, membri dei canali, cursori e sessioni.
 // Errori: ArgumentException (input o regola violata, 400) e KeyNotFoundException (utente inesistente, 404).
-public sealed class UserAdmin(AppDb db, UserManager<AppUser> users, RoleManager<IdentityRole> roles, SessionStore sessions, ILogger<UserAdmin> log)
+public sealed class UserAdmin(AppDb db, UserManager<AppUser> users, RoleManager<IdentityRole> roles, SessionStore sessions, ChannelCache channels, ILogger<UserAdmin> log)
 {
     // Advisory lock di transazione: due amministratori che si declassano o cancellano a vicenda nello stesso istante
     // non possono lasciare l'installazione senza amministratori (anche con più repliche).
@@ -106,6 +106,7 @@ public sealed class UserAdmin(AppDb db, UserManager<AppUser> users, RoleManager<
                 await db.PushDevices.Where(d => d.UserName == name).ExecuteDeleteAsync(ct);
                 Check(await users.DeleteAsync(user));
                 await tx.CommitAsync(ct);
+                channels.InvalidateAllChannels(); // non è più membro di nessun canale privato
             }
             catch
             {
