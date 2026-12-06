@@ -142,7 +142,14 @@ public sealed class CookieUserSession(HttpClient http, NavigationManager nav) : 
     public bool NeedsLogin => false; // senza cookie il server non serve nemmeno la pagina
     public string? UserName { get; private set; }
 
-    public Task InitializeAsync() => loading ??= LoadAsync();
+    // Errore di rete o del server: niente nome per ora (la barra resta vuota, non si rompe) e il prossimo InitializeAsync riprova.
+    // Il reset avviene qui, dopo l'assegnazione di loading: dentro LoadAsync un errore sincrono verrebbe sovrascritto da ??=.
+    public async Task InitializeAsync()
+    {
+        var task = loading ??= LoadAsync();
+        try { await task; }
+        catch (HttpRequestException) { if (loading == task) loading = null; }
+    }
 
     async Task LoadAsync() => UserName = (await http.GetFromJsonAsync<AccountInfo>("api/account/me"))?.UserName;
 

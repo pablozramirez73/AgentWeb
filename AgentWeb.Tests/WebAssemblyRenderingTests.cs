@@ -55,6 +55,34 @@ public sealed class WebAssemblyRenderingTests
         Assert.Equal((new Uri(browser.BaseAddress!, "logout").ToString(), true), nav.Last);
     }
 
+    // Un errore momentaneo su /api/account/me non resta in cache: la chiamata dopo riprova.
+    [Fact]
+    public async Task CookieUserSession_RetriesAfterAFailedLoad()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("alice@test.it");
+        using var browser = await SettingsPagesTests.BrowserLoginAsync(app, "alice@test.it");
+        using var flaky = new HttpClient(new FailOnce(browser)) { BaseAddress = browser.BaseAddress };
+        var session = new CookieUserSession(flaky, new FakeNavigation(browser.BaseAddress!));
+
+        await session.InitializeAsync(); // fallisce senza eccezioni
+        Assert.Null(session.UserName);
+
+        await session.InitializeAsync();
+        Assert.Equal("alice@test.it", session.UserName);
+    }
+
+    // La prima richiesta va in errore di rete, le altre passano al client del test (che ha il cookie).
+    sealed class FailOnce(HttpClient inner) : HttpMessageHandler
+    {
+        bool failed;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (!failed) { failed = true; throw new HttpRequestException("rete giù"); }
+            return inner.SendAsync(new HttpRequestMessage(request.Method, request.RequestUri), ct);
+        }
+    }
+
     // La pagina Agenti nel browser usa RemoteAgentSettingsService con il cookie: /api/settings deve accettarlo.
     [Fact]
     public async Task AgentSettings_WorkWithTheBrowserCookie_ForAdminsOnly()
