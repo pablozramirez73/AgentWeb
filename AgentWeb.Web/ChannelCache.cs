@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using AgentWeb.Shared.Workspace;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -23,7 +22,12 @@ public sealed class ChannelCache : IDisposable
 
     readonly MemoryCache cache;
     readonly IDbContextFactory<AppDb> dbf;
-    readonly ConcurrentDictionary<int, SemaphoreSlim> recentLocks = new();
+    // Lock a strisce (canale % Stripes): numero fisso, non cresce con i canali toccati.
+    const int Stripes = 64;
+    readonly SemaphoreSlim[] recentLocks = [.. Enumerable.Range(0, Stripes).Select(_ => new SemaphoreSlim(1, 1))];
+    // Cresce a ogni invalidazione. Una lettura iniziata prima di un'invalidazione non deve restare in cache con dati vecchi
+    // (es. un membro appena tolto): dopo il Set, se il numero è cambiato, la voce si scarta.
+    long generation;
 
     public ChannelCache(IDbContextFactory<AppDb> dbf, IConfiguration config)
     {
@@ -39,6 +43,7 @@ public sealed class ChannelCache : IDisposable
     public async Task<ChannelInfo?> GetAsync(int channelId)
     {
         if (cache.TryGetValue(new InfoKey(channelId), out ChannelInfo? hit)) return hit;
+        var seen = Interlocked.Read(ref generation);
         await using var db = await dbf.CreateDbContextAsync();
         var c = await db.Channels.AsNoTracking().Where(x => x.Id == channelId)
             .Select(x => new { x.Name, x.IsPrivate, x.CreatedBy, x.DirectKey }).FirstOrDefaultAsync();
@@ -47,6 +52,9 @@ public sealed class ChannelCache : IDisposable
         var agents = await db.ChannelAgents.Where(a => a.ChannelId == channelId).OrderBy(a => a.AddedAt).Select(a => a.AgentName).ToListAsync();
         var info = new ChannelInfo(channelId, c.Name, c.IsPrivate, c.CreatedBy, c.DirectKey, members.ToHashSet(StringComparer.Ordinal), agents);
         cache.Set(new InfoKey(channelId), info, new MemoryCacheEntryOptions { Size = 1 + members.Count, AbsoluteExpirationRelativeToNow = Ttl });
+        // Invalidazione arrivata durante la lettura: questa copia può essere vecchia, la prossima richiesta rilegge.
+        // (L'incremento precede la Remove in Invalidate: o vediamo il numero nuovo qui, o la sua Remove arriva dopo il nostro Set.)
+        if (Interlocked.Read(ref generation) != seen) cache.Remove(new InfoKey(channelId));
         return info;
     }
 
@@ -57,11 +65,16 @@ public sealed class ChannelCache : IDisposable
     public async Task<ChannelInfo> EnsureAccessAsync(int channelId, string user) =>
         await GetAsync(channelId) is { } c && ChannelVisibility.Allows(c, user) ? c : throw new KeyNotFoundException(T("nf.channel", channelId));
 
-    public void Invalidate(int channelId) => cache.Remove(new InfoKey(channelId));
+    public void Invalidate(int channelId)
+    {
+        Interlocked.Increment(ref generation);
+        cache.Remove(new InfoKey(channelId));
+    }
 
     // Utente cancellato: sparisce da tutti i canali privati in cui era.
     public void InvalidateAllChannels()
     {
+        Interlocked.Increment(ref generation);
         foreach (var key in cache.Keys.OfType<InfoKey>().ToList()) cache.Remove(key);
     }
 
@@ -72,7 +85,7 @@ public sealed class ChannelCache : IDisposable
         take = Math.Clamp(take, 1, RecentWindow);
         if (!cache.TryGetValue(new RecentKey(channelId), out IReadOnlyList<MessageDto>? list))
         {
-            var gate = recentLocks.GetOrAdd(channelId, _ => new SemaphoreSlim(1, 1));
+            var gate = Gate(channelId);
             await gate.WaitAsync();
             try
             {
@@ -91,7 +104,7 @@ public sealed class ChannelCache : IDisposable
     // Messaggio appena salvato: in coda alla finestra, se il canale è in cache (altrimenti lo leggerà il prossimo RecentAsync).
     public async Task AppendAsync(MessageDto m)
     {
-        var gate = recentLocks.GetOrAdd(m.ChannelId, _ => new SemaphoreSlim(1, 1));
+        var gate = Gate(m.ChannelId);
         await gate.WaitAsync();
         try
         {
@@ -101,8 +114,14 @@ public sealed class ChannelCache : IDisposable
         finally { gate.Release(); }
     }
 
+    SemaphoreSlim Gate(int channelId) => recentLocks[(uint)channelId % Stripes];
+
     void Store(int channelId, IReadOnlyList<MessageDto> list) =>
         cache.Set(new RecentKey(channelId), list, new MemoryCacheEntryOptions { Size = Math.Max(1, list.Count), SlidingExpiration = Ttl });
 
-    public void Dispose() => cache.Dispose();
+    public void Dispose()
+    {
+        cache.Dispose();
+        foreach (var gate in recentLocks) gate.Dispose();
+    }
 }

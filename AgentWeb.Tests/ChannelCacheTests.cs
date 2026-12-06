@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentWeb.Tests;
@@ -93,6 +94,78 @@ public sealed class ChannelCacheTests
             await scope.ServiceProvider.GetRequiredService<UserAdmin>().DeleteAsync("capo@test.it", "carla@test.it");
         Assert.False(await store.CanAccessAsync(c.Id, "carla@test.it"));
         Assert.DoesNotContain("carla@test.it", (await store.PrivateMembersAsync(c.Id))!);
+    }
+
+    // Un thread enorme non deve spingere fuori dalla pagina le conversazioni più nuove (tetto sulle risposte, non sulle righe).
+    [Fact]
+    public async Task OlderPage_KeepsEveryRoot_EvenWithAHugeThread()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("alice@test.it");
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var c = await store.CreateChannelAsync("chiacchiere", "alice@test.it");
+        var a = await store.PostUserMessageAsync(c.Id, "alice@test.it", "A");
+        for (var i = 0; i < 101; i++) await store.PostUserMessageAsync(c.Id, "alice@test.it", $"r{i}", parentId: a.Id);
+        var b = await store.PostUserMessageAsync(c.Id, "alice@test.it", "B");
+        var newest = await store.PostUserMessageAsync(c.Id, "alice@test.it", "C");
+
+        var page = await store.GetConversationsAsync(c.Id, "alice@test.it", roots: 1, before: newest.Id); // pagina da Postgres
+        Assert.Equal(["B"], page.Select(m => m.Text));
+        var withThread = await store.GetConversationsAsync(c.Id, "alice@test.it", roots: 1, before: b.Id);
+        Assert.Equal(a.Id, withThread[0].Id);  // la radice c'è sempre
+        Assert.Equal(101, withThread.Count);   // radice + le 100 risposte più recenti (tetto)
+        Assert.Equal("r100", withThread[^1].Text);
+    }
+
+    // Corsa (revisione OpenQodex 4/5): una lettura dei membri iniziata prima della rimozione finisce dopo l'invalidazione.
+    // Quella copia vecchia non deve restare in cache. L'interceptor ferma la lettura subito dopo la query dei membri.
+    [Fact]
+    public async Task RemovedMember_StaleReadDuringRemoval_IsNotCached()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("capo@test.it");
+        await app.CreateUserAsync("bob@test.it");
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var c = await store.CreateChannelAsync("stanza", "capo@test.it", isPrivate: true);
+        await store.AddMemberAsync(c.Id, "capo@test.it", "bob@test.it");
+
+        var pause = new PauseAfterMembers();
+        var options = new DbContextOptionsBuilder<AppDb>()
+            .UseNpgsql(TestDb.ConnectionString(app.Database)).AddInterceptors(pause).Options;
+        var cache = new ChannelCache(new Factory(options), new ConfigurationBuilder().Build());
+
+        var stale = cache.GetAsync(c.Id);    // legge bob tra i membri, poi resta in pausa
+        await pause.Reached.Task;
+        await using (var db = new AppDb(options))
+            await db.ChannelMembers.Where(m => m.ChannelId == c.Id && m.UserName == "bob@test.it").ExecuteDeleteAsync();
+        cache.Invalidate(c.Id);              // come RemoveMemberAsync, mentre la lettura vecchia è ancora in corso
+        pause.Release.SetResult();
+        Assert.Contains("bob@test.it", (await stale)!.Members); // quella richiesta ha visto i dati di prima...
+
+        Assert.False(await cache.CanAccessAsync(c.Id, "bob@test.it")); // ...ma non sono rimasti in cache
+    }
+
+    sealed class Factory(DbContextOptions<AppDb> options) : IDbContextFactory<AppDb>
+    {
+        public AppDb CreateDbContext() => new(options);
+    }
+
+    sealed class PauseAfterMembers : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int paused;
+
+        public override async ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(System.Data.Common.DbCommand command,
+            Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData, System.Data.Common.DbDataReader result, CancellationToken ct = default)
+        {
+            if (command.CommandText.Contains("\"ChannelMembers\"") && Interlocked.Exchange(ref paused, 1) == 0)
+            {
+                Reached.SetResult();
+                await Release.Task;
+            }
+            return result;
+        }
     }
 
     // Un Id che non esiste non resta in cache come "inesistente": il canale creato dopo si vede.
