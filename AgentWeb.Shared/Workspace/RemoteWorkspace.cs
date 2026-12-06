@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using AgentWeb.Shared.Agents;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.SignalR.Client;
 
 namespace AgentWeb.Shared.Workspace;
@@ -129,6 +130,26 @@ public sealed class RemoteUserSession(HttpClient anonymous, ITokenStore store) :
         await store.SetAsync("user", user);
         Changed?.Invoke();
     }
+}
+
+// Browser (WebAssembly): il login è il cookie della stessa origine, gestito dalle pagine /login e /logout del server.
+// L'utente si chiede una volta a /api/account/me; un 401 lo gestisce già l'HttpClient del client (ricarica → /login).
+public sealed class CookieUserSession(HttpClient http, NavigationManager nav) : IUserSession
+{
+    Task? loading;
+
+    public event Action? Changed { add { } remove { } }
+    public bool NeedsLogin => false; // senza cookie il server non serve nemmeno la pagina
+    public string? UserName { get; private set; }
+
+    public Task InitializeAsync() => loading ??= LoadAsync();
+
+    async Task LoadAsync() => UserName = (await http.GetFromJsonAsync<AccountInfo>("api/account/me"))?.UserName;
+
+    public Task<string?> LoginAsync(string email, string password, string? code = null) => Task.FromResult<string?>(Lang.T("auth.useLoginPage"));
+    public Task<string?> RegisterAsync(string email, string password) => Task.FromResult<string?>(Lang.T("auth.useLoginPage"));
+    public Task<bool> CanRegisterAsync() => Task.FromResult(false);
+    public Task LogoutAsync() { nav.NavigateTo("logout", forceLoad: true); return Task.CompletedTask; }
 }
 
 // Aggiunge il bearer token a ogni richiesta API; un 401 vuol dire sessione scaduta -> torna al login.
