@@ -3,7 +3,7 @@ using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.WebAssembly.Hosting;
 using Microsoft.Extensions.AI;
 
-// Le pagine con @rendermode InteractiveWebAssembly (dibattito, canali) girano qui, nel browser.
+// Tutte le pagine interattive (@rendermode InteractiveWebAssembly) girano qui, nel browser; il server fa solo prerender.
 // Gli agenti (Ollama, MCP, A2A) e i dati restano sul server: il browser usa /api, /hubs/workspace e AG-UI su /api/chat,
 // stessa origine, quindi il cookie di login viaggia da solo (niente token in localStorage).
 var builder = WebAssemblyHostBuilder.CreateDefault(args);
@@ -14,7 +14,9 @@ builder.Services.AddScoped(sp => new HttpClient(new SessionExpiredHandler(sp.Get
 builder.Services.AddScoped<IChatClient>(sp => new AGUI.Client.AGUIChatClient(new(sp.GetRequiredService<HttpClient>(), "api/chat")));
 builder.Services.AddScoped<IWorkspaceClient>(sp => new RemoteWorkspaceClient(sp.GetRequiredService<HttpClient>()));
 builder.Services.AddScoped<IAccountClient>(sp => new RemoteAccountClient(sp.GetRequiredService<HttpClient>()));
-builder.Services.AddScoped<IUserAdminService>(sp => new RemoteUserAdminService(sp.GetRequiredService<HttpClient>())); // menu delle impostazioni (Dispositivi)
+builder.Services.AddScoped<IUserAdminService>(sp => new RemoteUserAdminService(sp.GetRequiredService<HttpClient>())); // Utenti e menu delle impostazioni
+builder.Services.AddScoped<IUserSession>(sp => new CookieUserSession(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<NavigationManager>()));
+builder.Services.AddScoped<AgentWeb.Shared.Agents.IAgentSettingsService>(sp => new AgentWeb.Shared.Agents.RemoteAgentSettingsService(sp.GetRequiredService<HttpClient>()));
 builder.Services.AddScoped<AgentWeb.Shared.Services.IDevicePush, AgentWeb.Shared.Services.BrowserPush>();
 
 // Lingua dell'installazione: la decide il server.

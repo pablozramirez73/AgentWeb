@@ -12,7 +12,7 @@ using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Web;
 
-// Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender e InteractiveServer).
+// Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender delle pagine WebAssembly).
 // Gli eventi passano dallo stesso filtro dell'hub: canale osservato + ChannelVisibility.
 public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity) : IWorkspaceClient, IDisposable
 {
