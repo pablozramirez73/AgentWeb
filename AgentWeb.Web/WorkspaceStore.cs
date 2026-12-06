@@ -411,9 +411,12 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await using var db = await dbf.CreateDbContextAsync();
         var page = await db.Messages.Where(m => m.ChannelId == channelId && m.ParentId == null && (before == null || m.Id < before))
             .OrderByDescending(m => m.Id).Take(roots).Select(m => m.Id).ToListAsync();
-        var list = await db.Messages.Where(m => m.ChannelId == channelId && page.Contains(m.ParentId ?? m.Id))
-            .OrderBy(m => m.Id).Take(roots * 100).ToListAsync(); // tetto alle risposte, come GetThreadAsync
-        return list.Select(ToDto).ToList();
+        // Le radici sempre; delle risposte le più recenti (tetto contro thread enormi). Un tetto in ordine crescente
+        // tagliava invece le conversazioni più nuove della pagina.
+        var heads = await db.Messages.Where(m => page.Contains(m.Id)).ToListAsync();
+        var replies = await db.Messages.Where(m => m.ChannelId == channelId && m.ParentId != null && page.Contains(m.ParentId.Value))
+            .OrderByDescending(m => m.Id).Take(roots * 100).ToListAsync();
+        return heads.Concat(replies).OrderBy(m => m.Id).Select(ToDto).ToList();
     }
 
     Task<IReadOnlyList<MessageDto>> RecentAsync(int channelId, int take) =>
