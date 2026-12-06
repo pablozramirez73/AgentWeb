@@ -405,6 +405,8 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
     public Task<List<string>> GetMembersAsync(int channelId) => GetAsync<List<string>>($"api/workspace/channels/{channelId}/members");
     public Task AddMemberAsync(int channelId, string userName) => PostAsync<object?>($"api/workspace/channels/{channelId}/members", new { name = userName });
     public Task<List<MessageDto>> GetMessagesAsync(int channelId) => GetAsync<List<MessageDto>>($"api/workspace/channels/{channelId}/messages");
+    public Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null) =>
+        GetAsync<List<MessageDto>>($"api/workspace/channels/{channelId}/conversations?roots={ChannelPaging.ConversationPage}" + (before is { } b ? $"&before={b}" : ""));
     public Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId) =>
         GetAsync<ReplayDto>($"api/workspace/channels/{channelId}/messages/since/{afterId}");
     // Invio sulla connessione WebSocket (un frame, niente intestazioni HTTP né cookie); senza connessione, HTTP.

@@ -126,6 +126,7 @@ builder.Services.AddScoped<IChatClient>(sp => new DebateChatClient(sp.GetRequire
 builder.Services.AddSingleton<WorkspaceBus>();
 builder.Services.AddSingleton<AgentQueue>();
 builder.Services.AddSingleton<AgentActivity>();
+builder.Services.AddSingleton<ChannelCache>(); // canali, membri, agenti e ultimi messaggi in memoria (vedi ChannelCache)
 builder.Services.AddSingleton<WorkspaceStore>();
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddHostedService<AgentWorker>();

@@ -69,6 +69,8 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public async Task<List<string>> GetMembersAsync(int channelId) => await store.GetMembersAsync(channelId, await UserAsync());
     public async Task AddMemberAsync(int channelId, string userName) => await store.AddMemberAsync(channelId, await UserAsync(), userName);
     public async Task<List<MessageDto>> GetMessagesAsync(int channelId) => await store.GetMessagesAsync(channelId, await UserAsync());
+    public async Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null) =>
+        await store.GetConversationsAsync(channelId, await UserAsync(), ChannelPaging.ConversationPage, before);
     public async Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId) => await store.GetMessagesSinceAsync(channelId, await UserAsync(), afterId);
     public async Task SendMessageAsync(int channelId, string text, long? parentId = null) => await store.PostUserMessageAsync(channelId, await UserAsync(), text, parentId: parentId);
     public async Task MarkReadAsync(int channelId, long lastId) => await store.MarkReadAsync(channelId, await UserAsync(), lastId);

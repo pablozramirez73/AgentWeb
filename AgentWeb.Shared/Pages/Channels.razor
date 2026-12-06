@@ -258,6 +258,12 @@
                             var replies = messages.Where(x => x.ParentId is { } p && loaded.Contains(p)).ToLookup(x => x.ParentId!.Value);
                             var flow = messages.Where(x => x.ParentId is not { } p || !loaded.Contains(p)).ToList();
                         }
+                        @if (hasOlder)
+                        {
+                            <div class="text-center my-2">
+                                <button class="btn btn-sm btn-outline-secondary" disabled="@loadingOlder" @onclick="LoadOlderAsync">@T("ch.olderMessages")</button>
+                            </div>
+                        }
                         @for (var i = 0; i < flow.Count; i++)
                         {
                             var m = flow[i];
@@ -512,6 +518,7 @@
     System.Threading.Timer? typingSweep;
 
     List<MessageDto> messages = [];
+    bool hasOlder, loadingOlder; // "Messaggi precedenti": la pagina apre sulle ultime ChannelPaging.ConversationPage conversazioni
     List<TaskDto> tasks = [];
     List<ActionCardDto> cards = [];
     Dictionary<long, List<ReactionDto>> reactions = [];
@@ -840,13 +847,14 @@
             {
                 // Solo il canale osservato manda eventi: lo si osserva prima di leggere, così nessun messaggio cade nel mezzo.
                 await Ws.WatchChannelAsync(current.Id);
-                messages = await Ws.GetMessagesAsync(current.Id);
+                messages = await Ws.GetConversationsAsync(current.Id);
                 tasks = await Ws.GetTasksAsync(current.Id);
                 cards = await Ws.GetCardsAsync(current.Id);
                 SetReactions(await Ws.GetReactionsAsync(current.Id));
                 members = current.IsPrivate ? await Ws.GetMembersAsync(current.Id) : [];
                 channelAgents = await Ws.GetChannelAgentsAsync(current.Id);
             }
+            UpdateHasOlder();
             Snapshot = new(current.Id, messages, tasks, members, channelAgents, cards, [.. reactions.Values.SelectMany(r => r)]);
             await MarkReadAsync();
         });
@@ -863,6 +871,24 @@
         catch (JSException) { } // senza JS resta il pulsante Invia
     }
 
+    // Una pagina piena di radici vuol dire che ce ne possono essere di più vecchie (al massimo un clic a vuoto).
+    void UpdateHasOlder() => hasOlder = messages.Count(m => m.ParentId is null) >= ChannelPaging.ConversationPage;
+
+    async Task LoadOlderAsync()
+    {
+        if (current is null || messages.FirstOrDefault(m => m.ParentId is null) is not { } oldest) return;
+        var channelId = current.Id;
+        loadingOlder = true;
+        await Run(async () =>
+        {
+            var older = await Ws.GetConversationsAsync(channelId, oldest.Id);
+            if (current?.Id != channelId) return; // nel frattempo si è cambiato canale
+            foreach (var m in older) AddMessage(m);
+            hasOlder = older.Count(m => m.ParentId is null) >= ChannelPaging.ConversationPage;
+        });
+        loadingOlder = false;
+    }
+
     // Ordine monotono per canale: si inserisce per Id, i duplicati (evento + replay) si scartano.
     void AddMessage(MessageDto m)
     {
@@ -876,7 +902,7 @@
     void Merge(ReplayDto? replay, int channelId)
     {
         if (replay is null) return;
-        if (replay.Reset) _ = Run(async () => { messages = await Ws.GetMessagesAsync(channelId); StateHasChanged(); });
+        if (replay.Reset) _ = Run(async () => { messages = await Ws.GetConversationsAsync(channelId); UpdateHasOlder(); StateHasChanged(); });
         else foreach (var m in replay.Messages) AddMessage(m);
     }
 

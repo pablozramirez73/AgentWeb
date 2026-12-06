@@ -260,6 +260,7 @@
   "ch.reply": "Reply",
   "ch.replyingTo": "Replying to",
   "ch.results": "{0} results in the channels you can see",
+  "ch.olderMessages": "Earlier messages",
   "ch.search": "Search messages",
   "ch.searchFor": "Search: «{0}»",
   "ch.showTasks": "Conversation tasks",

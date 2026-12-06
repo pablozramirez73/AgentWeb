@@ -36,7 +36,7 @@ public sealed partial class WorkspaceStore
     public async Task<List<ReactionDto>> GetReactionsAsync(int channelId, string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var from = await db.Messages.Where(m => m.ChannelId == channelId).OrderByDescending(m => m.Id).Skip(ReactionWindow - 1)
             .Select(m => (long?)m.Id).FirstOrDefaultAsync() ?? 0;
         var rows = await db.Reactions.AsNoTracking().Where(r => r.ChannelId == channelId && r.MessageId >= from)
@@ -49,7 +49,7 @@ public sealed partial class WorkspaceStore
     {
         if (!Reactions.Allowed.Contains(emoji)) throw new ArgumentException(T("react.notAllowed"));
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         if (!await db.Messages.AnyAsync(m => m.Id == messageId && m.ChannelId == channelId && m.Kind != AuthorKind.System))
             throw new KeyNotFoundException(T("nf.message", messageId));
         // Toglie se c'è; altrimenti aggiunge (ON CONFLICT: due clic insieme non fanno errore).
@@ -80,7 +80,7 @@ public sealed partial class WorkspaceStore
         };
         await using (var db = await dbf.CreateDbContextAsync())
         {
-            await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+            await channelCache.EnsureAccessAsync(channelId, user);
             db.Attachments.Add(attachment);
             await db.SaveChangesAsync();
         }
@@ -93,7 +93,7 @@ public sealed partial class WorkspaceStore
     {
         await using var db = await dbf.CreateDbContextAsync();
         var a = id.Length == 32 ? await db.Attachments.AsNoTracking().FirstOrDefaultAsync(x => x.Id == id) : null;
-        if (a is null || !await ChannelVisibility.CanAccessAsync(db, a.ChannelId, user)) throw new KeyNotFoundException(T("att.notFound"));
+        if (a is null || !await channelCache.CanAccessAsync(a.ChannelId, user)) throw new KeyNotFoundException(T("att.notFound"));
         return new(a.ContentType, a.Data, a.FileName);
     }
 
