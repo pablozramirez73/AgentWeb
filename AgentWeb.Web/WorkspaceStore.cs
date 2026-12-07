@@ -570,6 +570,16 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return chosen.Select(n => enabled.FirstOrDefault(e => e.Equals(n, StringComparison.OrdinalIgnoreCase))).OfType<string>().ToList();
     }
 
+    // L'utente può raggiungere l'agente: almeno un canale che vede lo contiene (la stessa regola di una @menzione).
+    // Per autorizzare si legge dal database, non dalla cache: un membro appena tolto non deve passare.
+    public async Task<bool> CanReachAgentAsync(string user, string agentName)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var name = agentName.ToLowerInvariant();
+        return await db.ChannelAgents.AnyAsync(a => a.AgentName.ToLower() == name
+            && ChannelVisibility.Visible(db, user).Any(c => c.Id == a.ChannelId));
+    }
+
     public async Task<ChannelAgentsDto> GetChannelAgentsAsync(int channelId, string user)
     {
         var owner = (await channelCache.EnsureAccessAsync(channelId, user)).CreatedBy;

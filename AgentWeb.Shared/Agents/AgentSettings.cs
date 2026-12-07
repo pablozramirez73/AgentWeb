@@ -11,6 +11,8 @@ public sealed class LocalAgentConfig
     public string Name { get; set; } = "";
     public bool Enabled { get; set; } = true;
     public string Prompt { get; set; } = ""; // lo scopo dell'agente: diventa il suo system prompt
+    // Testo pubblico per la Agent Card A2A (/a2a/<nome>): non è il prompt e non lo rivela. Vuoto: etichetta generica.
+    public string PublicDescription { get; set; } = "";
     public string Protocol { get; set; } = AgentProtocols.Internal;
     public LlmProviderConfig Llm { get; set; } = new();
     // Strumenti consentiti: gruppi nativi (AgentTools) e server MCP come "mcp:<nome>". null = impostazioni precedenti (vedi Normalize).
