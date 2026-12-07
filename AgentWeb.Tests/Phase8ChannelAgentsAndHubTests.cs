@@ -228,6 +228,24 @@ public sealed class Phase8HubPathTests
         await bob.Hub.SendAsync("Typing", w.Private, true); // bob non è membro del canale privato
         Assert.Empty(await alice.CollectAsync(e => e.Kind == "typing", Window));
     }
+
+    // Chi esce dal canale non riceve più gli eventi del gruppo (task, typing, agenti...), non solo i messaggi.
+    [Fact]
+    public async Task RemovedMember_StopsReceivingChannelEvents()
+    {
+        using var w = await WorldAsync();
+        (await w.Alice.PostAsJsonAsync($"/api/workspace/channels/{w.Private}/members", new { name = "bob@test.it" })).EnsureSuccessStatusCode();
+        await using var bob = await w.App.ConnectAsync(w.BobToken);
+        Assert.True(await bob.WatchAsync(w.Private));
+
+        // "task" non passa dal filtro dei membri: arriva dal gruppo del canale.
+        (await w.Alice.PostAsJsonAsync($"/api/workspace/channels/{w.Private}/tasks", new NewTaskRequest("prima", "", null))).EnsureSuccessStatusCode();
+        Assert.Single(await bob.CollectAsync(e => e.Kind == "task", Window));
+
+        await w.App.Services.GetRequiredService<WorkspaceStore>().RemoveMemberAsync(w.Private, "alice@test.it", "bob@test.it");
+        (await w.Alice.PostAsJsonAsync($"/api/workspace/channels/{w.Private}/tasks", new NewTaskRequest("dopo", "", null))).EnsureSuccessStatusCode();
+        Assert.Empty(await bob.CollectAsync(e => e.Kind == "task", Window));
+    }
 }
 
 // La migrazione ricava il creatore dei canali già esistenti dal messaggio "<utente> ha creato il canale".

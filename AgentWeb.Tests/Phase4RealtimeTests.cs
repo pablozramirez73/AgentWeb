@@ -1,5 +1,7 @@
 using System.Net.Http.Json;
 using AgentWeb.Shared.Workspace;
+using AgentWeb.Web;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentWeb.Tests;
 
@@ -167,6 +169,24 @@ public sealed class RedisFactAttribute : FactAttribute
 
 public sealed class Phase4MultiReplicaTests
 {
+    // L'appartenenza non è in cache: la rimozione fatta sulla replica A vale subito sulla B, senza aspettare la scadenza.
+    [Fact]
+    public async Task MemberRemovedOnReplicaA_IsDeniedOnReplicaB_Immediately()
+    {
+        using var a = new TestApp();
+        using var b = new TestApp(sharedDatabase: a.Database);
+        await a.CreateUserAsync("alice@test.it");
+        await a.CreateUserAsync("bob@test.it");
+        var storeA = a.Services.GetRequiredService<WorkspaceStore>();
+        var storeB = b.Services.GetRequiredService<WorkspaceStore>();
+        var c = await storeA.CreateChannelAsync("riservato", "alice@test.it", isPrivate: true);
+        await storeA.AddMemberAsync(c.Id, "alice@test.it", "bob@test.it");
+
+        Assert.True(await storeB.CanAccessAsync(c.Id, "bob@test.it")); // B ha in cache i metadati del canale
+        await storeA.RemoveMemberAsync(c.Id, "alice@test.it", "bob@test.it");
+        Assert.False(await storeB.CanAccessAsync(c.Id, "bob@test.it")); // e non li usa per decidere l'accesso
+    }
+
     [RedisFact]
     public async Task MessageWrittenOnReplicaA_ReachesClientOnReplicaB_Once()
     {
