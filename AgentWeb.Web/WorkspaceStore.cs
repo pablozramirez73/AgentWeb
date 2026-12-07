@@ -397,6 +397,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     // Pagina Canali: le ultime `roots` conversazioni (messaggi fuori dai thread) con le loro risposte; before = Id della radice
     // più vecchia già mostrata, per "Messaggi precedenti". La prima pagina esce dalla cache se la finestra la contiene tutta:
     // le risposte hanno Id maggiore della radice, quindi una radice nella finestra ha lì anche tutte le sue risposte.
+    const int RepliesPerConversation = 100; // come il tetto di GetThreadAsync
+
     public async Task<List<MessageDto>> GetConversationsAsync(int channelId, string user, int roots, long? before = null)
     {
         roots = Math.Clamp(roots, 1, 50);
@@ -411,11 +413,11 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await using var db = await dbf.CreateDbContextAsync();
         var page = await db.Messages.Where(m => m.ChannelId == channelId && m.ParentId == null && (before == null || m.Id < before))
             .OrderByDescending(m => m.Id).Take(roots).Select(m => m.Id).ToListAsync();
-        // Le radici sempre; delle risposte le più recenti (tetto contro thread enormi). Un tetto in ordine crescente
-        // tagliava invece le conversazioni più nuove della pagina.
+        // Le radici sempre; di ogni thread le 100 risposte più recenti (LATERAL JOIN per radice): un thread enorme non toglie
+        // le risposte agli altri, né le conversazioni più nuove alla pagina.
         var heads = await db.Messages.Where(m => page.Contains(m.Id)).ToListAsync();
-        var replies = await db.Messages.Where(m => m.ChannelId == channelId && m.ParentId != null && page.Contains(m.ParentId.Value))
-            .OrderByDescending(m => m.Id).Take(roots * 100).ToListAsync();
+        var replies = await db.Messages.Where(r => page.Contains(r.Id))
+            .SelectMany(r => db.Messages.Where(x => x.ParentId == r.Id).OrderByDescending(x => x.Id).Take(RepliesPerConversation)).ToListAsync();
         return heads.Concat(replies).OrderBy(m => m.Id).Select(ToDto).ToList();
     }
 

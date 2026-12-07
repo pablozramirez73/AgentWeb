@@ -72,12 +72,33 @@ public sealed class WebAssemblyRenderingTests
         Assert.Equal("alice@test.it", session.UserName);
     }
 
+    // Anche una risposta illeggibile (JSON non valido, es. una pagina HTML di un proxy) non resta in cache.
+    [Fact]
+    public async Task CookieUserSession_RetriesAfterAnUnreadableResponse()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("alice@test.it");
+        using var browser = await SettingsPagesTests.BrowserLoginAsync(app, "alice@test.it");
+        using var flaky = new HttpClient(new FailOnce(browser, garbage: true)) { BaseAddress = browser.BaseAddress };
+        var session = new CookieUserSession(flaky, new FakeNavigation(browser.BaseAddress!));
+
+        await session.InitializeAsync();
+        Assert.Null(session.UserName);
+        await session.InitializeAsync();
+        Assert.Equal("alice@test.it", session.UserName);
+    }
+
     // La prima richiesta va in errore di rete, le altre passano al client del test (che ha il cookie).
-    sealed class FailOnce(HttpClient inner) : HttpMessageHandler
+    sealed class FailOnce(HttpClient inner, bool garbage = false) : HttpMessageHandler
     {
         bool failed;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (!failed && garbage)
+            {
+                failed = true;
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>proxy</html>", System.Text.Encoding.UTF8, "application/json") });
+            }
             if (!failed) { failed = true; throw new HttpRequestException("rete giù"); }
             return inner.SendAsync(new HttpRequestMessage(request.Method, request.RequestUri), ct);
         }

@@ -828,6 +828,7 @@
         loadedChannel = ChannelId;
         current = ChannelList?.FirstOrDefault(c => c.Id == ChannelId);
         _ = LoadIconsAsync(); // a ogni cambio di canale: le icone appena disegnate sostituiscono quelle provvisorie
+        hasOlder = false; // niente "Messaggi precedenti" finché il nuovo canale non è caricato (cursore del canale vecchio)
         typing.Clear(); peopleTyping.Clear(); tab = "msg"; memoryItems = null; replyTo = null; lastMarked = 0; searchResults = null;
         menuOpen = detailsOpen = searchOpen = false; memoryStatus = null;
         await Run(async () =>
@@ -876,7 +877,7 @@
 
     async Task LoadOlderAsync()
     {
-        if (current is null || messages.FirstOrDefault(m => m.ParentId is null) is not { } oldest) return;
+        if (current is null || messages.FirstOrDefault(m => m.ParentId is null) is not { } oldest || oldest.ChannelId != current.Id) return;
         var channelId = current.Id;
         loadingOlder = true;
         await Run(async () =>

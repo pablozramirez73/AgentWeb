@@ -117,6 +117,27 @@ public sealed class ChannelCacheTests
         Assert.Equal("r100", withThread[^1].Text);
     }
 
+    // Tetto per thread, non per pagina: un thread enorme non toglie le risposte alle altre conversazioni della stessa pagina.
+    [Fact]
+    public async Task OlderPage_CapsRepliesPerThread()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("alice@test.it");
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var c = await store.CreateChannelAsync("thread-lunghi", "alice@test.it");
+        var a = await store.PostUserMessageAsync(c.Id, "alice@test.it", "A");
+        var b = await store.PostUserMessageAsync(c.Id, "alice@test.it", "B");
+        for (var i = 0; i < 3; i++) await store.PostUserMessageAsync(c.Id, "alice@test.it", $"a{i}", parentId: a.Id);
+        for (var i = 0; i < 201; i++) await store.PostUserMessageAsync(c.Id, "alice@test.it", $"b{i}", parentId: b.Id);
+        var newest = await store.PostUserMessageAsync(c.Id, "alice@test.it", "C");
+
+        var page = await store.GetConversationsAsync(c.Id, "alice@test.it", roots: 2, before: newest.Id);
+        Assert.Equal(3, page.Count(m => m.ParentId == a.Id));   // prima le toglieva il thread di B
+        Assert.Equal(100, page.Count(m => m.ParentId == b.Id)); // le 100 più recenti di B
+        Assert.Equal("b200", page.Last(m => m.ParentId == b.Id).Text);
+        Assert.Equal(page.Select(m => m.Id).Order(), page.Select(m => m.Id));
+    }
+
     // Corsa (revisione OpenQodex 4/5): una lettura dei membri iniziata prima della rimozione finisce dopo l'invalidazione.
     // Quella copia vecchia non deve restare in cache. L'interceptor ferma la lettura subito dopo la query dei membri.
     [Fact]
