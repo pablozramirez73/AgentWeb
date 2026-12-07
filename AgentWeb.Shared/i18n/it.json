@@ -634,6 +634,8 @@
   "profile.confirmSubject": "Conferma la tua email su AgentWeb",
   "profile.nameLength": "Nome visualizzato: al massimo 60 caratteri.",
   "profile.noMailer": "Invio email non configurato sul server.",
+  "profile.publicOriginInvalid": "App:PublicOrigin non è un URL http(s) valido: {0}",
+  "profile.publicOriginMissing": "Per i link nelle email imposta App:PublicOrigin (es. https://agentweb.example.com): fuori da Development l'host della richiesta non è attendibile.",
   "profile.photoFormat": "Formato non supportato: usa PNG, JPEG o WebP.",
   "profile.photoSize": "La foto deve pesare al massimo 256 KB.",
   "protocol.a2a.help": "Anche come agente A2A (Agent Card su /a2a/<nome>): lo chiamano altri sistemi con un token API.",

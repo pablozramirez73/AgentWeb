@@ -441,6 +441,55 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.True(r.IsSuccessStatusCode, json);
         Assert.Contains("parere dell'esperto", json);
     }
+
+    // Un canale privato che non vedi non rivela chi lo abita: l'accesso si controlla prima degli agenti.
+    [Fact]
+    public async Task Mcp_AskAgentInAPrivateChannel_DoesNotRevealItsAgents()
+    {
+        int withAgent, withoutAgent;
+        using (var alice = await app.LoginAsync("alice@test.it"))
+        {
+            async Task<int> PrivateChannelAsync(string? agent)
+            {
+                var c = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest($"priv-{Guid.NewGuid():N}", IsPrivate: true))).Content.ReadFromJsonAsync<ChannelDto>())!;
+                if (agent is not null) (await alice.PostAsJsonAsync($"/api/workspace/channels/{c.Id}/agents", new { name = agent })).EnsureSuccessStatusCode();
+                return c.Id;
+            }
+            withAgent = await PrivateChannelAsync("Esperto");
+            withoutAgent = await PrivateChannelAsync(null);
+        }
+
+        await using var bob = await McpAsync(await TokenAsync("bob@test.it"));
+        // Stessa risposta nei due casi: non si distingue se l'agente è nel canale.
+        var inChannel = await bob.CallToolAsync("ask_agent", new Dictionary<string, object?> { ["agent"] = "Esperto", ["channel"] = withAgent.ToString(), ["question"] = "x" });
+        var notInChannel = await bob.CallToolAsync("ask_agent", new Dictionary<string, object?> { ["agent"] = "Esperto", ["channel"] = withoutAgent.ToString(), ["question"] = "x" });
+        Assert.True(inChannel.IsError);
+        Assert.True(notInChannel.IsError);
+        Assert.Contains(AgentWeb.Shared.Lang.T("nf.channel", withAgent), Text(inChannel));
+        Assert.Contains(AgentWeb.Shared.Lang.T("nf.channel", withoutAgent), Text(notInChannel));
+        Assert.DoesNotContain("Esperto", Text(inChannel) + Text(notInChannel)); // non si rivela chi è nel canale
+    }
+
+    // Un task in un canale privato che non vedi: 404, non "assignee non nel canale" (che direbbe chi c'è dentro).
+    [Fact]
+    public async Task CreateTaskInAPrivateChannel_DoesNotRevealItsAgents()
+    {
+        int withAgent, withoutAgent;
+        using (var alice = await app.LoginAsync("alice@test.it"))
+        {
+            async Task<int> PrivateChannelAsync(string? agent)
+            {
+                var c = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest($"priv-{Guid.NewGuid():N}", IsPrivate: true))).Content.ReadFromJsonAsync<ChannelDto>())!;
+                if (agent is not null) (await alice.PostAsJsonAsync($"/api/workspace/channels/{c.Id}/agents", new { name = agent })).EnsureSuccessStatusCode();
+                return c.Id;
+            }
+            withAgent = await PrivateChannelAsync("Esperto");
+            withoutAgent = await PrivateChannelAsync(null);
+        }
+        using var bob = await app.LoginAsync("bob@test.it");
+        foreach (var id in new[] { withAgent, withoutAgent })
+            Assert.Equal(HttpStatusCode.NotFound, (await bob.PostAsJsonAsync($"/api/workspace/channels/{id}/tasks", new NewTaskRequest("t", "d", "Esperto"))).StatusCode);
+    }
 }
 
 // Contro un Ollama vero: AGENTWEB_TEST_OLLAMA=http://localhost:11434 AGENTWEB_TEST_OLLAMA_MODEL=gemma4:e4b-mlx

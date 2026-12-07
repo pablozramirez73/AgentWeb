@@ -402,10 +402,11 @@ public sealed class LightningTests
     }
 
     [Fact]
-    public async Task Empty_key_disables_auth()
+    public async Task Empty_key_fails_closed()
     {
         await using var h = await StartAsync(key: "");
-        Assert.Equal(HttpStatusCode.OK, (await h.Http.GetAsync("/agl/api/rollouts")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await h.Http.GetAsync("/agl/healthz")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await h.Http.GetAsync("/agl/api/rollouts")).StatusCode);
     }
 
     [Fact]
@@ -624,6 +625,16 @@ public sealed class LightningTests
         await using var app = new TestApp();
         using var anon = app.CreateClient(new() { AllowAutoRedirect = false });
         Assert.NotEqual(HttpStatusCode.OK, (await anon.GetAsync("/agl/healthz")).StatusCode);
+    }
+
+    // Abilitato ma senza chiave: non si monta nulla (fail closed), invece di /agl aperto a chiunque.
+    [Fact]
+    public async Task Program_with_lightning_enabled_but_no_key_maps_nothing()
+    {
+        await using var app = new TestApp(new() { ["Lightning:Enabled"] = "true" });
+        using var anon = app.CreateClient(new() { AllowAutoRedirect = false });
+        Assert.Equal(HttpStatusCode.NotFound, (await anon.GetAsync("/agl/healthz")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await anon.GetAsync("/agl/api/rollouts")).StatusCode);
     }
 
     // ── controller locale ────────────────────────────────────────────────────
