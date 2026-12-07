@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentWeb.Tests;
@@ -59,6 +61,32 @@ public sealed class ProfileTests
         var ok = await browser.GetAsync($"/account/confirm-email?user={Uri.EscapeDataString(Alice)}&token={Uri.EscapeDataString(token)}");
         Assert.Equal("/account?email=confirmed", ok.Headers.Location!.ToString());
         Assert.True((await http.GetFromJsonAsync<ProfileDto>("/api/account/profile"))!.EmailConfirmed);
+    }
+
+    // Il link dell'email non segue l'Host della richiesta: origine configurata, o solo Development.
+    [Fact]
+    public void EmailLinkBase_UsesTheConfiguredOrigin_AndOutsideDevelopmentRequiresIt()
+    {
+        static DefaultHttpContext Request(Dictionary<string, string?> config)
+        {
+            var http = new DefaultHttpContext
+            {
+                RequestServices = new ServiceCollection()
+                    .AddSingleton<IConfiguration>(new ConfigurationBuilder().AddInMemoryCollection(config).Build())
+                    .BuildServiceProvider(),
+            };
+            http.Request.Scheme = "http";
+            http.Request.Host = new HostString("evil.example");
+            return http;
+        }
+
+        var configured = Request(new() { ["App:PublicOrigin"] = "https://agentweb.example.com/agentweb" });
+        Assert.Equal("https://agentweb.example.com/agentweb/", Profile.BaseUri(configured, isDevelopment: false).ToString());
+
+        var bare = Request(new());
+        Assert.Equal("http://evil.example/", Profile.BaseUri(bare, isDevelopment: true).ToString()); // Development: come prima
+        Assert.Throws<InvalidOperationException>(() => Profile.BaseUri(bare, isDevelopment: false)); // fuori: l'Host della richiesta non si usa
+        Assert.Throws<InvalidOperationException>(() => Profile.BaseUri(Request(new() { ["App:PublicOrigin"] = "ftp://x" }), isDevelopment: true));
     }
 
     [Fact]
