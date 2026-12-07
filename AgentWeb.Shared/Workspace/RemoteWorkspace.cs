@@ -148,7 +148,9 @@ public sealed class CookieUserSession(HttpClient http, NavigationManager nav) : 
     {
         var task = loading ??= LoadAsync();
         try { await task; }
-        catch (HttpRequestException) { if (loading == task) loading = null; }
+        // Rete, stato HTTP, JSON non valido o tipo di contenuto inatteso: tutti momentanei, si riprova la volta dopo.
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or NotSupportedException)
+        { if (loading == task) loading = null; }
     }
 
     async Task LoadAsync() => UserName = (await http.GetFromJsonAsync<AccountInfo>("api/account/me"))?.UserName;
