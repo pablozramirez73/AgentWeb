@@ -68,7 +68,7 @@ public sealed class ChannelCacheTests
         Assert.Equal(m.Id, (await store.GetConversationsAsync(c.Id, "alice@test.it", 5))[^1].Id);
     }
 
-    // Accesso dalla cache: aggiungere, togliere e cancellare un utente si vede subito, non alla scadenza.
+    // L'appartenenza non è in cache: aggiungere, togliere e cancellare un utente si vede subito, non alla scadenza.
     [Fact]
     public async Task Membership_ChangesInvalidateTheCache()
     {
@@ -138,32 +138,37 @@ public sealed class ChannelCacheTests
         Assert.Equal(page.Select(m => m.Id).Order(), page.Select(m => m.Id));
     }
 
-    // Corsa (revisione OpenQodex 4/5): una lettura dei membri iniziata prima della rimozione finisce dopo l'invalidazione.
-    // Quella copia vecchia non deve restare in cache. L'interceptor ferma la lettura subito dopo la query dei membri.
+    // Corsa (revisione OpenQodex 4/5): una lettura dei metadati iniziata prima dell'invalidazione finisce dopo.
+    // Quella copia vecchia non deve restare in cache. L'interceptor ferma la lettura subito dopo la query degli agenti.
     [Fact]
-    public async Task RemovedMember_StaleReadDuringRemoval_IsNotCached()
+    public async Task StaleReadDuringInvalidation_IsNotCached()
     {
         using var app = new TestApp();
         await app.CreateUserAsync("capo@test.it");
-        await app.CreateUserAsync("bob@test.it");
         var store = app.Services.GetRequiredService<WorkspaceStore>();
-        var c = await store.CreateChannelAsync("stanza", "capo@test.it", isPrivate: true);
-        await store.AddMemberAsync(c.Id, "capo@test.it", "bob@test.it");
+        var c = await store.CreateChannelAsync("stanza", "capo@test.it");
 
-        var pause = new PauseAfterMembers();
         var options = new DbContextOptionsBuilder<AppDb>()
-            .UseNpgsql(TestDb.ConnectionString(app.Database)).AddInterceptors(pause).Options;
-        var cache = new ChannelCache(new Factory(options), new ConfigurationBuilder().Build());
+            .UseNpgsql(TestDb.ConnectionString(app.Database)).Options;
+        await using (var db = new AppDb(options))
+        {
+            db.ChannelAgents.Add(new() { ChannelId = c.Id, AgentName = "Agente", AddedAt = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+        }
 
-        var stale = cache.GetAsync(c.Id);    // legge bob tra i membri, poi resta in pausa
+        var pause = new PauseAfterAgents();
+        var cache = new ChannelCache(new Factory(new DbContextOptionsBuilder<AppDb>()
+            .UseNpgsql(TestDb.ConnectionString(app.Database)).AddInterceptors(pause).Options), new ConfigurationBuilder().Build());
+
+        var stale = cache.GetAsync(c.Id);    // legge "Agente" tra gli agenti, poi resta in pausa
         await pause.Reached.Task;
         await using (var db = new AppDb(options))
-            await db.ChannelMembers.Where(m => m.ChannelId == c.Id && m.UserName == "bob@test.it").ExecuteDeleteAsync();
-        cache.Invalidate(c.Id);              // come RemoveMemberAsync, mentre la lettura vecchia è ancora in corso
+            await db.ChannelAgents.Where(a => a.ChannelId == c.Id).ExecuteDeleteAsync();
+        cache.Invalidate(c.Id);              // come una modifica ai canali, mentre la lettura vecchia è ancora in corso
         pause.Release.SetResult();
-        Assert.Contains("bob@test.it", (await stale)!.Members); // quella richiesta ha visto i dati di prima...
+        Assert.Contains("Agente", (await stale)!.Agents); // quella richiesta ha visto i dati di prima...
 
-        Assert.False(await cache.CanAccessAsync(c.Id, "bob@test.it")); // ...ma non sono rimasti in cache
+        Assert.DoesNotContain("Agente", (await cache.GetAsync(c.Id))!.Agents); // ...ma non sono rimasti in cache
     }
 
     sealed class Factory(DbContextOptions<AppDb> options) : IDbContextFactory<AppDb>
@@ -171,7 +176,7 @@ public sealed class ChannelCacheTests
         public AppDb CreateDbContext() => new(options);
     }
 
-    sealed class PauseAfterMembers : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    sealed class PauseAfterAgents : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
     {
         public TaskCompletionSource Reached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -180,7 +185,7 @@ public sealed class ChannelCacheTests
         public override async ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(System.Data.Common.DbCommand command,
             Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData, System.Data.Common.DbDataReader result, CancellationToken ct = default)
         {
-            if (command.CommandText.Contains("\"ChannelMembers\"") && Interlocked.Exchange(ref paused, 1) == 0)
+            if (command.CommandText.Contains("\"ChannelAgents\"") && Interlocked.Exchange(ref paused, 1) == 0)
             {
                 Reached.SetResult();
                 await Release.Task;

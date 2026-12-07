@@ -28,7 +28,7 @@ public sealed record AgentJob(int ChannelId, string Agent, int? TaskId, int Dept
 
 // Metodi con parametro "user": chiamati per conto di una persona, passano da ChannelVisibility.
 // PostAsync/StartTaskAsync/FinishTaskAsync: autorità interna del server (agenti e messaggi di sistema).
-public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons, ChannelCache channelCache, ILogger<WorkspaceStore> log)
+public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons, ChannelCache channelCache, HubGroups hubGroups, ILogger<WorkspaceStore> log)
 {
     const int MaxMentionDepth = 3;          // agente che menziona agente: massimo 3 salti, niente loop infiniti
     public const int NoMentions = MaxMentionDepth; // depth per messaggi le cui @menzioni non devono attivare agenti (deleghe)
@@ -366,6 +366,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (await db.ChannelMembers.Where(m => m.ChannelId == channelId && m.UserName == member).ExecuteDeleteAsync() == 0)
             throw new ArgumentException(T("ws.notMember", member));
         channelCache.Invalidate(channelId); // prima dell'evento e del messaggio: chi è uscito non deve più riceverli
+        await hubGroups.EvictAsync(channelId, member); // e non deve più ricevere gli eventi del gruppo del canale
         bus.Publish(new("members", channelId));
         await PostAsync(channelId, "Sistema", AuthorKind.System, member == user ? T("sys.leftChannel", user) : T("sys.removedMember", user, member));
     }
@@ -888,7 +889,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
 
     // Membri di un canale privato (null se pubblico): serve all'hub per mandare gli eventi "channel" solo a loro.
     public async Task<List<string>?> PrivateMembersAsync(int channelId) =>
-        await channelCache.GetAsync(channelId) is { IsPrivate: true } c ? [.. c.Members] : null;
+        await channelCache.GetAsync(channelId) is { IsPrivate: true } ? await channelCache.MembersAsync(channelId) : null;
 
     async Task<TaskDto> SaveStatusAsync(AppDb db, TaskEntity t, WorkStatus status, string? result)
     {
