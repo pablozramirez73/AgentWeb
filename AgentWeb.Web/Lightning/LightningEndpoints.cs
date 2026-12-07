@@ -38,7 +38,11 @@ public static class LightningEndpoints
         if (!options.Enabled) return;
         var log = app.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("AgentWeb.Lightning");
         if (string.IsNullOrEmpty(options.Key))
-            log.LogWarning("Lightning:Key non impostata — autenticazione di /agl disattivata. Non usare in produzione.");
+        {
+            // Senza chiave /agl sarebbe aperto a chiunque: meglio non montarlo affatto.
+            log.LogError("Lightning:Key non impostata: /agl non viene montato. Imposta Lightning__Key (o Lightning__Enabled=false).");
+            return;
+        }
 
         var root = app.MapGroup(Prefix).AllowAnonymous().ExcludeFromDescription(); // auth propria, non quella degli utenti
         root.MapGet("/healthz", () => Results.Json(new { status = "ok" }));
@@ -173,7 +177,8 @@ public static class LightningEndpoints
     static async ValueTask<object?> RequireKey(EndpointFilterInvocationContext ctx, EndpointFilterDelegate next)
     {
         var key = ctx.HttpContext.RequestServices.GetRequiredService<IOptions<LightningOptions>>().Value.Key;
-        if (string.IsNullOrEmpty(key)) return await next(ctx);
+        // Senza chiave non si passa: MapLightning non monta le rotte in quel caso, e questo resta come difesa in profondità.
+        if (string.IsNullOrEmpty(key)) return Results.Problem(detail: "Lightning API key not configured", statusCode: 503);
         var h = ctx.HttpContext.Request.Headers;
         var auth = h.Authorization.ToString();
         // Come l'originale: va bene "Authorization: Bearer <key>" oppure "x-api-key: <key>".
