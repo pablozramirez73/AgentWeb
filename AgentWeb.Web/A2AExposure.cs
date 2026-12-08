@@ -42,17 +42,32 @@ public static class A2AExposure
     public static void MapA2AExposure(this WebApplication app)
     {
         var server = app.Services.GetRequiredService<A2AServer>();
-        app.MapA2A(server, "/a2a/{agent}").RequireAuthorization("mcp");                 // binding JSONRPC
-        app.MapHttpA2A(server, "/a2a/{agent}/rest").RequireAuthorization("mcp");        // binding HTTP+JSON (POST .../message:send, GET .../tasks/{id}, ...)
+        // Chi chiama deve poter raggiungere l'agente: almeno un canale che vede lo contiene (stessa regola di una
+        // @menzione in un canale). Senza token risponde la policy "mcp" (401); con un token valido ma senza
+        // accesso all'agente risponde questo filtro (403).
+        var a2a = app.MapGroup("/a2a");
+        a2a.AddEndpointFilter(async (ctx, next) =>
+        {
+            var name = ctx.HttpContext.GetRouteValue("agent") as string;
+            var user = ctx.HttpContext.User.Identity?.Name;
+            var settings = ctx.HttpContext.RequestServices.GetRequiredService<AgentSettingsStore>().Get();
+            var workspace = ctx.HttpContext.RequestServices.GetRequiredService<WorkspaceStore>();
+            if (name is not null && Find(settings, name) is { } agent && (user is null || !await workspace.CanReachAgentAsync(user, agent.Name)))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            return await next(ctx);
+        });
+        a2a.MapA2A(server, "/{agent}").RequireAuthorization("mcp");                 // binding JSONRPC
+        a2a.MapHttpA2A(server, "/{agent}/rest").RequireAuthorization("mcp");        // binding HTTP+JSON (POST .../message:send, GET .../tasks/{id}, ...)
 
         app.MapGet("/a2a/{agent}/.well-known/agent-card.json", (string agent, AgentSettingsStore store, HttpContext http) =>
         {
             if (Find(store.Get(), agent) is not { } a) return Results.NotFound();
             var url = $"{http.Request.Scheme}://{http.Request.Host}/a2a/{Uri.EscapeDataString(a.Name)}";
+            var description = CardDescription(a);
             var card = new AgentCard
             {
                 Name = a.Name,
-                Description = a.Prompt,
+                Description = description,
                 Version = "1.0.0",
                 SupportedInterfaces = // in ordine di preferenza
                 [
@@ -62,9 +77,13 @@ public static class A2AExposure
                 DefaultInputModes = ["text/plain"],
                 DefaultOutputModes = ["text/plain"],
                 Capabilities = new AgentCapabilities { Streaming = false },
-                Skills = [new AgentSkill { Id = "ask", Name = a.Name, Description = a.Prompt, Tags = ["agentweb"] }],
+                Skills = [new AgentSkill { Id = "ask", Name = a.Name, Description = description, Tags = ["agentweb"] }],
             };
             return Results.Text(System.Text.Json.JsonSerializer.Serialize(card, A2AJsonUtilities.DefaultOptions), "application/json");
         }).AllowAnonymous();
     }
+
+    // La card è pubblica: mai il prompt. La descrizione scelta dall'admin, altrimenti un'etichetta generica.
+    public static string CardDescription(LocalAgentConfig a) =>
+        string.IsNullOrWhiteSpace(a.PublicDescription) ? T("a2a.cardDescription", a.Name) : a.PublicDescription.Trim();
 }

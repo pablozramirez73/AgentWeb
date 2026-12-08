@@ -31,6 +31,12 @@ else
                     <div class="form-text">@T("agents.name.help")</div></div>
                 <div class="col-md-8"><label class="form-label">@T("agents.purpose")</label>
                     <textarea class="form-control" rows="3" @bind="l.Prompt" placeholder="@T("agents.purpose.placeholder")"></textarea></div>
+                @if (l.Protocol == AgentProtocols.A2A)
+                {
+                    <div class="col-md-8"><label class="form-label">@T("agents.publicDescription")</label>
+                        <textarea class="form-control" rows="2" @bind="l.PublicDescription" placeholder="@T("agents.publicDescription.placeholder")"></textarea>
+                        <div class="form-text">@T("agents.publicDescription.help")</div></div>
+                }
                 <div class="col-md-4"><label class="form-label">@T("agents.protocol")</label>
                     <select class="form-select" @bind="l.Protocol">
                         @foreach (var p in AgentProtocols.All) { <option value="@p.Value">@p.Label</option> }
