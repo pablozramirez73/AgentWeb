@@ -22,3 +22,6 @@ agentfiles/
 # Python (tools/lightning-compat)
 __pycache__/
 *.pyc
+
+# log di totale.sh
+.logs/

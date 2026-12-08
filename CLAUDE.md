@@ -2,17 +2,6 @@
 
 Istruzioni per Claude Code su questo repo. Rispondi in italiano, tecnico e conciso.
 
-## Struttura (.NET 11, `AgentWeb.sln`)
-
-| Progetto | Ruolo |
-|---|---|
-| `AgentWeb.Web` | Server ASP.NET Core: Blazor, API, hub SignalR, MCP (`/mcp`), A2A, gateway Lightning (`/agl`), EF Core + Postgres (pgvector) |
-| `AgentWeb.Web.Client` | Blazor WebAssembly |
-| `AgentWeb.Shared` | Razor class library condivisa (pagine, servizi, i18n in `i18n/*.json`) |
-| `AgentWeb` | App MAUI Blazor Hybrid: `net11.0-android` sempre, `net11.0-ios` solo fuori da Linux |
-| `AgentWeb.Cli` | CLI `agentweb` (dotnet tool) |
-| `AgentWeb.Tests` | xUnit + `WebApplicationFactory`, Postgres reale |
-
 UI: segui [`DESIGN_SYSTEM.md`](DESIGN_SYSTEM.md). Dettagli su MCP e Lightning in [`README.md`](README.md).
 
 ## Comandi
@@ -29,21 +18,10 @@ dotnet test AgentWeb.Tests/AgentWeb.Tests.csproj --filter "FullyQualifiedName~Li
 - Migrazioni EF in `AgentWeb.Web/Migrations/`, applicate all'avvio (`Database.MigrateAsync`). Nuova migrazione: `dotnet ef migrations add <Nome> --project AgentWeb.Web`.
 - Nel container cloud l'SDK .NET 11 può non essere scaricabile (proxy): in quel caso dichiaralo e non affermare che build/test passano.
 
-### App MAUI iOS (solo macOS con Xcode)
-
-```bash
-dotnet build AgentWeb/AgentWeb.csproj -f net11.0-ios -c Release \
-  -p:RuntimeIdentifier=ios-arm64 -p:AgentWebServer=https://<server>/
-```
-
-- `AgentWebServer` (default `http://localhost:5294/`) è compilato nell'app come `AssemblyMetadata`.
-- Opzionali: `-p:ApnsPush=true` (richiede account Apple a pagamento), `-p:CoreClr=true` (CoreCLR al posto di Mono, sperimentale).
-- Simulatore e device si comportano diversamente (push, camera, permessi): verifica sul device quando conta.
+- Build dell'app MAUI iOS: skill `ios-build`.
 
 ## Server MCP
 
-- Endpoint `/mcp` (HTTP Streamable, stateless) in `AgentWeb.Web/Program.cs`, tool in `AgentWeb.Web/McpTools.cs`.
-- Auth `Authorization: Bearer awt_<id>_<segreto>`; ogni tool agisce con i permessi dell'utente del token. Senza token: 401.
 - `.mcp.json` registra il server come `claude` leggendo `AGENTWEB_MCP_URL` (default `http://localhost:5294/mcp`) e `AGENTWEB_MCP_TOKEN` dall'ambiente. Non scrivere mai il token in file versionati.
 
 ## Deploy
