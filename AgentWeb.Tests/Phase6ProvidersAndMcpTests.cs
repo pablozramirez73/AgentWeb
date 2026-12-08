@@ -185,6 +185,7 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
                 new() { Name = "Capo", Prompt = "Coordini il lavoro.", Llm = Llm("capo") },
                 new() { Name = "Esperto", Prompt = "Dai pareri tecnici.", Protocol = AgentProtocols.Mcp, Llm = Llm("esperto") },
                 new() { Name = "Pubblico", Prompt = "Agente esposto via A2A.", Protocol = AgentProtocols.A2A, Llm = Llm("esperto") },
+                new() { Name = "Docs", Prompt = "Istruzioni interne segrete.", PublicDescription = "Consulta la documentazione pubblica.", Protocol = AgentProtocols.A2A, Llm = Llm("esperto") },
             ],
         };
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(settings));
@@ -412,6 +413,14 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsJsonAsync("/mcp", new { jsonrpc = "2.0", id = 1, method = "tools/list" })).StatusCode);
     }
 
+    // Un canale privato di `owner` con l'agente dentro: è la via che autorizza le chiamate A2A.
+    async Task ChannelWithAgentAsync(string owner, string agent)
+    {
+        using var http = await app.LoginAsync(owner);
+        var channel = (await (await http.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest($"a2a-{Guid.NewGuid():N}", IsPrivate: true))).Content.ReadFromJsonAsync<ChannelDto>())!;
+        (await http.PostAsJsonAsync($"/api/workspace/channels/{channel.Id}/agents", new { name = agent })).EnsureSuccessStatusCode();
+    }
+
     [Fact]
     public async Task A2AAgent_PublishesItsCard_AndAnswersWithAToken()
     {
@@ -419,6 +428,19 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await anon.GetAsync("/a2a/Capo/.well-known/agent-card.json")).StatusCode); // interno: non esiste per A2A
         Assert.Equal(HttpStatusCode.Unauthorized, (await anon.PostAsJsonAsync("/a2a/Pubblico", new { jsonrpc = "2.0", id = 1, method = "SendMessage" })).StatusCode);
 
+        // La card è pubblica (scoperta) ma non pubblica il prompt.
+        static async Task<AgentCard> CardAsync(HttpClient http, string agent) =>
+            JsonSerializer.Deserialize<AgentCard>(await http.GetStringAsync($"/a2a/{agent}/.well-known/agent-card.json"), A2AJsonUtilities.DefaultOptions)!;
+        var pubblico = await CardAsync(anon, "Pubblico");
+        Assert.False(string.IsNullOrWhiteSpace(pubblico.Description));
+        Assert.DoesNotContain("Agente esposto via A2A", pubblico.Description); // mai il prompt
+        Assert.DoesNotContain("Agente esposto via A2A", await anon.GetStringAsync("/a2a/Pubblico/.well-known/agent-card.json"));
+        var docs = await CardAsync(anon, "Docs");
+        Assert.Equal("Consulta la documentazione pubblica.", docs.Description); // descrizione pubblica scelta
+        Assert.Equal(docs.Description, Assert.Single(docs.Skills).Description);
+        Assert.DoesNotContain("Istruzioni interne segrete", await anon.GetStringAsync("/a2a/Docs/.well-known/agent-card.json"));
+
+        await ChannelWithAgentAsync("alice@test.it", "Pubblico");
         var http = app.Bearer(await TokenAsync("alice@test.it"));
         var card = await new A2ACardResolver(new Uri(app.Server.BaseAddress, "a2a/Pubblico/"), http).GetAgentCardAsync();
         Assert.Equal("Pubblico", card.Name);
@@ -434,6 +456,7 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         var body = new { message = new { messageId = Guid.NewGuid().ToString(), role = "ROLE_USER", parts = new[] { new { text = "ciao" } } } };
         Assert.Equal(HttpStatusCode.Unauthorized, (await anon.PostAsJsonAsync("/a2a/Pubblico/rest/message:send", body)).StatusCode);
 
+        await ChannelWithAgentAsync("alice@test.it", "Pubblico");
         var http = app.Bearer(await TokenAsync("alice@test.it"));
         http.DefaultRequestHeaders.Add("A2A-Version", "1.0");
         var r = await http.PostAsJsonAsync("/a2a/Pubblico/rest/message:send", body);
@@ -489,6 +512,17 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         using var bob = await app.LoginAsync("bob@test.it");
         foreach (var id in new[] { withAgent, withoutAgent })
             Assert.Equal(HttpStatusCode.NotFound, (await bob.PostAsJsonAsync($"/api/workspace/channels/{id}/tasks", new NewTaskRequest("t", "d", "Esperto"))).StatusCode);
+    }
+
+    // Token valido ma nessun canale in comune con l'agente: 403, non l'esecuzione dell'agente.
+    [Fact]
+    public async Task A2AAgent_WithATokenButNoSharedChannel_IsForbidden()
+    {
+        using var bob = app.Bearer(await TokenAsync("bob@test.it"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await bob.PostAsJsonAsync("/a2a/Pubblico", new { jsonrpc = "2.0", id = 1, method = "SendMessage" })).StatusCode);
+        bob.DefaultRequestHeaders.Add("A2A-Version", "1.0");
+        var body = new { message = new { messageId = Guid.NewGuid().ToString(), role = "ROLE_USER", parts = new[] { new { text = "ciao" } } } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await bob.PostAsJsonAsync("/a2a/Pubblico/rest/message:send", body)).StatusCode);
     }
 }
 
