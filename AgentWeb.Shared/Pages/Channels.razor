@@ -297,7 +297,7 @@
                 @* Riquadro unico con il testo sopra e gli strumenti sotto: immagine, (fotocamera nell'app), documento, "come task", invia. *@
                 <form @onsubmit="SendAsync" class="composer @(Ios ? "composer-ios" : "composer-box")">
                     <textarea class="form-control" rows="@(Ios ? 1 : 2)" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
-                              placeholder="@IosPlaceholder"></textarea>
+                              placeholder="@(Ios ? IosPlaceholder : T("ch.composer", current!.Name))"></textarea>
                     <div class="composer-tools">
                         <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
                             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9M18 2v4M16 4h4" /></svg>

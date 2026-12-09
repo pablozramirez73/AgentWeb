@@ -178,7 +178,9 @@ cerca_profilo() {
       [[ -n "$TEAM_VISTO" ]] || TEAM_VISTO="$(plutil -extract TeamIdentifier.0 raw -o - "$P" 2>/dev/null || true)"
       HA_DEVICE=1
       if [[ $INSTALL -eq 1 ]]; then
-        plutil -extract ProvisionedDevices xml1 -o - "$P" 2>/dev/null | grep -q "$DEVICE" || HA_DEVICE=0
+        # Prima in una variabile: con pipefail, grep -q che esce al primo risultato darebbe SIGPIPE a plutil.
+        DISPOSITIVI="$(plutil -extract ProvisionedDevices xml1 -o - "$P" 2>/dev/null || true)"
+        grep -q -F "$DEVICE" <<<"$DISPOSITIVI" || HA_DEVICE=0
       fi
       rm -f "$P"
       # application-identifier = <TEAMID>.<bundle id> (o <TEAMID>.* per un profilo jolly)

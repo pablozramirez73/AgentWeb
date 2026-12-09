@@ -118,7 +118,7 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 [[ -d "$SDK/platforms" ]] || errore "Android SDK non trovato ($SDK): imposta ANDROID_HOME"
 ADB="$SDK/platform-tools/adb"
 [[ -x "$ADB" ]] || errore "adb non trovato in $SDK/platform-tools: installa platform-tools con sdkmanager"
-BUILD_TOOLS="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)"
+BUILD_TOOLS="$(find "$SDK/build-tools" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1)"
 [[ -n "$BUILD_TOOLS" ]] || errore "build-tools non trovati in $SDK/build-tools"
 if [[ -n "${JAVA_HOME:-}" ]]; then "$JAVA_HOME/bin/java" -version; else java -version || errore "JDK non trovato: imposta JAVA_HOME"; fi
 git log --oneline -1
@@ -173,7 +173,11 @@ log "build completata in $((SECONDS - INIZIO))s"
 # ---------- 4. verifiche ----------
 passo "4. Verifiche"
 OUT="AgentWeb/bin/$CONFIG/$TFM"
-PKG="$(ls -t "$OUT"/*-Signed."$FORMAT" 2>/dev/null | head -1)"
+PKG=""
+for F in "$OUT"/*-Signed."$FORMAT"; do   # il più recente, senza leggere l'output di ls
+  [[ -f "$F" ]] || continue
+  [[ -z "$PKG" || "$F" -nt "$PKG" ]] && PKG="$F"
+done
 [[ -n "$PKG" && -f "$PKG" ]] || errore "pacchetto firmato non trovato in $OUT"
 ls -la "$PKG"
 # Nell'APK gli assembly sono compressi (libassembly-store.so): si verifica la DLL dopo il linker, quella impacchettata.
@@ -186,7 +190,8 @@ if [[ "$FORMAT" == "apk" ]]; then
   "$BUILD_TOOLS/aapt2" dump badging "$PKG" | grep -E '^(package|minSdkVersion|targetSdkVersion)'
   APPID="$("$BUILD_TOOLS/aapt2" dump packagename "$PKG")"
 else
-  jarsigner -verify "$PKG" >/dev/null && log "firma dell'AAB valida"
+  jarsigner -verify "$PKG" >/dev/null || errore "firma dell'AAB non valida: $PKG"
+  log "firma dell'AAB valida"
   APPID=""
 fi
 
