@@ -31,6 +31,18 @@ public sealed class IosShellTests : IAsyncLifetime
     public void NativeShell_IsIos_OnlyOnIPhoneAndIPad(string platform, bool expected) =>
         Assert.Equal(expected, new NativeShell(platform).IsIos);
 
+    // Il layout da telefono (tab bar, canali a tutto schermo) è lo stesso su iPhone e Android; mai sul desktop.
+    [Theory]
+    [InlineData("iOS", true)]
+    [InlineData("iPadOS", true)]
+    [InlineData("Android", true)]
+    [InlineData("android", true)]
+    [InlineData("MacCatalyst", false)]
+    [InlineData("WinUI", false)]
+    [InlineData("", false)]
+    public void NativeShell_UsesMobileLayout_OnIPhoneAndAndroid(string platform, bool expected) =>
+        Assert.Equal(expected, new NativeShell(platform).UsesMobileLayout);
+
     [Theory]
     [InlineData("1.1", "2", "a1b2c3d", "1.1 (build 2) · a1b2c3d")]
     [InlineData("1.1", "2", null, "1.1 (build 2)")]
@@ -63,12 +75,12 @@ public sealed class IosShellTests : IAsyncLifetime
         var html = await PageAsync("/");
 
         Assert.Contains("class=\"topbar\"", html);
-        Assert.Contains("class=\"workspace \"", html);
+        Assert.Contains("class=\"workspace  panel-auto\"", html); // sito: pannello di dettaglio automatico, niente ios-home
         AssertNoIosMarkup(html);
     }
 
     [Fact]
-    public async Task Website_Conversation_KeepsTabsAndComposer_WithoutIosMarkup()
+    public async Task Website_Conversation_KeepsPanelTabsAndComposer_WithoutIosMarkup()
     {
         var id = (await (await api.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("generale", false))).Content.ReadFromJsonAsync<ChannelDto>())!.Id;
 
@@ -78,8 +90,8 @@ public sealed class IosShellTests : IAsyncLifetime
         var html = WebUtility.HtmlDecode(await page.Content.ReadAsStringAsync());
 
         Assert.Equal(HttpStatusCode.OK, page.StatusCode);
-        Assert.Contains("class=\"nav-tabs\"", html);
-        Assert.Contains("class=\"composer\"", html);
+        Assert.Contains("class=\"details-tabs\"", html);   // Dettagli, Task, Memoria nel pannello a destra
+        Assert.Contains("class=\"composer composer-box\"", html);
         Assert.Contains("class=\"composer-hint \"", html);
         Assert.Contains("ciao dal web", html); // il messaggio c'è, ma senza tabindex (serve solo al tocco su iPhone)
         AssertNoIosMarkup(html);

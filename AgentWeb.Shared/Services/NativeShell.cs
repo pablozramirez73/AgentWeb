@@ -17,4 +17,9 @@ public sealed record NativeShell(string Platform, string? Version = null, string
 
     // DeviceInfo.Platform: "iOS" su iPhone (e iPad); "iPadOS" per sicurezza se una versione futura lo distingue.
     public bool IsIos => Platform.Equals("iOS", StringComparison.OrdinalIgnoreCase) || Platform.Equals("iPadOS", StringComparison.OrdinalIgnoreCase);
+
+    public bool IsAndroid => Platform.Equals("Android", StringComparison.OrdinalIgnoreCase);
+
+    // Layout "nativo" da telefono (tab bar, canali a tutto schermo, stili di ios.css): uguale su iPhone e Android.
+    public bool UsesMobileLayout => IsIos || IsAndroid;
 }

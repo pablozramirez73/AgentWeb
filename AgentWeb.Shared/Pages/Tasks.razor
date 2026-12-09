@@ -6,7 +6,7 @@
 <PageTitle>@T("nav.tasks") · AgentWeb</PageTitle>
 
 @* Tutti i task dei canali che vedi: board per stato (trascinabile) o elenco, con filtri.
-   Nell'app per iPhone (NativeShell.IsIos): elenco a sezioni come le app di messaggistica, stili in AgentWeb/wwwroot/ios.css. *@
+   Nell'app per iPhone e Android (NativeShell.UsesMobileLayout): elenco a sezioni come le app di messaggistica, stili in AgentWeb/wwwroot/ios.css. *@
 @if (Ios)
 {
     var groups = TaskGroups.Split(Shown, me);
@@ -424,7 +424,7 @@ else
         </details>;
 
     [CascadingParameter] public AgentWeb.Shared.Services.NativeShell? Shell { get; set; }
-    bool Ios => Shell?.IsIos == true;
+    bool Ios => Shell?.UsesMobileLayout == true; // iPhone e Android
     bool menuOpen;
     string Which { get => mine ? "mine" : "all"; set => mine = value != "all"; }
     static readonly (string Value, string Key)[] SortOptions = [("updated", "tasks.sort.updated"), ("created", "tasks.sort.created"), ("title", "tasks.title")];

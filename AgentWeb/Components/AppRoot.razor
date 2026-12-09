@@ -1,5 +1,8 @@
 @implements IDisposable
 @inject IUserSession Session
+@inject IJSRuntime JS
+@using Microsoft.Extensions.Logging
+@inject ILogger<AppRoot> Log
 
 @* Radice dell'app: finché non c'è una sessione mostra il login, poi le pagine condivise. *@
 @if (!ready)
@@ -33,7 +36,31 @@ else
         ready = true;
     }
 
+#if ANDROID
+    // Icone della barra di stato chiare o scure secondo il tema effettivo della pagina (scelta in Aspetto o sistema):
+    // theme.js chiama ThemeApplied all'avvio e a ogni cambio. Con il sistema scuro e "Chiaro" in Aspetto,
+    // seguire il sistema renderebbe orologio e batteria bianchi su bianco.
+    DotNetObjectReference<AppRoot>? themeRef;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        themeRef = DotNetObjectReference.Create(this);
+        try { await JS.InvokeVoidAsync("agentwebTheme.watch", themeRef); }
+        catch (JSException ex) { Log.LogWarning(ex, "Tema della pagina non osservato: barra di stato secondo il sistema"); }
+    }
+
+    [JSInvokable]
+    public void ThemeApplied(bool dark) => MainThread.BeginInvokeOnMainThread(() => MainActivity.ApplySystemBars(dark));
+#endif
+
     void Refresh() => InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Session.Changed -= Refresh;
+    public void Dispose()
+    {
+        Session.Changed -= Refresh;
+#if ANDROID
+        themeRef?.Dispose();
+#endif
+    }
 }

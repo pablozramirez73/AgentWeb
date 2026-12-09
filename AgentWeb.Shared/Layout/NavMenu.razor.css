@@ -25,14 +25,13 @@
     width: 2.25rem;
     height: 2.25rem;
     padding: .45rem;
-    border-radius: 14px;
-    background: linear-gradient(135deg, var(--ink), var(--accent-2));
-    color: #fff;
+    border-radius: var(--radius-sm);
+    background: var(--highlight);
+    color: var(--on-highlight);
     fill: none;
     stroke: currentColor;
     stroke-width: 1.9;
     stroke-linecap: round;
-    box-shadow: 0 8px 18px -8px color-mix(in srgb, var(--ink) 70%, transparent);
     transition: transform .4s var(--spring);
 }
 
@@ -47,7 +46,7 @@
     height: 2.5rem;
     border-radius: var(--pill);
     border: 1px solid var(--border);
-    background: var(--surface-2) url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3e%3cpath stroke='%239333EA' stroke-linecap='round' stroke-width='2' d='M5 8h14M5 16h14'/%3e%3c/svg%3e") no-repeat center/1.15rem;
+    background: var(--surface-2) url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3e%3cpath stroke='%239C9C9C' stroke-linecap='round' stroke-width='2' d='M5 8h14M5 16h14'/%3e%3c/svg%3e") no-repeat center/1.15rem;
     transition: background-color .2s var(--ease), transform .35s var(--spring);
 }
 
@@ -113,50 +112,55 @@
         display: flex;
         flex-direction: column;
         height: 100%;
-        padding: .75rem .5rem 1rem;
+        padding: .6rem .5rem .75rem;
     }
 
-    .nav-list { gap: .35rem; align-items: stretch; }
+    .nav-list { gap: .3rem; align-items: center; }
+    .nav-bottom { margin-top: auto; padding-top: .5rem; }
 
-    /* Voce del binario: icona in uno squircle, etichetta piccola sotto */
+    /* Binario di sole icone: l'etichetta resta per i lettori di schermo, il nome compare come suggerimento (title) */
     .nav-list ::deep .nav-item {
-        flex-direction: column;
+        position: relative;
         justify-content: center;
-        gap: .2rem;
+        width: 2.75rem;
         min-height: 0;
-        padding: .3rem .1rem;
-        border-radius: var(--radius-sm);
+        height: 2.75rem;
+        padding: 0;
+        border-radius: var(--radius);
         background: transparent;
-        color: var(--on-chrome);
-        font-size: .68rem;
-        font-weight: 650;
-        line-height: 1.2;
-        text-align: center;
+        color: var(--muted);
         box-shadow: none;
     }
 
-    .nav-list ::deep .nav-item svg {
-        width: 2.6rem;
-        height: 2.6rem;
-        padding: .62rem;
-        border-radius: var(--radius-sm);
-        background: transparent;
-        color: var(--on-chrome);
-        border: 1.5px solid transparent;
+    .nav-label {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
     }
 
-    .nav-label { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nav-list ::deep .nav-item svg {
+        width: 2.75rem;
+        height: 2.75rem;
+        padding: .68rem;
+        border-radius: var(--radius);
+        background: transparent;
+        color: currentColor;
+        border: 1.5px solid transparent;
+        stroke-width: 1.8;
+    }
 
-    .nav-list ::deep .nav-item:hover { background: transparent; color: var(--on-chrome); transform: none; }
-    .nav-list ::deep .nav-item:hover svg { background: var(--chrome-hover); transform: translateY(-1px); }
+    .nav-list ::deep .nav-item:hover { background: var(--chrome-hover); color: var(--on-chrome); transform: none; }
+    .nav-list ::deep .nav-item:hover svg { background: transparent; transform: none; }
     .nav-list ::deep .nav-item:active svg { transform: scale(.92); }
 
-    /* Attiva: lo squircle si riempie di bianco con il bordo della cornice, come una "tessera" in rilievo */
-    .nav-list ::deep .nav-item.active { background: transparent; color: var(--on-chrome); font-weight: 750; box-shadow: none; }
+    /* Attiva: tessera gialla con il bordo scuro */
+    .nav-list ::deep .nav-item.active { background: transparent; color: var(--on-highlight); font-weight: 750; box-shadow: none; }
     .nav-list ::deep .nav-item.active svg {
-        background: var(--surface);
-        color: var(--ink);
-        border-color: var(--on-chrome);
-        box-shadow: var(--shadow-sm);
+        background: var(--highlight);
+        color: var(--on-highlight);
+        border-color: color-mix(in srgb, var(--on-highlight) 70%, transparent);
     }
 }

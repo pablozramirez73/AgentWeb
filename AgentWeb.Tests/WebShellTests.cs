@@ -77,6 +77,47 @@ public sealed class WebShellTests : IAsyncLifetime
         Assert.Matches("<span[^>]*>bob</span>", html);
     }
 
+    // Guscio "Carbone": binario di sole icone con le impostazioni in fondo, sezioni dell'elenco comprimibili,
+    // conversazione al centro con il compositore a riquadro, pannello di dettaglio a destra (Dettagli, Task, Memoria).
+    [Fact]
+    public async Task Channel_HasDetailsPanel_WithTabs_AndTheBoxedComposer()
+    {
+        var id = await ChannelAsync("code-audit");
+
+        var html = await PageAsync($"/channels/{id}");
+        Assert.Contains("class=\"nav-list nav-bottom\"", html);
+        Assert.Contains("class=\"section-toggle\"", html);
+        Assert.Contains("class=\"head-actions\"", html);
+        Assert.Matches("<aside class=\"details\"[^>]*aria-label=\"Dettagli e impostazioni\"", html);
+        Assert.Matches("class=\"details-tab active\"[^>]*>(.|\\n)*?Dettagli", html);
+        Assert.Contains(">Task", html);
+        Assert.Contains(">Memoria", html);
+        Assert.Contains("class=\"composer-tools\"", html);
+        Assert.Contains("Ancora nessun messaggio", html);  // solo il messaggio di sistema "ha creato il canale"
+        Assert.Contains("panel-auto", html);              // aperto in automatico sugli schermi larghi (web.css)
+    }
+
+    [Fact]
+    public async Task Channel_WithMessages_HasNoEmptyState()
+    {
+        var id = await ChannelAsync("generale");
+        await PostAsync(id, "ciao a tutti");
+
+        var html = await PageAsync($"/channels/{id}");
+        Assert.Contains("ciao a tutti", html);
+        Assert.DoesNotContain("Ancora nessun messaggio", html);
+    }
+
+    [Fact]
+    public async Task WebPalette_DefinesTheCharcoalShell_AndLayoutRules()
+    {
+        var css = await browser.GetStringAsync("/_content/AgentWeb.Shared/web.css");
+        Assert.Contains("--highlight: #F5C84B", css);   // giallo dell'accento nel tema scuro
+        Assert.Contains(".details-tab.active", css);
+        Assert.Contains(".panel-auto", css);
+        Assert.Contains(".focus-mode", css);
+    }
+
     // Il prerender codifica i caratteri non ASCII (« », è): si confronta il testo decodificato.
     async Task<string> PageAsync(string path) => WebUtility.HtmlDecode(await browser.GetStringAsync(path));
 
