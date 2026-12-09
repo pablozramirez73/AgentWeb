@@ -113,7 +113,7 @@ set -x
 passo "1. Controlli"
 command -v dotnet >/dev/null || errore "dotnet non trovato"
 dotnet --version
-WORKLOADS="$(dotnet workload list)"   # in una variabile: con pipefail, grep -q darebbe SIGPIPE a dotnet
+WORKLOADS="$(dotnet workload list || true)"   # in una variabile: con pipefail, grep -q darebbe SIGPIPE a dotnet
 grep -q '^maui-android' <<<"$WORKLOADS" || errore "manca il workload maui-android: dotnet workload install maui-android"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 [[ -d "$SDK/platforms" ]] || errore "Android SDK non trovato ($SDK): imposta ANDROID_HOME"
