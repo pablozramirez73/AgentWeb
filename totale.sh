@@ -10,12 +10,12 @@
 #   1. Controlli: repository git, branch diverso da main/master, strumenti presenti (git, ssh, curl, dotnet).
 #   2. Commit: aggiunge i file GIÀ TRACCIATI modificati o cancellati (`git add -u`) e fa il commit con -m.
 #      I file nuovi NON tracciati vengono solo elencati: aggiungili tu con `git add <file>` prima, oppure usa --nuovi.
-#      Non entrano mai: video.mp4, *.bak, .openqodex/reviews (oltre a ciò che .gitignore esclude).
+#      Non entrano mai: video.mp4, *.bak, .openqodex/reviews, .openqodex-review (oltre a ciò che .gitignore esclude).
 #      Se non c'è niente da committare, passa oltre.
 #   3. Test: `dotnet test AgentWeb.Tests -c Release` (come in CI). Servono AGENTWEB_TEST_PG o gli user-secrets.
 #   4. Review OpenQodex (obbligatoria prima del push, vedi CLAUDE.md): exit 1 = verdetto "blocked" → stop;
 #      exit 2 = review non completa → stop.
-#   5. Push del branch corrente su origin (con -u se il branch remoto non esiste ancora).
+#   5. Push del branch corrente su origin (con -u se il branch locale non ha ancora un upstream).
 #   6. Deploy sul VPS Contabo (host ssh "contabo") — AZIONE IRREVERSIBILE VERSO PRODUZIONE:
 #        - chiede conferma scrivendo "deploy" (salvo --si);
 #        - copia `git archive HEAD` in /opt/agentweb/src.new, poi scambia: src → src.prev, src.new → src
@@ -25,7 +25,7 @@
 #
 # OPZIONI
 #   -m, --messaggio TESTO   messaggio di commit (obbligatorio solo se ci sono modifiche da committare)
-#       --nuovi             aggiunge anche i file non tracciati (git add -A), sempre esclusi video.mp4 e *.bak
+#       --nuovi             aggiunge anche i file non tracciati (git add -A), sempre esclusi video.mp4, *.bak, .openqodex/reviews e .openqodex-review
 #       --no-test           salta i test
 #       --no-review         salta la review OpenQodex (sconsigliato: CLAUDE.md la richiede prima di ogni push)
 #       --no-deploy         si ferma dopo il push
@@ -58,7 +58,7 @@ REMOTE_ROOT="/opt/agentweb"
 COMPOSE_PROJECT="agentweb"
 HEALTH_URL="https://agent.syntaxnode.work/healthz"
 OPENQODEX="${OPENQODEX:-$HOME/.openqodex/bin/openqodex}"
-ESCLUSI=(':(exclude)video.mp4' ':(exclude)*.bak' ':(exclude).openqodex/reviews')
+ESCLUSI=(':(exclude)video.mp4' ':(exclude)*.bak' ':(exclude).openqodex/reviews' ':(exclude).openqodex-review')
 
 # ---------- argomenti ----------
 MSG=""; NUOVI=0; TEST=1; REVIEW=1; DEPLOY=1; SOLO_DEPLOY=0; SI=0; PROVA=0
@@ -133,7 +133,7 @@ if [[ $SOLO_DEPLOY -eq 0 ]]; then
   # ---------- 2. commit ----------
   passo "2. Commit"
   # Le esclusioni di git add valgono solo per i file da aggiungere: toglie dall'indice quelli già in stage.
-  esegui git reset -q -- video.mp4 '*.bak' .openqodex/reviews
+  esegui git reset -q -- video.mp4 '*.bak' .openqodex/reviews .openqodex-review
   if [[ $NUOVI -eq 1 ]]; then esegui git add -A -- . "${ESCLUSI[@]}"; else esegui git add -u -- . "${ESCLUSI[@]}"; fi
   NON_TRACCIATI="$(git ls-files --others --exclude-standard)"
   [[ -n "$NON_TRACCIATI" ]] && { log "file non tracciati NON inclusi (usa git add o --nuovi):"; echo "$NON_TRACCIATI" | sed 's/^/    /'; }
@@ -205,7 +205,7 @@ else
     echo "\$ curl $HEALTH_URL"; echo "[PROVA] non eseguito"
   else
     ok=0
-    for i in $(seq 1 36); do
+    for i in $(seq 1 18); do   # al massimo 18 × (5s di curl + 5s di attesa) = 3 minuti
       code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$HEALTH_URL" || true)"
       log "tentativo $i: $HEALTH_URL → HTTP $code"
       [[ "$code" == "200" ]] && { ok=1; break; }

@@ -113,7 +113,8 @@ set -x
 passo "1. Controlli"
 command -v dotnet >/dev/null || errore "dotnet non trovato"
 dotnet --version
-dotnet workload list | grep -q '^maui-android' || errore "manca il workload maui-android: dotnet workload install maui-android"
+WORKLOADS="$(dotnet workload list)"   # in una variabile: con pipefail, grep -q darebbe SIGPIPE a dotnet
+grep -q '^maui-android' <<<"$WORKLOADS" || errore "manca il workload maui-android: dotnet workload install maui-android"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 [[ -d "$SDK/platforms" ]] || errore "Android SDK non trovato ($SDK): imposta ANDROID_HOME"
 ADB="$SDK/platform-tools/adb"
@@ -187,7 +188,7 @@ grep -a -q -F "$SERVER" "$DLL" || errore "l'URL $SERVER non risulta compilato ne
 log "server compilato nell'app: $SERVER"
 if [[ "$FORMAT" == "apk" ]]; then
   "$BUILD_TOOLS/apksigner" verify --print-certs "$PKG" | grep -E 'Signer: certificate (DN|SHA-256 digest):'
-  "$BUILD_TOOLS/aapt2" dump badging "$PKG" | grep -E '^(package|minSdkVersion|targetSdkVersion)'
+  "$BUILD_TOOLS/aapt2" dump badging "$PKG" | grep -E '^(package|sdkVersion|targetSdkVersion)'
   APPID="$("$BUILD_TOOLS/aapt2" dump packagename "$PKG")"
 else
   jarsigner -verify "$PKG" >/dev/null || errore "firma dell'AAB non valida: $PKG"

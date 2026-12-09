@@ -4,7 +4,7 @@
    Caricato solo dal server web dopo app.css: ridefinisce i token e disegna il guscio a quattro zone
    (barra in alto, binario di icone, elenco canali e DM, conversazione, pannello di dettaglio a destra).
    L'app MAUI non carica questo file e resta sul suo layout da telefono (ios.css).
-   Contrasti (WCAG): testo ≥ 13:1 sullo sfondo, --muted ≥ 4.5:1 su sfondo, cornice ed elenco in entrambi i temi,
+   Contrasti (WCAG): testo ≥ 13:1 e testo secondario (--text-2) ≥ 11:1 sullo sfondo, --muted ≥ 4.5:1 su sfondo, cornice ed elenco in entrambi i temi,
    testo scuro sul giallo ≥ 10:1. Nel tema chiaro il giallo vivo (--highlight) è solo riempimento;
    testo, icone e link usano --ink / --link, giallo scuro ≥ 4.5:1 su sfondo e cornice.
    ========================================================================== */
@@ -161,8 +161,8 @@ html, body { background: var(--bg); }
     --bs-btn-disabled-border-color: transparent;
 }
 
-/* Freccia dei menu a tendina neutra, non viola */
-.shell .form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%239C9C9C' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); }
+/* Freccia dei menu a tendina neutra, non viola: #858585 ≥ 3:1 sia sul bianco sia sulla grafite */
+.shell .form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23858585' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); }
 
 /* Card piatte: bordo sottile invece dell'ombra bento */
 .shell .card { box-shadow: none; border: 1px solid var(--border); background: var(--surface); }
@@ -347,7 +347,7 @@ html, body { background: var(--bg); }
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 40%, transparent);
 }
 
-.shell .workspace .composer.composer-box:focus-within { border-color: var(--highlight); box-shadow: 0 0 0 3px var(--focus); }
+.shell .workspace .composer.composer-box:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--focus); }
 
 .shell .workspace .composer-box textarea {
     order: 0;
