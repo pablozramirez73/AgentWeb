@@ -115,12 +115,4 @@ public sealed class PerformanceAuditTests : IAsyncLifetime
         Assert.Equal(note, Assert.Single(list, m => m.Kind == "fact").Content);
     }
 
-    [Fact]
-    public void AgentQueue_IsBounded_AndRefusesWhenFull()
-    {
-        var queue = new AgentQueue(NullLogger<AgentQueue>.Instance);
-        for (var i = 0; i < AgentQueue.Capacity; i++) Assert.True(queue.Enqueue(new(1, "Agente", null, 0)));
-        Assert.False(queue.Enqueue(new(1, "Agente", null, 0)));
-        Assert.Equal(AgentQueue.Capacity, queue.Count);
-    }
 }

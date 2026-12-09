@@ -133,25 +133,102 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 }
 
 // Lavoratore degli agenti: risponde alle @menzioni e svolge i task assegnati, pubblicando tutto nel canale.
+// Prende i job dalla coda persistente (AgentQueue) e li toglie solo a lavoro finito: un riavvio li ritrova.
 // Parallelo: fino a Agents:MaxParallel job insieme (default: numero di core). Due job dello stesso agente nello stesso canale
 // restano in ordine (la seconda risposta vede la prima); agenti diversi, o canali diversi, lavorano contemporaneamente.
+// Ogni lavoro ha un tempo massimo (AgentLimits): oltre, si ferma con un errore nel canale e il task risulta fallito.
 public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntime runtime, AgentSettingsStore settings, WorkspaceBus bus,
-    MemoryStore memory, LlmClients llms, AgentActivity activity, IConfiguration config, ILogger<AgentWorker> log) : BackgroundService
+    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentLimits limits, IConfiguration config, ILogger<AgentWorker> log) : BackgroundService
 {
     readonly int parallelism = Math.Max(1, config.GetValue("Agents:MaxParallel", Environment.ProcessorCount));
     readonly KeyedLocks conversations = new();
+    static readonly TimeSpan Poll = TimeSpan.FromSeconds(30);
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        foreach (var t in await ws.RecoverAgentTasksAsync()) queue.Enqueue(new(t.ChannelId, t.Assignee!, t.Id, 0));
+        await RecoverAsync(ct);
         log.LogInformation("Agenti: fino a {Parallelism} job in parallelo", parallelism);
 
-        await Parallel.ForEachAsync(queue.ReadAllAsync(ct), new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = ct },
-            async (job, token) =>
+        using var slots = new SemaphoreSlim(parallelism, parallelism);
+        var inFlight = new System.Collections.Concurrent.ConcurrentDictionary<long, Task>();
+        try
+        {
+            while (true)
             {
-                using var _ = await conversations.LockAsync($"{job.Agent.ToLowerInvariant()}|{job.ChannelId}", token);
-                await HandleAsync(job, token);
-            });
+                await slots.WaitAsync(ct);
+                var job = await NextAsync(ct);
+                var id = job.JobId!.Value;
+                // Task.Run senza ct: un job preso deve sempre finire in CompleteAsync o ReleaseAsync e restituire il posto.
+                inFlight[id] = Task.Run(async () =>
+                {
+                    try { await RunJobAsync(job, ct); }
+                    finally { slots.Release(); inFlight.TryRemove(id, out _); }
+                }, CancellationToken.None);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        await Task.WhenAll(inFlight.Values);
+    }
+
+    // Il prossimo job; un errore del DB (es. Postgres che riparte) non deve fermare il worker: si riprova.
+    async Task<AgentJob> NextAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                if (await queue.TryTakeAsync(ct) is { } job) return job;
+                await queue.WaitAsync(Poll, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                log.LogWarning(ex, "Coda degli agenti non leggibile: nuovo tentativo tra 5 s");
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
+        }
+    }
+
+    async Task RunJobAsync(AgentJob job, CancellationToken ct)
+    {
+        try
+        {
+            using (await conversations.LockAsync($"{job.Agent.ToLowerInvariant()}|{job.ChannelId}", ct))
+                await HandleAsync(job, ct);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // Spegnimento a metà lavoro: il job resta in coda e riparte al prossimo avvio.
+            log.LogInformation(ex is OperationCanceledException ? null : ex, "Job {Job} di {Agent} interrotto dallo spegnimento: resta in coda", job.JobId, job.Agent);
+            try { await queue.ReleaseAsync(job.JobId!.Value); }
+            catch (Exception releaseEx) { log.LogWarning(releaseEx, "Job {Job} non rimesso in attesa: riparte comunque all'avvio", job.JobId); }
+            return;
+        }
+        catch (Exception ex) { log.LogError(ex, "Job {Job} di {Agent} terminato con un errore non gestito", job.JobId, job.Agent); }
+        try { await queue.CompleteAsync(job.JobId!.Value); }
+        catch (Exception ex) { log.LogWarning(ex, "Job {Job} finito ma non tolto dalla coda: potrebbe ripartire al prossimo avvio", job.JobId); }
+    }
+
+    // All'avvio: job interrotti di nuovo in attesa, task degli agenti senza job (es. creati prima della coda persistente) in coda.
+    async Task RecoverAsync(CancellationToken ct)
+    {
+        var (abandoned, queued) = await queue.RecoverAsync(ct);
+        foreach (var taskId in abandoned) await ws.FinishTaskAsync(taskId, WorkStatus.Failed, T("agent.jobAbandoned", AgentQueue.MaxAttempts));
+        foreach (var t in await ws.RecoverAgentTasksAsync())
+            if (!queued.Contains(t.Id)) await queue.EnqueueAsync(new(t.ChannelId, t.Assignee!, t.Id, 0), ct);
+    }
+
+    // Il lavoro dell'agente entro il suo tempo massimo. Oltre: TimeoutException (non una cancellazione, che vorrebbe dire
+    // "server che si spegne"), così il task diventa Fallito e nel canale si legge il motivo.
+    async Task<string> AskLimitedAsync(AgentJob job, string prompt, AgentCall call, CancellationToken ct)
+    {
+        var timeout = limits.TimeoutFor(job.Agent);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(timeout);
+        try { return await runtime.AskAsync(job.Agent, prompt, limit.Token, call); }
+        catch (Exception) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            throw new TimeoutException(T("agent.timeout", job.Agent, Math.Round(timeout.TotalMinutes, 2)));
+        }
     }
 
     async Task HandleAsync(AgentJob job, CancellationToken ct)
@@ -198,7 +275,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         var request = job.MessageId is { } id ? await ws.MessageAsync(job.ChannelId, id)
             : (await ws.LatestMessagesAsync(job.ChannelId, 5)).LastOrDefault(m => m.Text.Contains('@' + job.Agent, StringComparison.OrdinalIgnoreCase));
         var focus = request?.Text;
-        var reply = await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, focus, ThreadId: job.ParentId));
+        var reply = await AskLimitedAsync(job, prompt, new AgentCall(job.ChannelId, 0, focus, ThreadId: job.ParentId), ct);
         // Agente daemon che chiede un segreto: scheda cifrata per il suo computer; risponde chi l'ha menzionato.
         if (IsDaemon(job.Agent) && SecretRules.ParseMarker(reply) is { } asked)
         {
@@ -243,8 +320,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)),
                 await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
             startedAt = DateTimeOffset.UtcNow;
-            result = (await runtime.AskAsync(job.Agent, prompt, ct,
-                new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId))).Trim();
+            result = (await AskLimitedAsync(job, prompt,
+                new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId), ct)).Trim();
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

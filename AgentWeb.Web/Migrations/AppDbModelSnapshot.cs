@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130080744_DaemonSecrets";
+    public override string LastMigrationId => "20261209232936_AgentJobQueueAndRunTree";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -133,6 +133,55 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.ToTable("ActionCards");
             });
 
+        modelBuilder.Entity("AgentWeb.Web.AgentJobEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("integer");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("Depth")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<Guid?>("ParentRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("RootRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("StartedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int?>("TaskId")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("ThreadId")
+                    .HasColumnType("bigint");
+
+                b.HasKey("Id");
+
+                b.HasIndex("StartedAt", "Id");
+
+                b.ToTable("AgentJobs");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.AgentRunEntity", b =>
             {
                 var id = b.Property<long>("Id")
@@ -168,6 +217,15 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.Property<long>("OutputTokens")
                     .HasColumnType("bigint");
 
+                b.Property<Guid?>("ParentRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("RootRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("RunId")
+                    .HasColumnType("uuid");
+
                 b.Property<double>("Seconds")
                     .HasColumnType("double precision");
 
@@ -175,6 +233,8 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone");
 
                 b.HasKey("Id");
+
+                b.HasIndex("RootRunId");
 
                 b.HasIndex("StartedAt");
 
@@ -579,14 +639,14 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
                 b.HasIndex("ChannelId", "Id");
 
-                var rootsIndex = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
-                    .HasFilter("\"ParentId\" IS NULL");
-
-                NpgsqlIndexBuilderExtensions.IncludeProperties(rootsIndex, new[] { "Author", "Kind" });
-
                 b.HasIndex("ChannelId", "Author", "ClientId")
                     .IsUnique()
                     .HasFilter("\"ClientId\" IS NOT NULL");
+
+                var index0 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
+                    .HasFilter("\"ParentId\" IS NULL");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "Author", "Kind" });
 
                 b.ToTable("Messages");
             });

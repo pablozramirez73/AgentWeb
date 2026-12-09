@@ -44,6 +44,23 @@ Il file [`.mcp.json`](.mcp.json) nella root registra il server per Claude Code c
 - **Server non raggiungibile**: AgentWeb non è avviato (`dotnet run --project AgentWeb.Web`) oppure `AGENTWEB_MCP_URL` punta all'host sbagliato. Il path deve terminare con `/mcp`.
 - **Server duplicato**: se in passato hai usato il comando suggerito da web/CLI (`claude mcp add --transport http agentweb …`), avrai anche un server `agentweb` con gli stessi tool. Rimuovilo con `claude mcp remove agentweb` se usi `.mcp.json`.
 
+## Lavori degli agenti: coda, albero, limiti
+
+Fondamenta dell'orchestratore (fase 1). Codice in `AgentWeb.Web/AgentQueue.cs`, `AgentWorker.cs`, `AgentActivity.cs`, `AgentLimits.cs`; test in `AgentWeb.Tests/Phase14OrchestrationFoundationTests.cs`.
+
+- **Coda persistente**: ogni lavoro (risposta a una @menzione, task, ripresa dopo una scheda) è una riga di `AgentJobs` in Postgres, tolta solo a lavoro finito. Un riavvio o un deploy non perde nulla: all'avvio i job "in corso" tornano in attesa. Un job interrotto da un crash per 3 volte si abbandona (il suo task risulta fallito). Pensata per una sola istanza del server.
+- **Albero delle esecuzioni**: in `AgentRuns` ogni lavoro ha `RunId`, `ParentRunId` e `RootRunId`. Una delega (`ask_agent`) e un lavoro messo in coda da un agente (menzione, task creato con uno strumento) sono figli di chi li ha avviati.
+- **Limiti per lavoro**, dalla scheda dell'agente in Impostazioni (0 = default del server):
+
+| Chiave | Default | Cosa fa |
+|---|---|---|
+| `Agents:TimeoutMinutes` | `30` | tempo massimo di un lavoro, deleghe comprese; oltre, il lavoro si ferma e il task risulta fallito (`0` = nessun limite) |
+| `Agents:TokenBudget` | `0` | token massimi di un lavoro, deleghe comprese (`0` = nessun limite); controllati prima di ogni chiamata al modello |
+| `Agents:QueueCapacity` | `5000` | job in attesa o in corso; oltre, la richiesta si rifiuta e nel canale si spiega perché |
+| `Agents:MaxParallel` | numero di core | job eseguiti insieme |
+
+Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo.
+
 ## Training RL di agenti esterni (Lightning)
 
 Gateway compatibile con il server di [Agent Lightning](https://github.com/microsoft/agent-lightning) (Microsoft, MIT), allineato al codice originale al commit `6d7f272` (v1.0.3). È una reimplementazione in ASP.NET Core dal contratto HTTP: nessun codice copiato, nessuna affiliazione con Microsoft.

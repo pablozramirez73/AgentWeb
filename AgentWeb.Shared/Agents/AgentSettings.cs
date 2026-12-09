@@ -15,6 +15,9 @@ public sealed class LocalAgentConfig
     public string PublicDescription { get; set; } = "";
     public string Protocol { get; set; } = AgentProtocols.Internal;
     public LlmProviderConfig Llm { get; set; } = new();
+    // Limiti di ogni suo lavoro (AgentWeb.Web/AgentLimits): minuti e token massimi, deleghe comprese. 0 = default del server.
+    public int TimeoutMinutes { get; set; }
+    public long TokenBudget { get; set; }
     // Strumenti consentiti: gruppi nativi (AgentTools) e server MCP come "mcp:<nome>". null = impostazioni precedenti (vedi Normalize).
     public List<string>? Tools { get; set; }
 
@@ -201,6 +204,8 @@ public sealed partial class AgentSettings
                 errors.Add(T("val.apiKey", a.Name));
             if (string.IsNullOrWhiteSpace(p.DefaultModel)) errors.Add(T("val.model", a.Name));
             if (AgentProtocols.All.All(x => x.Value != a.Protocol)) errors.Add(T("val.protocol", a.Name, a.Protocol));
+            if (a.TimeoutMinutes is < 0 or > MaxTimeoutMinutes) errors.Add(T("val.timeout", a.Name, MaxTimeoutMinutes));
+            if (a.TokenBudget < 0) errors.Add(T("val.tokenBudget", a.Name));
             foreach (var t in a.Tools ?? [])
             {
                 if (t.StartsWith(AgentTools.McpPrefix) ? McpServers.All(m => !m.Name.Equals(t[AgentTools.McpPrefix.Length..], StringComparison.OrdinalIgnoreCase))
@@ -246,6 +251,8 @@ public sealed partial class AgentSettings
             errors.Add(T("val.url", "A2A", a.Name));
         return errors;
     }
+
+    public const int MaxTimeoutMinutes = 24 * 60;
 
     public static IEnumerable<string> HeaderLines(string headers) =>
         headers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

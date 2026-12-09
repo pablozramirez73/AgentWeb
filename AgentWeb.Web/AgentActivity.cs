@@ -4,6 +4,8 @@ using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 
+using static AgentWeb.Shared.Lang;
+
 namespace AgentWeb.Web;
 
 // Cosa stanno facendo gli agenti: lavori in corso e ultimi completati (pagina Attività), più la telemetria
@@ -27,25 +29,47 @@ public sealed class AgentActivity
     readonly IDbContextFactory<AppDb> dbf;
     readonly ILogger<AgentActivity> log;
 
-    public AgentActivity(IDbContextFactory<AppDb> dbf, ILogger<AgentActivity> log)
+    readonly AgentLimits limits;
+
+    public AgentActivity(IDbContextFactory<AppDb> dbf, AgentLimits limits, ILogger<AgentActivity> log)
     {
-        this.dbf = dbf; this.log = log;
+        this.dbf = dbf; this.limits = limits; this.log = log;
         Meter.CreateObservableGauge("agentweb.agent.running", () => running.Count, description: "Lavori degli agenti in corso");
     }
 
-    // Token del lavoro in corso: UsageChatClient ci somma ogni risposta del modello fatta dentro TrackAsync (anche dagli strumenti).
-    public sealed class Usage
+    // Il lavoro in corso: identità nell'albero delle esecuzioni e token. UsageChatClient ci somma ogni risposta del modello fatta
+    // dentro TrackAsync (anche dagli strumenti) e prima di ogni chiamata controlla il budget.
+    // Albero in processo: una delega (ask_agent) è un lavoro figlio con Parent; i suoi token contano anche nel "sottoalbero" di
+    // ogni antenato, così il budget di un agente copre anche il lavoro che ha delegato. I job messi in coda da un agente
+    // (menzioni, task) sono lavori a sé: collegati nell'albero (ParentRunId), con il budget del loro agente.
+    public sealed class Usage(Guid runId, Guid rootId, string agent, long budget, Usage? parent)
     {
-        long input, output;
+        long input, output, subtree;
+        public Guid RunId => runId;
+        public Guid RootId => rootId;
+        public string Agent => agent;
+        public long Budget => budget; // token massimi, deleghe comprese; 0 = nessun limite
+        public Usage? Parent => parent;
         public long Input => Interlocked.Read(ref input);
         public long Output => Interlocked.Read(ref output);
+        public long Subtree => Interlocked.Read(ref subtree);
         public string? Model { get; set; }
+
         public void Add(UsageDetails? d, string model)
         {
             if (d is null) return;
-            Interlocked.Add(ref input, d.InputTokenCount ?? 0);
-            Interlocked.Add(ref output, d.OutputTokenCount ?? 0);
+            var (i, o) = (d.InputTokenCount ?? 0, d.OutputTokenCount ?? 0);
+            Interlocked.Add(ref input, i);
+            Interlocked.Add(ref output, o);
+            for (var u = this; u is not null; u = u.Parent) Interlocked.Add(ref u.subtree, i + o);
             Model = model;
+        }
+
+        // Prima di una chiamata al modello: se questo lavoro o un suo antenato ha finito il budget, ci si ferma.
+        public void EnsureBudget()
+        {
+            for (var u = this; u is not null; u = u.Parent)
+                if (u.Budget > 0 && u.Subtree >= u.Budget) throw new TokenBudgetExceededException(u.Agent, u.Budget, u.Subtree);
         }
     }
     public static readonly AsyncLocal<Usage?> Current = new();
@@ -57,12 +81,18 @@ public sealed class AgentActivity
     {
         kind ??= job.TaskId is null ? "risposta" : "task";
         var run = new Run(Guid.NewGuid(), job.Agent, job.ChannelId, kind, DateTimeOffset.UtcNow);
+        // Padre: il lavoro in corso in questo flusso (delega) o quello che ha messo il job in coda.
+        var parent = Current.Value;
+        var parentRunId = parent?.RunId ?? job.ParentRunId;
+        var rootId = parent?.RootId ?? job.RootRunId ?? job.ParentRunId ?? run.Id;
         using var span = Source.StartActivity($"agent {kind}");
         span?.SetTag("agentweb.agent", job.Agent);
         span?.SetTag("agentweb.channel", job.ChannelId);
+        span?.SetTag("agentweb.run", run.Id);
+        span?.SetTag("agentweb.run.root", rootId);
         if (job.TaskId is { } t) span?.SetTag("agentweb.task", t);
         running[run.Id] = run;
-        var usage = Current.Value = new Usage();
+        var usage = Current.Value = new Usage(run.Id, rootId, job.Agent, limits.TokenBudgetFor(job.Agent), parent);
         var watch = Stopwatch.StartNew();
         string? error = null;
         var cancelled = false;
@@ -80,7 +110,7 @@ public sealed class AgentActivity
             var seconds = watch.Elapsed.TotalSeconds;
             if (!cancelled)
             {
-                await SaveAsync(run, seconds, error, usage);
+                await SaveAsync(run, parentRunId, rootId, seconds, error, usage);
                 recent.Enqueue(run with { Seconds = seconds, Error = error });
                 while (recent.Count > Keep) recent.TryDequeue(out _);
             }
@@ -91,13 +121,14 @@ public sealed class AgentActivity
     }
 
     // Lo storico non deve mai far fallire il lavoro: un errore di salvataggio finisce nel log.
-    async Task SaveAsync(Run run, double seconds, string? error, Usage usage)
+    async Task SaveAsync(Run run, Guid? parentRunId, Guid rootId, double seconds, string? error, Usage usage)
     {
         try
         {
             await using var db = await dbf.CreateDbContextAsync();
             db.AgentRuns.Add(new AgentRunEntity
             {
+                RunId = run.Id, ParentRunId = parentRunId, RootRunId = rootId,
                 Agent = run.Agent, ChannelId = run.ChannelId, Kind = run.Kind, StartedAt = run.StartedAt, Seconds = seconds,
                 Error = error is { Length: > 2000 } ? error[..2000] : error, Model = usage.Model, InputTokens = usage.Input, OutputTokens = usage.Output,
             });
@@ -109,3 +140,7 @@ public sealed class AgentActivity
     public (List<Run> Running, List<Run> Recent) Snapshot() =>
         (running.Values.OrderBy(r => r.StartedAt).ToList(), recent.Reverse().ToList());
 }
+
+// Budget di token di un lavoro finito: il lavoro si ferma con un errore leggibile (nel canale e nel task).
+public sealed class TokenBudgetExceededException(string agent, long budget, long used)
+    : InvalidOperationException(T("agent.budgetExceeded", agent, used, budget));

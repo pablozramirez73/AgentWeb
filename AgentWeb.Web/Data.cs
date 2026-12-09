@@ -201,10 +201,33 @@ public sealed class ActionCardEntity
     public DateTimeOffset? DeliveredAt { get; set; }
 }
 
+// Coda persistente dei lavori degli agenti (AgentQueue): una riga per job in attesa o in corso, cancellata quando il job
+// finisce (lo storico resta in AgentRuns). Riavvii e deploy non perdono il lavoro: all'avvio i job "in corso" tornano in attesa.
+public sealed class AgentJobEntity
+{
+    public long Id { get; set; }
+    public int ChannelId { get; set; }
+    public string Agent { get; set; } = "";
+    public int? TaskId { get; set; }
+    public int Depth { get; set; }
+    public long? ThreadId { get; set; }   // risponde in quel thread (AgentJob.ParentId)
+    public long? MessageId { get; set; }  // il messaggio che l'ha attivato
+    public Guid? ParentRunId { get; set; } // esecuzione che l'ha messo in coda (un agente al lavoro), null se l'ha chiesto una persona
+    public Guid? RootRunId { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? StartedAt { get; set; } // null = in attesa
+    public int Attempts { get; set; }      // prese: oltre AgentQueue.MaxAttempts (es. un job che fa cadere il server) si abbandona
+}
+
 // Storico dei lavori degli agenti (pagina Statistiche): durata, esito e token usati. Token a 0 quando il provider non li riporta (es. daemon).
+// Albero: RunId del lavoro, ParentRunId di chi l'ha avviato (delega, menzione o task creati da un agente), RootRunId del primo.
+// Null nelle righe salvate prima dell'albero.
 public sealed class AgentRunEntity
 {
     public long Id { get; set; }
+    public Guid? RunId { get; set; }
+    public Guid? ParentRunId { get; set; }
+    public Guid? RootRunId { get; set; }
     public string Agent { get; set; } = "";
     public int ChannelId { get; set; }
     public string Kind { get; set; } = "";
@@ -256,6 +279,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<PushDeviceEntity> PushDevices => Set<PushDeviceEntity>();
     public DbSet<ChannelNotifyEntity> ChannelNotify => Set<ChannelNotifyEntity>();
     public DbSet<AgentRunEntity> AgentRuns => Set<AgentRunEntity>();
+    public DbSet<AgentJobEntity> AgentJobs => Set<AgentJobEntity>();
     public DbSet<ActionCardEntity> ActionCards => Set<ActionCardEntity>();
     public DbSet<ReactionEntity> Reactions => Set<ReactionEntity>();
     public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
@@ -269,6 +293,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<AppUser>().Property(u => u.NotifyPrivate).HasDefaultValue(true);
         b.Entity<AppUser>().Property(u => u.NotifyTasks).HasDefaultValue(true);
         b.Entity<AgentRunEntity>().HasIndex(r => r.StartedAt);
+        b.Entity<AgentRunEntity>().HasIndex(r => r.RootRunId);
+        b.Entity<AgentJobEntity>().HasIndex(j => new { j.StartedAt, j.Id });
         b.Entity<AgentRunEntity>().Property(r => r.Agent).HasMaxLength(100);
         b.Entity<AgentRunEntity>().Property(r => r.Kind).HasMaxLength(20);
         b.Entity<AgentRunEntity>().Property(r => r.Model).HasMaxLength(200);
