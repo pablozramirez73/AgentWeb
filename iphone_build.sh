@@ -118,7 +118,8 @@ command -v xcodebuild >/dev/null || errore "Xcode non trovato"
 xcodebuild -version
 command -v dotnet >/dev/null || errore "dotnet non trovato"
 dotnet --version
-dotnet workload list | grep -q '^maui-ios' || errore "manca il workload maui-ios: dotnet workload install maui-ios"
+WORKLOADS="$(dotnet workload list)"   # in una variabile: con pipefail, grep -q darebbe SIGPIPE a dotnet
+grep -q '^maui-ios' <<<"$WORKLOADS" || errore "manca il workload maui-ios: dotnet workload install maui-ios"
 git log --oneline -1
 
 # ---------- 2. iPhone ----------
@@ -159,7 +160,8 @@ fi
 
 # ---------- 3. firma ----------
 passo "3. Firma"
-security find-identity -v -p codesigning | grep -q "Apple Development" || errore "nessuna identità 'Apple Development' nel portachiavi: accedi con il tuo Apple ID in Xcode → Settings → Accounts"
+IDENTITA="$(security find-identity -v -p codesigning)"
+grep -q "Apple Development" <<<"$IDENTITA" || errore "nessuna identità 'Apple Development' nel portachiavi: accedi con il tuo Apple ID in Xcode → Settings → Accounts"
 ADESSO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # Cerca un profilo valido per BUNDLE_ID (e per l'iPhone, se si installa): nome in TROVATO; annota un team in TEAM_VISTO.
 TEAM_VISTO=""
@@ -175,7 +177,7 @@ cerca_profilo() {
       NOME="$(plutil -extract Name raw -o - "$P" 2>/dev/null || true)"
       APPID="$(plutil -extract Entitlements.application-identifier raw -o - "$P" 2>/dev/null || true)"
       SCADE="$(plutil -extract ExpirationDate raw -o - "$P" 2>/dev/null || true)"
-      [[ -n "$TEAM_VISTO" ]] || TEAM_VISTO="$(plutil -extract TeamIdentifier.0 raw -o - "$P" 2>/dev/null || true)"
+      TEAM_P="$(plutil -extract TeamIdentifier.0 raw -o - "$P" 2>/dev/null || true)"
       HA_DEVICE=1
       if [[ $INSTALL -eq 1 ]]; then
         # Prima in una variabile: con pipefail, grep -q che esce al primo risultato darebbe SIGPIPE a plutil.
@@ -185,6 +187,7 @@ cerca_profilo() {
       rm -f "$P"
       # application-identifier = <TEAMID>.<bundle id> (o <TEAMID>.* per un profilo jolly)
       case "${APPID#*.}" in "$BUNDLE_ID"|"*") ;; *) continue ;; esac
+      [[ -n "$TEAM_VISTO" ]] || TEAM_VISTO="$TEAM_P"   # solo da un profilo per questa app
       if [[ "$SCADE" < "$ADESSO" ]]; then log "profilo scaduto il $SCADE: $NOME"; continue; fi
       if [[ $HA_DEVICE -eq 0 ]]; then log "profilo senza questo iPhone: $NOME"; continue; fi
       TROVATO="$NOME"; log "profilo valido: $NOME (scade $SCADE)"; return 0

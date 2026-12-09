@@ -116,6 +116,7 @@ public sealed class WebShellTests : IAsyncLifetime
         Assert.Contains("--highlight: #F5C84B", css);   // giallo dell'accento nel tema scuro
         Assert.Contains("--ink: #8A6400", css);          // tema chiaro: testo e icone in giallo scuro (WCAG AA), mai il giallo vivo
         Assert.Contains(".details-tab.active", css);
+        Assert.Contains(".composer.composer-box:focus-within { border-color: var(--ink);", css); // focus visibile anche nel chiaro
         Assert.Contains(".panel-auto", css);
         Assert.Contains(".focus-mode", css);
     }
