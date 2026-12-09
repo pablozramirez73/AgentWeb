@@ -5,7 +5,8 @@
    (barra in alto, binario di icone, elenco canali e DM, conversazione, pannello di dettaglio a destra).
    L'app MAUI non carica questo file e resta sul suo layout da telefono (ios.css).
    Contrasti (WCAG): testo ≥ 13:1 sullo sfondo, --muted ≥ 4.5:1 su sfondo, cornice ed elenco in entrambi i temi,
-   testo scuro sul giallo 12:1. Nel tema chiaro il giallo è solo riempimento; i link usano --link.
+   testo scuro sul giallo ≥ 10:1. Nel tema chiaro il giallo vivo (--highlight) è solo riempimento;
+   testo, icone e link usano --ink / --link, giallo scuro ≥ 4.5:1 su sfondo e cornice.
    ========================================================================== */
 
 :root {
@@ -23,9 +24,9 @@
     --text-2: #333333;
     --muted: #666460;
 
-    --ink: #F2C230;                /* giallo limone: riempimenti con testo scuro */
-    --ink-hover: #E5B31B;
-    --ink-contrast: #1A1A1A;
+    --ink: #8A6400;                /* testo, icone e link: giallo scuro (5.4:1 sul bianco); il giallo vivo è --highlight */
+    --ink-hover: #6B4E00;
+    --ink-contrast: #FFFFFF;
     --accent-2: #2F9BE0;           /* punto dei non letti */
     --ink-soft: #FBF3D9;
     --link: #8A6400;
@@ -152,9 +153,9 @@ html, body { background: var(--bg); }
     --bs-btn-bg: var(--highlight);
     --bs-btn-border-color: color-mix(in srgb, var(--on-highlight) 60%, transparent);
     --bs-btn-color: var(--on-highlight);
-    --bs-btn-hover-bg: var(--ink-hover);
+    --bs-btn-hover-bg: color-mix(in srgb, var(--highlight) 88%, var(--on-highlight));
     --bs-btn-hover-color: var(--on-highlight);
-    --bs-btn-active-bg: var(--ink-hover);
+    --bs-btn-active-bg: color-mix(in srgb, var(--highlight) 80%, var(--on-highlight));
     --bs-btn-disabled-bg: var(--surface-3);
     --bs-btn-disabled-color: var(--muted);
     --bs-btn-disabled-border-color: transparent;

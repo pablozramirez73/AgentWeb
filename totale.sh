@@ -132,6 +132,8 @@ echo "\$ git status --short"; git status --short
 if [[ $SOLO_DEPLOY -eq 0 ]]; then
   # ---------- 2. commit ----------
   passo "2. Commit"
+  # Le esclusioni di git add valgono solo per i file da aggiungere: toglie dall'indice quelli già in stage.
+  esegui git reset -q -- video.mp4 '*.bak' .openqodex/reviews
   if [[ $NUOVI -eq 1 ]]; then esegui git add -A -- . "${ESCLUSI[@]}"; else esegui git add -u -- . "${ESCLUSI[@]}"; fi
   NON_TRACCIATI="$(git ls-files --others --exclude-standard)"
   [[ -n "$NON_TRACCIATI" ]] && { log "file non tracciati NON inclusi (usa git add o --nuovi):"; echo "$NON_TRACCIATI" | sed 's/^/    /'; }

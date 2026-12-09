@@ -95,6 +95,7 @@ public sealed class WebShellTests : IAsyncLifetime
         Assert.Contains("class=\"composer-tools\"", html);
         Assert.Contains("Ancora nessun messaggio", html);  // solo il messaggio di sistema "ha creato il canale"
         Assert.Contains("panel-auto", html);              // aperto in automatico sugli schermi larghi (web.css)
+        Assert.Contains("@Agente per coinvolgere un agente", html); // il sito spiega le menzioni nel segnaposto
     }
 
     [Fact]
@@ -113,6 +114,7 @@ public sealed class WebShellTests : IAsyncLifetime
     {
         var css = await browser.GetStringAsync("/_content/AgentWeb.Shared/web.css");
         Assert.Contains("--highlight: #F5C84B", css);   // giallo dell'accento nel tema scuro
+        Assert.Contains("--ink: #8A6400", css);          // tema chiaro: testo e icone in giallo scuro (WCAG AA), mai il giallo vivo
         Assert.Contains(".details-tab.active", css);
         Assert.Contains(".panel-auto", css);
         Assert.Contains(".focus-mode", css);
