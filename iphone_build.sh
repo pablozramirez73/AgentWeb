@@ -118,7 +118,7 @@ command -v xcodebuild >/dev/null || errore "Xcode non trovato"
 xcodebuild -version
 command -v dotnet >/dev/null || errore "dotnet non trovato"
 dotnet --version
-WORKLOADS="$(dotnet workload list)"   # in una variabile: con pipefail, grep -q darebbe SIGPIPE a dotnet
+WORKLOADS="$(dotnet workload list || true)"   # in una variabile: con pipefail, grep -q darebbe SIGPIPE a dotnet
 grep -q '^maui-ios' <<<"$WORKLOADS" || errore "manca il workload maui-ios: dotnet workload install maui-ios"
 git log --oneline -1
 
@@ -160,14 +160,14 @@ fi
 
 # ---------- 3. firma ----------
 passo "3. Firma"
-IDENTITA="$(security find-identity -v -p codesigning)"
+IDENTITA="$(security find-identity -v -p codesigning || true)"
 grep -q "Apple Development" <<<"$IDENTITA" || errore "nessuna identità 'Apple Development' nel portachiavi: accedi con il tuo Apple ID in Xcode → Settings → Accounts"
 ADESSO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # Cerca un profilo valido per BUNDLE_ID (e per l'iPhone, se si installa): nome in TROVATO; annota un team in TEAM_VISTO.
 TEAM_VISTO=""
 cerca_profilo() {
   TROVATO=""
-  local DIR F P NOME APPID SCADE HA_DEVICE
+  local DIR F P NOME APPID SCADE HA_DEVICE TEAM_P DISPOSITIVI
   for DIR in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
     [[ -d "$DIR" ]] || continue
     for F in "$DIR"/*.mobileprovision; do
