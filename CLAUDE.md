@@ -19,6 +19,7 @@ dotnet test AgentWeb.Tests/AgentWeb.Tests.csproj --filter "FullyQualifiedName~Li
 - Nel container cloud l'SDK .NET 11 può non essere scaricabile (proxy): in quel caso dichiaralo e non affermare che build/test passano.
 
 - Build dell'app MAUI iOS: skill `ios-build`.
+- Build dell'app MAUI Android: skill `android-build` (script `android_build.sh`).
 
 ## Server MCP
 
