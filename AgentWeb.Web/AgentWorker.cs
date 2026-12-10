@@ -245,8 +245,13 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             if (j.TaskId is { } taskId) await ws.FinishTaskAsync(taskId, WorkStatus.Failed, reason);
             await ws.PostAsync(j.ChannelId, "Sistema", AuthorKind.System, T("agent.couldNotAnswer", j.Agent, reason), WorkspaceStore.NoMentions, parentId: j.ThreadId);
         }
-        catch (Exception ex) { log.LogWarning(ex, "Job abbandonato {Job} non riportato nel canale {Channel}", j.Id, j.ChannelId); } // es. canale eliminato
-        await queue.DropAsync(j.Id); // dopo l'avviso: se fallisce, al prossimo tentativo di ripresa lo si riporta di nuovo
+        // Errore passeggero del DB: si esce senza toglierlo, la ripresa riprova e l'avviso non va perso.
+        // Altri errori (es. canale eliminato): l'avviso non si potrà mai dare, il job si toglie comunque.
+        catch (Exception ex) when (ex.GetBaseException() is not (Npgsql.NpgsqlException { IsTransient: true } or TimeoutException))
+        {
+            log.LogWarning(ex, "Job abbandonato {Job} non riportato nel canale {Channel}", j.Id, j.ChannelId);
+        }
+        await queue.DropAsync(j.Id);
     }
 
     // Task "Da fare" di un agente senza job: rifiutati a coda piena (si riprova quando la coda si svuota) o di prima della coda.

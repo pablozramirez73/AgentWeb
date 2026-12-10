@@ -42,7 +42,7 @@ public sealed class AgentSettingsStore(IWebHostEnvironment env, IConfiguration c
 
     public void Save(AgentSettings settings)
     {
-        var errors = settings.Validate(AllowStdio, AllowExecute);
+        var errors = settings.ClearUnsupportedLimits().Validate(AllowStdio, AllowExecute);
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         lock (gate)
         {

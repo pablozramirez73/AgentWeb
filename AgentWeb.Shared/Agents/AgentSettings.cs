@@ -181,13 +181,18 @@ public sealed partial class AgentSettings
             a.Files ??= []; // agenti salvati prima dei diritti sui file, o file modificato a mano
             a.Tools ??= [.. AgentTools.Defaults, .. McpServers.Select(m => AgentTools.McpPrefix + m.Name)];
             if (AgentProtocols.All.All(p => p.Value != a.Protocol)) a.Protocol = AgentProtocols.Internal;
-            // Un daemon non riporta i token: un budget rimasto (es. agente passato a daemon, file scritto a mano) non vale e,
-            // tolto qui alla lettura, non blocca il salvataggio di tutte le impostazioni (Validate lo rifiuta solo se lo si imposta).
-            if (a.DaemonOwner is not null) a.TokenBudget = 0;
             a.Provider = null;
             a.Model = null;
         }
         Providers = null;
+        return ClearUnsupportedLimits();
+    }
+
+    // Un daemon non riporta i token: un budget non si potrebbe rispettare. Si toglie alla lettura e al salvataggio
+    // (es. agente passato a daemon con un budget già scritto), invece di bloccare il salvataggio di tutte le impostazioni.
+    public AgentSettings ClearUnsupportedLimits()
+    {
+        foreach (var a in LocalAgents.Where(a => a.DaemonOwner is not null)) a.TokenBudget = 0;
         return this;
     }
 
@@ -209,8 +214,6 @@ public sealed partial class AgentSettings
             if (AgentProtocols.All.All(x => x.Value != a.Protocol)) errors.Add(T("val.protocol", a.Name, a.Protocol));
             if (a.TimeoutMinutes is < 0 or > MaxTimeoutMinutes) errors.Add(T("val.timeout", a.Name, MaxTimeoutMinutes));
             if (a.TokenBudget < 0) errors.Add(T("val.tokenBudget", a.Name));
-            // Il daemon non riporta i token (risponde con il solo testo): un budget non si potrebbe rispettare.
-            if (a.TokenBudget > 0 && a.DaemonOwner is not null) errors.Add(T("val.tokenBudgetDaemon", a.Name));
             foreach (var t in a.Tools ?? [])
             {
                 if (t.StartsWith(AgentTools.McpPrefix) ? McpServers.All(m => !m.Name.Equals(t[AgentTools.McpPrefix.Length..], StringComparison.OrdinalIgnoreCase))

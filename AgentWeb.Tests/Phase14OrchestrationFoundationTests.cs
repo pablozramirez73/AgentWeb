@@ -249,12 +249,12 @@ public sealed class Phase14OrchestrationFoundationTests
         s.LocalAgents[0].TokenBudget = 50_000;
         Assert.Empty(s.Validate(allowStdio: false));
 
-        // Un daemon non riporta i token: niente budget, solo il tempo massimo.
+        // Un daemon non riporta i token: il budget si azzera (alla lettura e al salvataggio) invece di bloccare il salvataggio.
         s.LocalAgents[0].Llm = new() { Kind = LlmKinds.Daemon, Url = "bob@test.it", DefaultModel = "claude" };
-        Assert.Contains(s.Validate(allowStdio: false), e => e.Contains("daemon"));
-        // Un budget rimasto su un daemon (es. file scritto a mano) si toglie alla lettura: non blocca il salvataggio del resto.
         s.Normalize("http://localhost:11434", "m");
         Assert.Equal(0, s.LocalAgents[0].TokenBudget);
-        Assert.Empty(s.Validate(allowStdio: false));
+        s.LocalAgents[0].TokenBudget = 50_000;
+        Assert.Empty(s.ClearUnsupportedLimits().Validate(allowStdio: false));
+        Assert.Equal(0, s.LocalAgents[0].TokenBudget);
     }
 }
