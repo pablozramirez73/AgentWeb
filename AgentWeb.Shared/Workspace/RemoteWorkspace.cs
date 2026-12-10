@@ -467,6 +467,21 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
     public Task<List<ActionCardDto>> GetCardsAsync(int channelId) => GetAsync<List<ActionCardDto>>($"api/workspace/channels/{channelId}/cards");
     public Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer) => PostAsync<ActionCardDto>($"api/workspace/cards/{cardId}/answer", answer);
     public Task<List<string>> GetAgentsAsync() => GetAsync<List<string>>("api/workspace/agents");
+    public Task<List<FlowDto>> GetFlowsAsync() => GetAsync<List<FlowDto>>("api/workspace/flows");
+    public async Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow)
+    {
+        if (id is null) return await PostAsync<FlowDto>("api/workspace/flows", flow);
+        using var r = await http.PutAsJsonAsync($"api/workspace/flows/{id}", flow);
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+        return (await r.Content.ReadFromJsonAsync<FlowDto>())!;
+    }
+    public async Task DeleteFlowAsync(int id)
+    {
+        using var r = await http.DeleteAsync($"api/workspace/flows/{id}");
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+    }
+    public Task<TaskDto> RunFlowAsync(int id, RunFlowRequest run) => PostAsync<TaskDto>($"api/workspace/flows/{id}/run", run);
+    public Task<List<RunNodeDto>> GetRunTreesAsync(int roots = 30) => GetAsync<List<RunNodeDto>>($"api/workspace/runs?roots={roots}");
     public Task<Dictionary<string, string>> GetAgentIconsAsync() => GetAsync<Dictionary<string, string>>("api/workspace/agents/icons");
 
     async Task<T> GetAsync<T>(string url)

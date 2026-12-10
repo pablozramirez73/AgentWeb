@@ -14,7 +14,7 @@ namespace AgentWeb.Web;
 
 // Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender delle pagine WebAssembly).
 // Gli eventi passano dallo stesso filtro dell'hub: canale osservato + ChannelVisibility.
-public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity) : IWorkspaceClient, IDisposable
+public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, FlowStore flows) : IWorkspaceClient, IDisposable
 {
     bool started;
     int? watched;
@@ -78,6 +78,11 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public Task<string> WhoAmIAsync() => UserAsync();
     public async Task<ActivityDto> GetActivityAsync() => await store.GetActivityAsync(await UserAsync(), activity);
     public async Task<StatsDto> GetStatsAsync(int days) => await store.GetStatsAsync(await UserAsync(), days);
+    public async Task<List<FlowDto>> GetFlowsAsync() { await UserAsync(); return await flows.ListAsync(); }
+    public async Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow) => await flows.SaveAsync(id, flow, await UserAsync());
+    public async Task DeleteFlowAsync(int id) { await UserAsync(); await flows.DeleteAsync(id); }
+    public async Task<TaskDto> RunFlowAsync(int id, RunFlowRequest run) => await store.StartFlowAsync(run.ChannelId, await UserAsync(), await flows.GetAsync(id), run.Input);
+    public async Task<List<RunNodeDto>> GetRunTreesAsync(int roots = 30) => await store.GetRunTreesAsync(await UserAsync(), roots);
     public async Task<AgentLogDto> GetAgentLogAsync(string agent, int days) => await store.GetAgentLogAsync(await UserAsync(), agent, days);
     public async Task<List<FeedItemDto>> GetFeedAsync() => await store.GetFeedAsync(await UserAsync());
     public async Task<List<MessageDto>> GetThreadAsync(int channelId, long rootId) => await store.GetThreadAsync(channelId, await UserAsync(), rootId);

@@ -19,6 +19,7 @@ public sealed class WebAssemblyRenderingTests
     [InlineData("/users")]
     [InlineData("/tasks")]
     [InlineData("/stats")]
+    [InlineData("/orchestrations")]
     public async Task Pages_PrerenderOnlyWebAssemblyComponents(string path)
     {
         using var app = new TestApp();

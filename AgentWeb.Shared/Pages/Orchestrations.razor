@@ -1,0 +1,420 @@
+@page "/orchestrations"
+@rendermode InteractiveWebAssembly
+@implements IDisposable
+@inject IWorkspaceClient Ws
+
+<PageTitle>@T("nav.orchestrations") · AgentWeb</PageTitle>
+
+@* Orchestrazioni: i piani in corso (task divisi in passi, con le approvazioni), i flussi riutilizzabili (editor e avvio)
+   e l'albero dei lavori recenti degli agenti (deleghe, passi, job messi in coda da un agente). Solo i canali che vedi. *@
+<div class="orch-page">
+    <header class="orch-head">
+        <h2>@T("nav.orchestrations")</h2>
+        <div class="seg" role="tablist" aria-label="@T("nav.orchestrations")">
+            @foreach (var (id, key) in Tabs)
+            {
+                <button role="tab" aria-selected="@(tab == id ? "true" : "false")" class="@(tab == id ? "on" : "")" @onclick="() => SelectAsync(id)">@T(key)</button>
+            }
+        </div>
+    </header>
+
+    @if ((error ?? loadError) is { } shownError) { <div class="alert alert-danger py-2" role="alert">@shownError</div> }
+    @if (notice is not null) { <div class="alert alert-success py-2" role="status">@notice</div> }
+
+    @if (loading) { <p class="text-muted">@T("common.loading")</p> }
+    else if (tab == "plans") { @Plans() }
+    else if (tab == "flows") { @Flows() }
+    else { @Runs() }
+</div>
+
+@code {
+    static readonly (string Id, string Key)[] Tabs = [("plans", "orch.plans"), ("flows", "orch.flows"), ("runs", "orch.runs")];
+
+    string tab = "plans";
+    bool loading = true;
+    string? error, loadError, notice; // error: dell'ultima azione; loadError: dell'ultimo caricamento
+    List<TaskDto> tasks = [];
+    List<ChannelDto> channels = [];
+    List<FlowDto> flows = [];
+    List<string> agents = [];
+    List<RunNodeDto> runs = [];
+    readonly CancellationTokenSource stop = new();
+
+    // Editor: null = chiuso; editingId null = flusso nuovo.
+    FlowForm? form;
+    int? editingId;
+    // Avvio di un flusso: quale, in che canale, con che testo.
+    FlowDto? starting;
+    int startChannel;
+    string startInput = "";
+    bool busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        loading = false;
+        if (!OperatingSystem.IsBrowser() && !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid()) return; // prerender: niente timer
+        _ = RefreshLoopAsync();
+    }
+
+    // Come la pagina Task: gli eventi arrivano solo per il canale osservato, qui si rilegge ogni 10 s (non mentre si modifica).
+    async Task RefreshLoopAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stop.Token))
+            {
+                if (form is not null || starting is not null || busy) continue;
+                await LoadAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    async Task SelectAsync(string id)
+    {
+        tab = id;
+        notice = error = null;
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        try
+        {
+            channels = await Ws.GetChannelsAsync();
+            switch (tab)
+            {
+                case "plans": tasks = await Ws.GetAllTasksAsync(); break;
+                case "flows": flows = await Ws.GetFlowsAsync(); agents = await Ws.GetAgentsAsync(); break;
+                default: runs = await Ws.GetRunTreesAsync(); break;
+            }
+            loadError = null;
+        }
+        catch (Exception ex) { loadError = ex.GetBaseException().Message; }
+    }
+
+    string ChannelName(int id) => channels.FirstOrDefault(c => c.Id == id) is { } c ? (c.With is { } w ? w.Split('@')[0] : "#" + c.Name) : $"#{id}";
+    static string Label(WorkStatus s) => s == WorkStatus.Backlog ? "Backlog" : T("task.status." + s);
+
+    // ---------- Piani ----------
+
+    RenderFragment Plans() => __builder =>
+    {
+        var children = tasks.Where(t => t.ParentTaskId is not null).ToLookup(t => t.ParentTaskId!.Value);
+        // Piani di primo livello: task con passi che non sono a loro volta un passo (quelli si vedono dentro il piano).
+        var roots = tasks.Where(t => children.Contains(t.Id) && (t.ParentTaskId is null || tasks.All(p => p.Id != t.ParentTaskId)))
+            .OrderBy(t => PlanRules.IsFinished(t.Status)).ThenByDescending(t => t.UpdatedAt).ToList();
+        if (roots.Count == 0)
+        {
+            <div class="orch-empty"><p>@T("orch.noPlans")</p><p class="text-muted">@T("orch.noPlans.help")</p></div>
+            return;
+        }
+        <div class="plan-list">
+            @foreach (var p in roots) { @PlanCard(p, children) }
+        </div>
+    };
+
+    RenderFragment PlanCard(TaskDto plan, ILookup<int, TaskDto> children) =>
+        @<article class="plan" @key="plan.Id">
+            <header class="plan-head">
+                <span class="sq st-@plan.Status" aria-hidden="true"></span>
+                <strong class="plan-title">@plan.Title</strong>
+                <span class="mono muted">#@plan.Id · @ChannelName(plan.ChannelId) · @Label(plan.Status)</span>
+                <a class="btn btn-outline-secondary btn-sm ms-auto" href="channels/@plan.ChannelId">@T("tasks.openChannel")</a>
+            </header>
+            @{ var steps = children[plan.Id].OrderBy(s => s.Id).ToList(); var done = steps.Count(s => s.Status == WorkStatus.Done); }
+            <div class="plan-progress" role="progressbar" aria-valuemin="0" aria-valuemax="@steps.Count" aria-valuenow="@done" aria-label="@T("orch.progress", done, steps.Count)">
+                @foreach (var s in steps) { <span class="seg-step st-bg-@s.Status" title="#@s.Id @Label(s.Status)"></span> }
+            </div>
+            <ol class="steps">
+                @foreach (var s in steps)
+                {
+                    <li class="step" @key="s.Id">
+                        <span class="sq st-@s.Status" aria-hidden="true"></span>
+                        <div class="step-body">
+                            <div><span class="mono muted">#@s.Id</span> @s.Title <span class="muted">→ @(s.Assignee ?? T("ch.unassigned"))</span></div>
+                            <div class="step-meta muted">
+                                @Label(s.Status)
+                                @if (s.DependsOn is { Count: > 0 } deps) { <text> · @T("tasks.after"): @string.Join(", ", deps.Select(d => "#" + d))</text> }
+                                @if (s.NeedsApproval) { <text> · @T("orch.approval")</text> }
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(s.Result) && s.Status is WorkStatus.Done or WorkStatus.Failed)
+                            {
+                                <details class="step-result"><summary>@T(s.Status == WorkStatus.Failed ? "tasks.error" : "tasks.result")</summary><MessageText Text="@s.Result" Class="msg-text" /></details>
+                            }
+                            @if (children.Contains(s.Id)) { <div class="sub-plan">@PlanCard(s, children)</div> }
+                        </div>
+                        @if (PlanUi.CanApprove(s, tasks))
+                        {
+                            <button class="btn btn-primary btn-sm" disabled="@busy" @onclick="() => ApproveAsync(s)">@T("tasks.approve")</button>
+                        }
+                    </li>
+                }
+            </ol>
+            @if (!string.IsNullOrWhiteSpace(plan.Result) && PlanRules.IsFinished(plan.Status))
+            {
+                <details class="step-result"><summary>@T("orch.finalResult")</summary><MessageText Text="@plan.Result" Class="msg-text" /></details>
+            }
+        </article>;
+
+    async Task ApproveAsync(TaskDto step)
+    {
+        busy = true;
+        try { await Ws.SetTaskStatusAsync(step.Id, WorkStatus.Todo); error = null; notice = T("orch.approved", step.Id); }
+        catch (Exception ex) { error = ex.GetBaseException().Message; return; }
+        finally { busy = false; }
+        await LoadAsync(); // solo dopo un'azione riuscita: un errore resta visibile
+    }
+
+    // ---------- Flussi ----------
+
+    sealed class StepForm
+    {
+        public string Title = "", Description = "", Assignee = "";
+        public HashSet<int> After = [];
+        public bool Approval;
+    }
+
+    sealed class FlowForm
+    {
+        public string Name = "", Description = "";
+        public List<StepForm> Steps = [new()];
+    }
+
+    RenderFragment Flows() => __builder =>
+    {
+        if (form is not null) { @Editor(form); return; }
+        <div class="orch-actions">
+            <button class="btn btn-primary" @onclick="() => { form = new FlowForm(); editingId = null; notice = null; }">@T("orch.newFlow")</button>
+        </div>
+        if (flows.Count == 0)
+        {
+            <div class="orch-empty"><p>@T("orch.noFlows")</p><p class="text-muted">@T("orch.noFlows.help")</p></div>
+            return;
+        }
+        <div class="flow-grid">
+            @foreach (var f in flows)
+            {
+                <article class="flow" @key="f.Id">
+                    <h3>@f.Name</h3>
+                    @if (!string.IsNullOrWhiteSpace(f.Description)) { <p class="muted">@f.Description</p> }
+                    <ol class="flow-steps">
+                        @foreach (var (s, i) in f.Steps.Select((s, i) => (s, i + 1)))
+                        {
+                            <li><span class="mono muted">@i.</span> @s.Title <span class="muted">→ @s.Assignee</span>
+                                @if (s.After is { Count: > 0 } a) { <span class="mono muted"> @T("plan.after", string.Join(", ", a))</span> }
+                                @if (s.Approval) { <span class="badge bg-warning-subtle">@T("orch.approval")</span> }
+                            </li>
+                        }
+                    </ol>
+                    @if (starting?.Id == f.Id) { @Starter(f) }
+                    else
+                    {
+                        <div class="flow-actions">
+                            <button class="btn btn-primary btn-sm" @onclick="() => OpenStarter(f)">@T("orch.run")</button>
+                            <button class="btn btn-outline-secondary btn-sm" @onclick="() => Edit(f)">@T("orch.edit")</button>
+                            <button class="btn btn-outline-danger btn-sm" disabled="@busy" @onclick="() => DeleteAsync(f)">@T("orch.delete")</button>
+                        </div>
+                    }
+                    <p class="mono muted flow-foot">@f.CreatedBy · @f.UpdatedAt.ToLocalTime().ToString("g")</p>
+                </article>
+            }
+        </div>
+    };
+
+    RenderFragment Editor(FlowForm f) =>
+        @<form class="flow-editor" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+            <h3>@T(editingId is null ? "orch.newFlow" : "orch.editFlow")</h3>
+            <div class="row g-2">
+                <div class="col-md-5"><label class="form-label" for="flow-name">@T("flow.name")</label>
+                    <input id="flow-name" class="form-control" maxlength="@PlanRules.MaxName" @bind="f.Name" required /></div>
+                <div class="col-md-7"><label class="form-label" for="flow-desc">@T("field.description")</label>
+                    <input id="flow-desc" class="form-control" maxlength="1000" @bind="f.Description" /></div>
+            </div>
+            <p class="form-text">@T("orch.inputHelp", PlanRules.InputPlaceholder)</p>
+            <ol class="edit-steps">
+                @for (var i = 0; i < f.Steps.Count; i++)
+                {
+                    var n = i + 1;
+                    var s = f.Steps[i];
+                    <li class="edit-step" @key="s">
+                        <div class="edit-step-head">
+                            <strong>@T("orch.step", n)</strong>
+                            <span class="ms-auto"></span>
+                            <button type="button" class="btn btn-icon btn-sm" disabled="@(i == 0)" aria-label="@T("orch.moveUp", n)" @onclick="() => Move(f, s, -1)">↑</button>
+                            <button type="button" class="btn btn-icon btn-sm" disabled="@(i == f.Steps.Count - 1)" aria-label="@T("orch.moveDown", n)" @onclick="() => Move(f, s, 1)">↓</button>
+                            <button type="button" class="btn btn-icon btn-sm" disabled="@(f.Steps.Count == 1)" aria-label="@T("orch.removeStep", n)" @onclick="() => Remove(f, s)">✕</button>
+                        </div>
+                        <div class="row g-2">
+                            <div class="col-md-7"><label class="form-label">@T("field.title")</label>
+                                <input class="form-control" maxlength="200" @bind="s.Title" required /></div>
+                            <div class="col-md-5"><label class="form-label">@T("field.agent")</label>
+                                <select class="form-select" @bind="s.Assignee" required>
+                                    <option value="">—</option>
+                                    @foreach (var a in agents.Union(s.Assignee.Length > 0 ? [s.Assignee] : [], StringComparer.OrdinalIgnoreCase)) { <option value="@a">@a</option> }
+                                </select></div>
+                            <div class="col-12"><label class="form-label">@T("field.description")</label>
+                                <textarea class="form-control" rows="2" maxlength="4000" @bind="s.Description"></textarea></div>
+                        </div>
+                        <div class="edit-step-foot">
+                            @if (i > 0)
+                            {
+                                <span class="muted">@T("orch.after")</span>
+                                @for (var d = 1; d < n; d++)
+                                {
+                                    var dep = d;
+                                    <label class="chip-check"><input type="checkbox" checked="@s.After.Contains(dep)" @onchange="e => Toggle(s.After, dep, e.Value is true)" /> @dep</label>
+                                }
+                            }
+                            <label class="chip-check ms-auto"><input type="checkbox" @bind="s.Approval" /> @T("orch.approval")</label>
+                        </div>
+                    </li>
+                }
+            </ol>
+            <div class="flow-actions">
+                <button type="button" class="btn btn-outline-secondary" disabled="@(f.Steps.Count >= PlanRules.MaxSteps)" @onclick="() => f.Steps.Add(new())">@T("orch.addStep")</button>
+                <span class="ms-auto"></span>
+                <button type="button" class="btn btn-outline-secondary" @onclick="() => form = null">@T("common.cancel")</button>
+                <button type="submit" class="btn btn-primary" disabled="@busy">@T("common.save")</button>
+            </div>
+        </form>;
+
+    static void Toggle(HashSet<int> set, int value, bool on) { if (on) set.Add(value); else set.Remove(value); }
+
+    // Spostare o togliere un passo rinumera i passi: le dipendenze seguono i passi, quelle verso un passo tolto o
+    // diventato successivo si perdono (un passo dipende solo da passi prima di lui).
+    static void Move(FlowForm f, StepForm s, int delta)
+    {
+        var order = f.Steps.ToList();
+        var i = order.IndexOf(s);
+        (order[i], order[i + delta]) = (order[i + delta], order[i]);
+        Renumber(f, order);
+    }
+
+    static void Remove(FlowForm f, StepForm s) => Renumber(f, f.Steps.Where(x => x != s).ToList());
+
+    static void Renumber(FlowForm f, List<StepForm> order)
+    {
+        var after = PlanUi.RemapAfter([.. f.Steps.Select(x => (IReadOnlyCollection<int>)x.After)], [.. order.Select(x => f.Steps.IndexOf(x))]);
+        f.Steps = order;
+        for (var i = 0; i < order.Count; i++) order[i].After = [.. after[i]];
+    }
+
+    void Edit(FlowDto f)
+    {
+        notice = null;
+        editingId = f.Id;
+        form = new FlowForm
+        {
+            Name = f.Name, Description = f.Description,
+            Steps = [.. f.Steps.Select(s => new StepForm { Title = s.Title, Description = s.Description, Assignee = s.Assignee, After = [.. s.After ?? []], Approval = s.Approval })],
+        };
+    }
+
+    async Task SaveAsync()
+    {
+        if (form is null) return;
+        var request = new SaveFlowRequest(form.Name, form.Description,
+            [.. form.Steps.Select(s => new PlanStepDto(s.Title, s.Description, s.Assignee, s.After.Count > 0 ? [.. s.After.Order()] : null, s.Approval))]);
+        // Stessi controlli del server, prima di mandarlo: errori subito, con i numeri dei passi.
+        if (PlanRules.ValidateFlow(request) is { Count: > 0 } errors) { error = string.Join(" ", errors); return; }
+        busy = true;
+        try
+        {
+            var saved = await Ws.SaveFlowAsync(editingId, request);
+            notice = T("orch.saved", saved.Name);
+            error = null;
+            form = null;
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; return; }
+        finally { busy = false; }
+        await LoadAsync(); // solo dopo un'azione riuscita: un errore resta visibile
+    }
+
+    async Task DeleteAsync(FlowDto f)
+    {
+        busy = true;
+        try { await Ws.DeleteFlowAsync(f.Id); notice = T("orch.deleted", f.Name); error = null; }
+        catch (Exception ex) { error = ex.GetBaseException().Message; return; }
+        finally { busy = false; }
+        await LoadAsync(); // solo dopo un'azione riuscita: un errore resta visibile
+    }
+
+    void OpenStarter(FlowDto f)
+    {
+        notice = null;
+        starting = f;
+        startInput = "";
+        startChannel = channels.FirstOrDefault(c => c.With is null)?.Id ?? channels.FirstOrDefault()?.Id ?? 0;
+    }
+
+    RenderFragment Starter(FlowDto f) =>
+        @<form class="flow-start" @onsubmit="StartAsync" @onsubmit:preventDefault>
+            <label class="form-label" for="start-ch-@f.Id">@T("orch.channel")</label>
+            <select id="start-ch-@f.Id" class="form-select" @bind="startChannel">
+                @foreach (var c in channels) { <option value="@c.Id">@ChannelName(c.Id)</option> }
+            </select>
+            <label class="form-label" for="start-in-@f.Id">@T("flow.input")</label>
+            <textarea id="start-in-@f.Id" class="form-control" rows="3" maxlength="@PlanRules.MaxInput" @bind="startInput" placeholder="@T("orch.inputPlaceholder")"></textarea>
+            <div class="flow-actions">
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => starting = null">@T("common.cancel")</button>
+                <button type="submit" class="btn btn-primary btn-sm" disabled="@(busy || startChannel == 0)">@T("orch.run")</button>
+            </div>
+        </form>;
+
+    async Task StartAsync()
+    {
+        if (starting is not { } f) return;
+        busy = true;
+        try
+        {
+            var root = await Ws.RunFlowAsync(f.Id, new RunFlowRequest(startChannel, startInput));
+            notice = T("orch.started", f.Name, root.Id);
+            error = null;
+            starting = null;
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    // ---------- Lavori ----------
+
+    RenderFragment Runs() => __builder =>
+    {
+        if (runs.Count == 0)
+        {
+            <div class="orch-empty"><p>@T("orch.noRuns")</p></div>
+            return;
+        }
+        var byParent = runs.Where(r => r.ParentRunId is not null).ToLookup(r => r.ParentRunId!.Value);
+        var roots = runs.Where(r => r.RunId == r.RootRunId).OrderByDescending(r => r.StartedAt).ToList();
+        var cut = runs.Where(r => r.TreeCut).Select(r => r.RootRunId).ToHashSet();
+        <div class="card-block run-list">
+            @foreach (var r in roots) { @RunRow(r, byParent, 0, cut.Contains(r.RootRunId)) }
+        </div>
+    };
+
+    // cut: l'albero è stato tagliato, quindi i token del sotto-albero possono essere di più (mostrati come "≥").
+    RenderFragment RunRow(RunNodeDto r, ILookup<Guid, RunNodeDto> byParent, int depth, bool cut) => __builder =>
+    {
+        var kids = byParent[r.RunId].OrderBy(k => k.StartedAt).ToList();
+        var tokens = Subtree(r, byParent);
+        <div class="run @(r.Error is null ? "" : "failed")" style="--depth: @depth" @key="r.RunId">
+            <span class="run-agent">@(depth > 0 ? "↳ " : "")@r.Agent</span>
+            <span class="mono muted">@r.Kind · @ChannelName(r.ChannelId)</span>
+            <span class="mono muted ms-auto">@r.StartedAt.ToLocalTime().ToString("g") · @r.Seconds.ToString("0.#") s</span>
+            <span class="mono num" title="@T("orch.tokensSubtree")">@(tokens == 0 ? "—" : (cut ? "≥ " : "") + tokens.ToString("N0"))</span>
+            @if (r.Error is { } e) { <div class="run-error mono">@e</div> }
+        </div>
+        @foreach (var k in kids) { @RunRow(k, byParent, Math.Min(depth + 1, 6), cut) }
+    };
+
+    // Token del lavoro e di tutto ciò che ha avviato (quello che il budget conta).
+    static long Subtree(RunNodeDto r, ILookup<Guid, RunNodeDto> byParent) =>
+        r.InputTokens + r.OutputTokens + byParent[r.RunId].Sum(k => Subtree(k, byParent));
+
+    public void Dispose() => stop.Cancel(); // senza Dispose: il ciclo di aggiornamento può ancora leggerne il token
+}

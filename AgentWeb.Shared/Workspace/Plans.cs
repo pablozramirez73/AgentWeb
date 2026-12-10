@@ -64,4 +64,15 @@ public static class PlanUi
     public static bool CanApprove(TaskDto t, IReadOnlyCollection<TaskDto> all) =>
         t is { Status: WorkStatus.Waiting, NeedsApproval: true }
         && (t.DependsOn ?? []).All(d => all.Any(x => x.Id == d && x.Status == WorkStatus.Done));
+
+    // Editor dei flussi, dopo aver spostato o tolto passi: after[k] = dipendenze (numeri da 1) del passo k di prima,
+    // order[i] = posizione di prima (da 0) del passo che ora è l'i-esimo. Le dipendenze seguono i passi; restano solo
+    // quelle verso passi che vengono ancora prima (un passo tolto o finito dopo non si aspetta).
+    public static List<List<int>> RemapAfter(IReadOnlyList<IReadOnlyCollection<int>> after, IReadOnlyList<int> order)
+    {
+        var now = new Dictionary<int, int>();
+        for (var i = 0; i < order.Count; i++) now[order[i]] = i;
+        return [.. order.Select((old, i) => (List<int>)[.. after[old]
+            .Select(n => now.TryGetValue(n - 1, out var j) ? j : -1).Where(j => j >= 0 && j < i).Select(j => j + 1).Distinct().Order()])];
+    }
 }

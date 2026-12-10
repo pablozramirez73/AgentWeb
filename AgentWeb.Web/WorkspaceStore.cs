@@ -139,6 +139,35 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             .OrderByDescending(f => f.Last.Id).ToList();
     }
 
+    // Albero dei lavori: gli ultimi `roots` lavori di partenza dei canali visibili e tutti i loro figli (deleghe, passi, job
+    // messi in coda da un agente), al più MaxRunsPerTree righe per albero: le prime per ora di partenza, così di ogni
+    // lavoro mostrato c'è anche chi l'ha avviato (parte prima di lui). I lavori fuori dai canali (A2A esposto, ChannelId 0) non si vedono qui.
+    public const int MaxRunsPerTree = RunTreeLimits.MaxPerTree;
+
+    public async Task<List<RunNodeDto>> GetRunTreesAsync(string user, int roots)
+    {
+        roots = Math.Clamp(roots, 1, 50);
+        await using var db = await dbf.CreateDbContextAsync();
+        var channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
+        var ids = channels.Keys.ToList();
+        var rootIds = await db.AgentRuns.AsNoTracking()
+            .Where(r => r.RunId != null && r.RunId == r.RootRunId && ids.Contains(r.ChannelId))
+            .OrderByDescending(r => r.StartedAt).Take(roots).Select(r => r.RunId!.Value).ToListAsync();
+        // Primi MaxRunsPerTree per albero (EF non traduce un Take per gruppo): row_number() in una sola query parametrizzata.
+        var runs = await db.AgentRuns.FromSql($"""
+            SELECT * FROM (
+                SELECT r.*, row_number() OVER (PARTITION BY r."RootRunId" ORDER BY r."StartedAt", r."Id") AS rn
+                FROM "AgentRuns" r
+                WHERE r."RunId" IS NOT NULL AND r."RootRunId" = ANY({rootIds.ToArray()}) AND r."ChannelId" = ANY({ids.ToArray()})
+            ) t WHERE t.rn <= {MaxRunsPerTree + 1}
+            """).AsNoTracking().ToListAsync();
+        // Una riga in più per albero dice se è stato tagliato; poi si tolgono quelle oltre il limite.
+        var cut = runs.GroupBy(r => r.RootRunId).Where(g => g.Count() > MaxRunsPerTree).Select(g => g.Key!.Value).ToHashSet();
+        runs = [.. runs.GroupBy(r => r.RootRunId).SelectMany(g => g.OrderBy(r => r.StartedAt).ThenBy(r => r.Id).Take(MaxRunsPerTree))];
+        return runs.Select(r => new RunNodeDto(r.RunId!.Value, r.ParentRunId, r.RootRunId!.Value, r.Agent, r.ChannelId, channels[r.ChannelId], r.Kind,
+            r.StartedAt, r.Seconds, r.Error, r.InputTokens, r.OutputTokens, cut.Contains(r.RootRunId!.Value))).ToList();
+    }
+
     // Ricerca full-text su tutti i canali visibili (stessa regola di ChannelVisibility), i più recenti per primi.
     // Attività visibile all'utente: lavori degli agenti e task aperti dei soli canali che vede (ChannelVisibility).
     public async Task<ActivityDto> GetActivityAsync(string user, AgentActivity activity)

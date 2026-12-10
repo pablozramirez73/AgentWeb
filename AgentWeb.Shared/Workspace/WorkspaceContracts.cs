@@ -33,6 +33,11 @@ public sealed record DayStatDto(DateOnly Day, int Runs, int Errors, long InputTo
 public sealed record AgentStatDto(string Agent, int Runs, int Errors, long InputTokens, long OutputTokens, double AvgSeconds, double MaxSeconds);
 public sealed record ModelStatDto(string Model, int Runs, long InputTokens, long OutputTokens);
 public sealed record StatusCountDto(WorkStatus Status, int Count);
+// Pagina Orchestrazioni → Lavori: un lavoro dell'albero (RootRunId = il lavoro da cui è partito tutto; ParentRunId = chi l'ha avviato).
+public static class RunTreeLimits { public const int MaxPerTree = 100; } // oltre, l'albero si taglia (i primi per ora di partenza)
+public sealed record RunNodeDto(Guid RunId, Guid? ParentRunId, Guid RootRunId, string Agent, int ChannelId, string Channel, string Kind,
+    DateTimeOffset StartedAt, double Seconds, string? Error, long InputTokens, long OutputTokens,
+    bool TreeCut = false); // l'albero aveva più di RunTreeLimits.MaxPerTree lavori: ne mancano alcuni
 public sealed record ActivityDto(List<AgentRunDto> Running, List<AgentRunDto> Recent, List<TaskDto> OpenTasks);
 // Statistiche → Agenti: un agente negli ultimi Days giorni, solo canali visibili, più recenti per primi (max 200 per elenco).
 // Messages: scritti da lui, che lo @menzionano o che gli delegano lavoro ("→ chiedo a <agente>:").
@@ -173,6 +178,12 @@ public interface IWorkspaceClient
     // ArgumentException se la risposta non è valida, la card è già risposta o scaduta; UnauthorizedAccessException se non tocca a te.
     Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer);
     Task<List<string>> GetAgentsAsync();
+    // Orchestrazioni: flussi riutilizzabili e albero dei lavori recenti (solo canali visibili).
+    Task<List<FlowDto>> GetFlowsAsync();
+    Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow); // id null = nuovo
+    Task DeleteFlowAsync(int id);
+    Task<TaskDto> RunFlowAsync(int id, RunFlowRequest run);    // il task del flusso
+    Task<List<RunNodeDto>> GetRunTreesAsync(int roots = 30);   // gli ultimi `roots` lavori di partenza con i figli (al più RunTreeLimits.MaxPerTree per albero)
     Task<Dictionary<string, string>> GetAgentIconsAsync(); // nome agente -> SVG quadrato (da mostrare solo come <img>)
 }
 

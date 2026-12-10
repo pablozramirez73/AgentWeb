@@ -88,6 +88,7 @@ public static class AgentApi
         });
         ws.MapGet("/feed", (WorkspaceStore s, ClaimsPrincipal u) => s.GetFeedAsync(User(u)));
         ws.MapGet("/activity", (WorkspaceStore s, AgentActivity a, ClaimsPrincipal u) => s.GetActivityAsync(User(u), a));
+        ws.MapGet("/runs", (int? roots, WorkspaceStore s, ClaimsPrincipal u) => s.GetRunTreesAsync(User(u), roots ?? 30));
         ws.MapGet("/stats", (int? days, WorkspaceStore s, ClaimsPrincipal u) => s.GetStatsAsync(User(u), days ?? 30));
         ws.MapGet("/agents/{agent}/log", (string agent, int? days, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetAgentLogAsync(User(u), agent, days ?? 7));

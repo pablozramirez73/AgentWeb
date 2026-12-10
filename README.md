@@ -76,6 +76,14 @@ La coda presuppone **una sola istanza** del server: all'avvio tutti i job "in co
   - Un agente può usarlo come piano del suo task (`list_flows`, `run_flow`).
   - Gli agenti dei passi devono essere nel canale; un flusso si rifiuta prima di creare qualsiasi task.
 
+## Orchestrazioni
+
+La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" dell'app) mostra solo i canali che vedi e ha tre schede:
+
+- **Piani**: i task divisi in passi, con l'avanzamento, gli stati, le dipendenze, i risultati e il pulsante *Approva* sui passi in attesa.
+- **Flussi**: editor dei flussi riutilizzabili (passi con agente, "dopo i passi", approvazione; `{input}` diventa il testo di partenza) e avvio in un canale.
+- **Lavori**: albero degli ultimi lavori degli agenti (deleghe, passi, job messi in coda da un agente), con durata, errori e token del sotto-albero. API: `GET /api/workspace/runs?roots=30`.
+
 ## A2A: agenti remoti ed esposti
 
 - **Agenti remoti** (Impostazioni → agenti A2A), da client:
