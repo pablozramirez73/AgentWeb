@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentWeb.Tests;
 
@@ -273,5 +274,48 @@ public sealed class Phase19AuditTeamTests
         Assert.Equal(messagesBefore, (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!.Count);
         Assert.Equal(before, await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json")));
         Assert.Empty((await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!);
+    }
+
+    // Leggi-modifica-scrivi sotto lo stesso lock: tante modifiche in parallelo, nessuna persa.
+    [Fact]
+    public async Task ParallelSettingsUpdates_LoseNothing()
+    {
+        await using var llm = await FakeLlm.StartAsync("ok");
+        using var app = AppFor(llm);
+        await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(Seed(llm)));
+        var store = app.Services.GetRequiredService<AgentWeb.Web.AgentSettingsStore>();
+
+        await Task.WhenAll(Enumerable.Range(0, 40).Select(i => Task.Run(() => store.Update(st =>
+        {
+            st.LocalAgents.Add(new() { Name = $"agente-{i}", Prompt = "p", Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = "m" } });
+            return true;
+        }))));
+
+        var names = Stored(app).LocalAgents.Select(a => a.Name).ToHashSet();
+        Assert.All(Enumerable.Range(0, 40), i => Assert.Contains($"agente-{i}", names));
+        Assert.Contains("Capo", names);
+    }
+
+    // Il primo audit mentre altri salvano le impostazioni: restano sia la squadra sia le modifiche degli altri.
+    [Fact]
+    public async Task FirstAudit_DuringOtherSettingsSaves_KeepsEveryonesChanges()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm);
+        var (alice, channel) = await WorldAsync(app, llm);
+        var store = app.Services.GetRequiredService<AgentWeb.Web.AgentSettingsStore>();
+
+        var others = Enumerable.Range(0, 20).Select(i => Task.Run(() => store.Update(st =>
+        {
+            st.LocalAgents.Add(new() { Name = $"altro-{i}", Prompt = "p", Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = "m" } });
+            return true;
+        }))).ToList();
+        var audit = StartAsync(alice, channel, "src/");
+        await Task.WhenAll(others);
+        Assert.Equal(HttpStatusCode.OK, (await audit).StatusCode);
+
+        var names = Stored(app).LocalAgents.Select(a => a.Name).ToHashSet();
+        Assert.All(Team, n => Assert.Contains(n, names));
+        Assert.All(Enumerable.Range(0, 20), i => Assert.Contains($"altro-{i}", names));
     }
 }

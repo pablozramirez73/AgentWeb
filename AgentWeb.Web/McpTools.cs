@@ -153,18 +153,21 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         [LDescription("mcp.create_agent.files")] string? files = null) => Run(async () =>
     {
         RequireAdmin("mcp.admin.createAgents");
-        var s = settings.Get();
-        var source = (like is null ? s.LocalAgents.FirstOrDefault(a => a.Enabled) : s.FindLocal(like.TrimStart('@')))
-            ?? throw new McpException(like is null ? T("mcp.err.noSourceAgent") : T("ws.agentNotFound", like));
         if (AgentProtocols.All.All(x => x.Value != protocol)) throw new McpException(T("mcp.err.protocol"));
-        var src = source.Llm;
-        s.LocalAgents.Add(new()
+        var rules = Rules(files ?? "");
+        LocalAgentConfig created = null!, source = null!;
+        UpdateSettings(s =>
         {
-            Name = name.Trim().TrimStart('@'), Prompt = purpose.Trim(), Protocol = protocol, Tools = [.. AgentTools.Defaults], Files = Rules(files ?? ""),
-            Llm = new() { Kind = src.Kind, Url = src.Url, ApiKey = src.ApiKey, DefaultModel = string.IsNullOrWhiteSpace(model) ? src.DefaultModel : model.Trim() },
+            source = (like is null ? s.LocalAgents.FirstOrDefault(a => a.Enabled) : s.FindLocal(like.TrimStart('@')))
+                ?? throw new McpException(like is null ? T("mcp.err.noSourceAgent") : T("ws.agentNotFound", like));
+            var src = source.Llm;
+            s.LocalAgents.Add(created = new()
+            {
+                Name = name.Trim().TrimStart('@'), Prompt = purpose.Trim(), Protocol = protocol, Tools = [.. AgentTools.Defaults], Files = rules,
+                Llm = new() { Kind = src.Kind, Url = src.Url, ApiKey = src.ApiKey, DefaultModel = string.IsNullOrWhiteSpace(model) ? src.DefaultModel : model.Trim() },
+            });
+            return true;
         });
-        SaveSettings(s);
-        var created = s.LocalAgents[^1];
         if (channel is not null) await store.AddChannelAgentAsync(await ChannelAsync(channel), User, created.Name);
         return channel is null ? T("mcp.agentCreated", created.Name, source.Name, created.Llm.DefaultModel)
             : T("mcp.agentCreatedIn", created.Name, source.Name, created.Llm.DefaultModel, channel);
@@ -201,16 +204,20 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         [LDescription("mcp.update_agent.files")] string? files = null) => Run(async () =>
     {
         RequireAdmin("mcp.admin.updateAgents");
-        var s = settings.Get();
-        var a = s.LocalAgents.FirstOrDefault(x => x.Name.Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))
-            ?? throw new McpException(T("mcp.err.agentMissing", name));
         if (protocol is not null && AgentProtocols.All.All(x => x.Value != protocol)) throw new McpException(T("mcp.err.protocol"));
-        if (purpose is not null) a.Prompt = purpose.Trim();
-        if (!string.IsNullOrWhiteSpace(model)) a.Llm.DefaultModel = model.Trim();
-        if (protocol is not null) a.Protocol = protocol;
-        if (enabled is { } e) a.Enabled = e;
-        if (files is not null) a.Files = Rules(files);
-        SaveSettings(s);
+        var rules = files is null ? null : Rules(files);
+        LocalAgentConfig a = null!;
+        UpdateSettings(s =>
+        {
+            a = s.LocalAgents.FirstOrDefault(x => x.Name.Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase))
+                ?? throw new McpException(T("mcp.err.agentMissing", name));
+            if (purpose is not null) a.Prompt = purpose.Trim();
+            if (!string.IsNullOrWhiteSpace(model)) a.Llm.DefaultModel = model.Trim();
+            if (protocol is not null) a.Protocol = protocol;
+            if (enabled is { } e) a.Enabled = e;
+            if (rules is not null) a.Files = rules;
+            return true;
+        });
         await Task.CompletedTask;
         return T("mcp.agentUpdated", a.Name, a.Llm.DefaultModel, a.Protocol, T(a.Enabled ? "mcp.enabled" : "mcp.disabled"));
     });
@@ -226,9 +233,7 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         string card;
         try { card = await settings.TestA2AAsync(peer).WaitAsync(TimeSpan.FromSeconds(30)); } // prima di salvare: un URL sbagliato si vede subito
         catch (Exception e) { throw new McpException(T("mcp.err.cardUnreachable", peer.Url, e.GetBaseException().Message)); }
-        var s = settings.Get();
-        s.A2AAgents.Add(peer);
-        SaveSettings(s);
+        UpdateSettings(s => { s.A2AAgents.Add(peer); return true; });
         return T("mcp.a2aConnected", peer.Name, card);
     });
 
@@ -236,10 +241,8 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
     public Task<string> RemoveA2AAgent([LDescription("mcp.remove_a2a_agent.name")] string name) => Run(async () =>
     {
         RequireAdmin("mcp.admin.disconnectA2A");
-        var s = settings.Get();
-        if (s.A2AAgents.RemoveAll(a => a.Name.Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)) == 0)
-            throw new McpException(T("mcp.err.noA2A", name));
-        SaveSettings(s);
+        UpdateSettings(s => s.A2AAgents.RemoveAll(a => a.Name.Equals(name.TrimStart('@'), StringComparison.OrdinalIgnoreCase)) > 0
+            ? true : throw new McpException(T("mcp.err.noA2A", name)));
         await Task.CompletedTask;
         return T("mcp.a2aDisconnected", name.TrimStart('@'));
     });
@@ -250,12 +253,14 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         catch (FormatException ex) { throw new McpException(ex.Message); }
     }
 
-    // shortcut: legge e riscrive le impostazioni intere; un salvataggio contemporaneo dalla pagina Agenti può sovrascriverlo.
-    void SaveSettings(AgentSettings s)
+    // Leggi-modifica-scrivi sotto il lock dello store (AgentSettingsStore.Update): un salvataggio contemporaneo dalla pagina
+    // Agenti o da un altro tool non si perde. Impostazioni non valide dopo la modifica: errore MCP, file intatto.
+    void UpdateSettings(Func<AgentSettings, bool> mutate) => settings.Update(s =>
     {
+        if (!mutate(s)) return false;
         if (s.Validate(settings.AllowStdio, settings.AllowExecute) is { Count: > 0 } errors) throw new McpException(string.Join(" ", errors));
-        settings.Save(s);
-    }
+        return true;
+    });
 
     // Documenti: la memoria del canale che gli agenti consultano (stessi permessi della pagina Memoria del canale).
     [McpServerTool(Name = "list_documents", ReadOnly = true), LDescription("mcp.list_documents")]

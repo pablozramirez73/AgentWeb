@@ -14,7 +14,7 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
     public const string Lead = "audit-lead", Bugs = "bug-auditor", Security = "security-auditor", Performance = "performance-auditor";
     public const string FlowName = "audit-completo";
     // Due primi audit insieme (stessa replica): uno alla volta prepara squadra e flusso, l'altro trova tutto già pronto.
-    // Rilegge le impostazioni dentro il gate, così il secondo non sovrascrive il salvataggio del primo con una copia vecchia.
+    // Le impostazioni sono protette da AgentSettingsStore.Update; questo gate serve al flusso (un solo "audit-completo").
     readonly SemaphoreSlim setup = new(1, 1);
 
     // Nell'ordine del flusso: prima i tre revisori (indipendenti), poi il coordinatore che li legge.
@@ -51,9 +51,19 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
     }
 
     // Crea gli agenti mancanti e restituisce tutti e quattro i nomi (anche quelli già configurati, che si lasciano com'erano).
+    // Tutto dentro settings.Update: si legge la versione corrente e si scrive sotto lo stesso lock di ogni altro salvataggio,
+    // così un admin che salva le impostazioni nel frattempo non perde le sue modifiche (e nemmeno un altro audit).
     List<string> EnsureAgents(bool isAdmin)
     {
-        var s = settings.Get();
+        var added = new List<string>();
+        try { settings.Update(s => AddMissing(s, isAdmin, added)); }
+        catch (InvalidOperationException ex) { throw new ArgumentException(T("audit.llmInvalid", ex.Message)); } // validazione: 400, file intatto
+        if (added.Count > 0) log.LogInformation("Agenti di audit creati: {Agents}", string.Join(", ", added));
+        return [.. Members.Select(m => m.Name)];
+    }
+
+    bool AddMissing(AgentSettings s, bool isAdmin, List<string> added)
+    {
         // Prima di toccare il canale: un omonimo disabilitato non si ricrea (il nome è occupato) né si riabilita da qui
         // (l'ha spento un admin), e AddChannelAgentAsync lo rifiuterebbe dopo aver già aggiunto gli altri al canale.
         // Un omonimo abilitato, invece, è una scelta di un admin (solo loro scrivono gli agenti) e si usa com'è.
@@ -63,7 +73,6 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
         // Senza i permessi per crearli, la squadra deve esserci già tutta.
         if (!isAdmin && Members.Any(m => !s.LocalAgents.Any(a => a.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
             throw new UnauthorizedAccessException(T("audit.adminFirst"));
-        var added = new List<string>();
         LlmProviderConfig? llm = null;
         foreach (var (name, promptKey) in Members)
         {
@@ -78,14 +87,7 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
             });
             added.Add(name);
         }
-        if (added.Count > 0)
-        {
-            // Dentro il gate di StartAsync: nessun altro audit salva nel frattempo. Configurazione non valida: 400, file intatto.
-            try { settings.Save(s); }
-            catch (InvalidOperationException ex) { throw new ArgumentException(T("audit.llmInvalid", ex.Message)); }
-            log.LogInformation("Agenti di audit creati: {Agents}", string.Join(", ", added));
-        }
-        return [.. Members.Select(m => m.Name)];
+        return added.Count > 0;
     }
 
     // L'LLM degli agenti nuovi si sceglie in configurazione (Audit:Llm:Kind, Url, ApiKey, DefaultModel; ApiKey da variabile
