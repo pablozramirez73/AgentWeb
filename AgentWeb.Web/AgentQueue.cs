@@ -8,7 +8,8 @@ namespace AgentWeb.Web;
 // Una sola istanza del server (scelta di progetto): la presa è un semplice UPDATE senza lease né proprietario, e all'avvio
 // tutti i job "in corso" sono di un processo che non c'è più. Con più repliche servirebbero lease come in DaemonBroker.
 // Limite: al massimo Capacity job in attesa o in corso (Agents:QueueCapacity, default 5000): un worker bloccato, es. LLM spento,
-// non fa crescere la tabella senza fine. Un task rifiutato non si perde: il worker lo rimette in coda appena c'è posto.
+// non fa crescere la tabella senza fine. Un task rifiutato non si perde: resta "Da fare" e il worker lo rimette in coda
+// quando non ha più lavori in attesa (svegliato dalla fine di un job) o al prossimo avvio.
 public sealed class AgentQueue(IDbContextFactory<AppDb> dbf, TimeProvider time, IConfiguration config, ILogger<AgentQueue> log)
 {
     public int Capacity { get; } = Math.Max(1, config.GetValue("Agents:QueueCapacity", 5_000));
