@@ -211,7 +211,7 @@ public sealed class Phase14OrchestrationFoundationTests
         Assert.True(await app.Services.GetRequiredService<AgentQueue>().EnqueueAsync(new(channel, "Lento", null, 1))); // occupa l'unico posto per 1,5 s
         var task = (await (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks", new NewTaskRequest("analisi", "", "Esperto"))).Content.ReadFromJsonAsync<TaskDto>())!;
 
-        await WaitForAsync(alice, channel, m => m.Any(x => x.Kind == AuthorKind.System && x.Text.Contains($"task #{task.Id}") && x.Text.Contains("appena si libera")));
+        await WaitForAsync(alice, channel, m => m.Any(x => x.Kind == AuthorKind.System && x.Text.Contains($"task #{task.Id}") && x.Text.Contains("Partirà da solo")));
         TaskDto? done = null;
         for (var i = 0; i < 100 && done is null; i++)
         {
