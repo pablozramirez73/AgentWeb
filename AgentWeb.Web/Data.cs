@@ -168,6 +168,21 @@ public sealed class TaskEntity
     public DateTimeOffset UpdatedAt { get; set; }
     public long? MessageId { get; set; } // messaggio da cui nasce: il suo thread è la conversazione del task
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
+    public int? ParentTaskId { get; set; } // passo del piano (o del flusso) di questo task
+    public List<int> DependsOn { get; set; } = []; // passi dello stesso piano che devono finire prima
+    public bool NeedsApproval { get; set; }        // pronto, aspetta l'ok di una persona prima di partire
+}
+
+// Flusso riutilizzabile: i passi (PlanStepDto) in JSON; avviarlo crea un task e i suoi passi come piano.
+public sealed class FlowEntity
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public string NameKey { get; set; } = ""; // Name in minuscolo: unico (un solo flusso "Revisione", comunque scritto)
+    public string Description { get; set; } = "";
+    public string Steps { get; set; } = "[]";
+    public string CreatedBy { get; set; } = "";
+    public DateTimeOffset UpdatedAt { get; set; }
 }
 
 // Action card (domanda strutturata di un agente). Lo stato non è una colonna: risposta = AnsweredBy valorizzato,
@@ -268,6 +283,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<ChannelEntity> Channels => Set<ChannelEntity>();
     public DbSet<MessageEntity> Messages => Set<MessageEntity>();
     public DbSet<TaskEntity> Tasks => Set<TaskEntity>();
+    public DbSet<FlowEntity> Flows => Set<FlowEntity>();
     public DbSet<ChannelMemberEntity> ChannelMembers => Set<ChannelMemberEntity>();
     public DbSet<UserSessionEntity> UserSessions => Set<UserSessionEntity>();
     public DbSet<ChannelAgentEntity> ChannelAgents => Set<ChannelAgentEntity>();
@@ -323,6 +339,9 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<DaemonMachineEntity>().HasKey(m => m.Sid);
         b.Entity<DaemonMachineEntity>().HasIndex(m => m.Owner);
         b.Entity<TaskEntity>().HasIndex(t => t.ChannelId);
+        b.Entity<TaskEntity>().HasIndex(t => t.ParentTaskId);
+        b.Entity<FlowEntity>().HasIndex(f => f.NameKey).IsUnique();
+        b.Entity<FlowEntity>().Property(f => f.Steps).HasColumnType("jsonb");
         b.Entity<TaskEntity>().HasIndex(t => t.MessageId).IsUnique().HasFilter("\"MessageId\" IS NOT NULL"); // un messaggio, al massimo un task
         b.Entity<ChannelMemberEntity>().HasKey(m => new { m.ChannelId, m.UserName });
         b.Entity<ChannelAgentEntity>().HasKey(a => new { a.ChannelId, a.AgentName });

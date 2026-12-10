@@ -8,7 +8,10 @@ namespace AgentWeb.Web;
 // Dove si svolge una conversazione tra agenti: il canale (per mostrare le deleghe) e quanto è profonda la catena.
 // Focus: la richiesta su cui l'agente lavora (testo della menzione o del task): serve a richiamare i ricordi pertinenti.
 // TaskId: il task che sta svolgendo (null = risposta di chat); ThreadId: il thread in cui risponde (dove compaiono le sue domande).
-public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null, int? TaskId = null, long? ThreadId = null);
+// Plan: solo nel turno di un task, segna se l'agente l'ha diviso in passi (plan_tasks, run_flow): allora il task aspetta i passi.
+public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null, int? TaskId = null, long? ThreadId = null, TaskPlanState? Plan = null);
+
+public sealed class TaskPlanState { public bool Planned { get; set; } }
 
 // Esegue un agente (LLM del suo provider + tool MCP + strumenti per collaborare, oppure remoto via A2A).
 // Collaborazione: un agente chiama ask_agent per consultare un altro agente; domanda e risposta compaiono nel canale.
@@ -352,21 +355,26 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         if (await ws.StartTaskAsync(taskId) is not { } task) return; // già preso o chiuso
         string result;
         var startedAt = DateTimeOffset.UtcNow;
+        var plan = new TaskPlanState();
         try
         {
             // Task nato da un messaggio: il thread della richiesta è la sua conversazione (risultato, domande, correzioni).
             var thread = task.MessageId is { } root ? await ws.ThreadTranscriptAsync(root) : null;
             var answers = await ws.CardAnswersForTaskAsync(taskId);
+            // Passo di un piano: richiesta generale e risultati dei passi prima; task diviso in passi: i loro risultati, da comporre.
+            var planContext = await ws.PlanContextAsync(task);
             var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description,
-                (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)),
+                (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)) + planContext,
                 await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
             startedAt = DateTimeOffset.UtcNow;
             result = (await AskLimitedAsync(job, prompt,
-                new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId), ct)).Trim();
+                new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId, plan), ct)).Trim();
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            await ws.FinishTaskAsync(taskId, WorkStatus.Failed, ex.GetBaseException().Message);
+            // Diviso in passi prima dell'errore: i passi sono partiti, il task li aspetta (e tornerà all'agente per comporre).
+            if (plan.Planned) await ws.WaitForPlanAsync(taskId, ex.GetBaseException().Message);
+            else await ws.FinishTaskAsync(taskId, WorkStatus.Failed, ex.GetBaseException().Message);
             throw;
         }
         // Da qui il lavoro è fatto: un errore nel pubblicare non deve trasformare il task in «Fallito» perdendo il risultato.
@@ -381,6 +389,13 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("agent.stuck", task.Id, task.Title, ex.Message), WorkspaceStore.NoMentions, parentId: task.MessageId);
                 return;
             }
+        }
+        // Ha diviso il task in passi: il task aspetta che finiscano, poi torna a lui con i risultati.
+        if (plan.Planned)
+        {
+            await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, result, WorkspaceStore.NoMentions, parentId: task.MessageId);
+            await ws.WaitForPlanAsync(taskId, result);
+            return;
         }
         // Ha fatto una domanda con ask_question: il task aspetta la risposta, qualunque cosa abbia scritto dopo
         // (non ci si affida al modello per il marcatore). La scheda è già nel thread; qui solo l'avviso a chi deve rispondere.

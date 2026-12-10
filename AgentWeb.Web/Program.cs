@@ -118,6 +118,7 @@ builder.Services.AddSingleton<AgentIcons>();
 builder.Services.AddSingleton<MemoryStore>();   // memoria semantica (pgvector + embedding locale)
 builder.Services.AddSingleton<SafeFetch>();     // fetch_url sicuro per gli agenti
 builder.Services.AddSingleton(sp => { var s = sp.GetRequiredService<AgentSettingsStore>(); return new AgentFiles(s.FilesRoot, s.AllowExecute); });
+builder.Services.AddSingleton<FlowStore>();
 builder.Services.AddSingleton<NativeTools>();
 builder.Services.AddSingleton<AGUI.Formatting.IAGUIEventStreamFormatter, AGUI.Formatting.SseEventStreamFormatter>();
 builder.Services.AddScoped<IChatClient>(sp => new DebateChatClient(sp.GetRequiredService<LlmClients>(), sp.GetRequiredService<AgentSettingsStore>()));

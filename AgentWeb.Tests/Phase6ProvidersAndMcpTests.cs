@@ -20,6 +20,10 @@ namespace AgentWeb.Tests;
 // Finto LLM su una porta locale: parla OpenAI (/v1/chat/completions, /v1/models), Anthropic (/v1/messages) e Ollama (/api/tags).
 // Per OpenAI la risposta dipende dal modello richiesto:
 //   "capo"    -> al primo giro chiama lo strumento ask_agent verso Esperto, al secondo compone "sintesi: <risposta>"
+//   "tool:<nome>:<JSON>" -> chiama lo strumento <nome> con quegli argomenti, poi risponde "fatto: <risultato>"
+//   "plan:<JSON>" -> chiama plan_tasks; quando il task torna con i risultati dei passi risponde "composto ok" (o "ko" se nessuno è fatto)
+//   "rotto…"  -> errore 400 (un agente che fallisce sempre)
+//   "lento…"  -> come il default, dopo 1,5 s
 //   altrimenti -> il testo fisso passato a StartAsync
 public sealed class FakeLlm : IAsyncDisposable
 {
@@ -29,6 +33,8 @@ public sealed class FakeLlm : IAsyncDisposable
     // Per modello: gli strumenti offerti nell'ultima richiesta e il system prompt ricevuto.
     public System.Collections.Concurrent.ConcurrentDictionary<string, List<string>> ToolsSeen { get; } = new();
     public System.Collections.Concurrent.ConcurrentDictionary<string, string> SystemSeen { get; } = new();
+    // Per modello: tutti i messaggi utente ricevuti (i prompt dei lavori), nell'ordine.
+    public System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<string>> PromptsSeen { get; } = new();
 
     FakeLlm(WebApplication app, string url) { this.app = app; Url = url; }
 
@@ -50,8 +56,22 @@ public sealed class FakeLlm : IAsyncDisposable
                 ? tools.EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()!).ToList() : [];
             self.SystemSeen[model!] = body.RootElement.GetProperty("messages").EnumerateArray()
                 .Where(m => m.GetProperty("role").GetString() == "system").Select(m => m.GetProperty("content").ToString()).FirstOrDefault() ?? "";
+            var userText = string.Join("\n", body.RootElement.GetProperty("messages").EnumerateArray()
+                .Where(m => m.GetProperty("role").GetString() == "user").Select(m => m.GetProperty("content").ToString()));
+            self.PromptsSeen.GetOrAdd(model!, _ => new()).Enqueue(userText);
+            if (model!.StartsWith("rotto")) return Results.Json(new { error = new { message = "modello rotto" } }, statusCode: 400);
+            // "plan:<argomenti JSON>": divide il task con plan_tasks; quando il task torna a lui con i risultati dei passi li compone
+            // ("composto ok" se almeno un passo è fatto, "composto ko" altrimenti).
+            if (model.StartsWith("plan:"))
+            {
+                if (userText.Contains("Hai diviso questo task in passi"))
+                    return Completion(model, userText.Contains("[Done]") ? "composto ok" : "composto ko", "stop", null);
+                if (toolResult is null)
+                    return Completion(model, null, "tool_calls", new[] { new { id = "call_p", type = "function", function = new { name = "plan_tasks", arguments = model[5..] } } });
+                return Completion(model, $"piano: {toolResult}", "stop", null);
+            }
             // "tool:<nome>:<argomenti JSON>": al primo giro chiama lo strumento, al secondo risponde "fatto: <risultato>".
-            if (model!.StartsWith("tool:"))
+            if (model.StartsWith("tool:"))
             {
                 var parts = model.Split(':', 3);
                 if (toolResult is null)

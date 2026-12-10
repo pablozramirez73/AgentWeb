@@ -590,6 +590,8 @@
                                 <div class="task-title">@t.Title <span class="task-id">#@t.Id</span></div>
                                 <div class="task-meta">
                                     @(t.Assignee is null ? T("ch.unassigned") : (t.AssigneeIsAgent ? "✦ " : "") + t.Assignee) · @T("ch.createdBy", t.CreatedBy)
+                                    @if (t.ParentTaskId is { } parent) { <text> · @T("tasks.partOf", parent)</text> }
+                                    @if (t is { Status: WorkStatus.Waiting, DependsOn.Count: > 0 }) { <text> · @T("tasks.after"): @string.Join(", ", t.DependsOn.Select(d => "#" + d))</text> }
                                 </div>
                                 @if (!string.IsNullOrEmpty(t.Description)) { <div class="task-desc">@t.Description</div> }
                                 @if (!string.IsNullOrEmpty(t.Result))
@@ -601,6 +603,10 @@
                                 @if (t.Status is WorkStatus.Todo or WorkStatus.InProgress && !t.AssigneeIsAgent)
                                 {
                                     <button class="btn btn-outline-success btn-sm" @onclick="() => SetStatusAsync(t, WorkStatus.Done)">@T("task.status.Done")</button>
+                                }
+                                @if (PlanUi.CanApprove(t, tasks))
+                                {
+                                    <button class="btn btn-outline-primary btn-sm" @onclick="() => SetStatusAsync(t, WorkStatus.Todo)">@T("tasks.approve")</button>
                                 }
                                 @if (t.Status is WorkStatus.Done or WorkStatus.Failed or WorkStatus.Closed or WorkStatus.Backlog)
                                 {
@@ -675,7 +681,7 @@
     ElementReference composer;
     IJSObjectReference? module;
 
-    int OpenTasks => tasks.Count(t => t.Status is WorkStatus.Todo or WorkStatus.InProgress);
+    int OpenTasks => tasks.Count(t => t.Status is WorkStatus.Todo or WorkStatus.InProgress or WorkStatus.Waiting);
 
     long? replyTo;
     bool asTask;              // "Come task" nel composer

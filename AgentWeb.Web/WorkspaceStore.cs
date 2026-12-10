@@ -146,7 +146,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await using var db = await dbf.CreateDbContextAsync();
         var channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
         var ids = channels.Keys.ToList();
-        var open = await db.Tasks.Where(t => ids.Contains(t.ChannelId) && (t.Status == WorkStatus.Todo || t.Status == WorkStatus.InProgress))
+        var open = await db.Tasks.Where(t => ids.Contains(t.ChannelId) && (t.Status == WorkStatus.Todo || t.Status == WorkStatus.InProgress || t.Status == WorkStatus.Waiting))
             .OrderByDescending(t => t.UpdatedAt).Take(50).ToListAsync();
         var (running, recent) = activity.Snapshot();
         List<AgentRunDto> Visible(IEnumerable<AgentActivity.Run> runs) => runs.Where(r => channels.ContainsKey(r.ChannelId))
@@ -835,10 +835,11 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var t = await db.Tasks.FindAsync(taskId);
         if (t is null || !await channelCache.CanAccessAsync(t.ChannelId, user)) throw new KeyNotFoundException(T("nf.task", taskId));
         if (status == t.Status) return;
-        if (status == WorkStatus.Failed) throw new ArgumentException(T("ws.statusNotAllowed"));
+        if (status is WorkStatus.Failed or WorkStatus.Waiting) throw new ArgumentException(T("ws.statusNotAllowed"));
         // Gli agenti gestiscono da soli "In corso" e "Fatto"; mentre ci lavorano il task non si sposta.
         if (t.AssigneeIsAgent && status is WorkStatus.InProgress or WorkStatus.Done) throw new ArgumentException(T("ws.agentTasksCloseThemselves"));
         if (t.AssigneeIsAgent && t.Status == WorkStatus.InProgress) throw new ArgumentException(T("ws.agentWorking", t.Assignee));
+        await EnsurePlanAllowsAsync(db, t, status); // passi e task in attesa: le mosse che non bloccherebbero il piano
         // Scrittura condizionata allo stato letto: se nel frattempo il worker l'ha preso (StartTaskAsync), non lo sovrascriviamo.
         var observed = t.Status;
         var result = status == WorkStatus.Todo ? null : t.Result;
@@ -854,8 +855,9 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             WorkStatus.Done => "sys.taskDone", WorkStatus.Todo => "sys.taskReopened", WorkStatus.InProgress => "sys.taskStarted",
             WorkStatus.Backlog => "sys.taskBacklog", _ => "sys.taskClosed",
         };
-        await PostAsync(t.ChannelId, "Sistema", AuthorKind.System, T(key, user, t.Id));
+        await PostAsync(t.ChannelId, "Sistema", AuthorKind.System, T(observed == WorkStatus.Waiting && status == WorkStatus.Todo && t.NeedsApproval ? "sys.taskApproved" : key, user, t.Id));
         if (status == WorkStatus.Todo && t.AssigneeIsAgent) await EnqueueOrNoticeAsync(new(t.ChannelId, t.Assignee!, t.Id, 0));
+        await AdvancePlanAsync(t);
     }
 
     // Dal worker: prende il task solo se è ancora "Da fare". Aggiornamento condizionale nel DB (atomico): con più lavoratori
@@ -898,6 +900,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await db.SaveChangesAsync();
         var dto = ToDto(t);
         bus.Publish(new("task", t.ChannelId, Task: dto));
+        await AdvancePlanAsync(t);
         return dto;
     }
 
@@ -925,7 +928,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     }
 
     static MessageDto ToDto(MessageEntity m) => new(m.Id, m.ChannelId, m.Author, m.Kind, m.Text, m.At, m.ParentId);
-    static TaskDto ToDto(TaskEntity t) => new(t.Id, t.ChannelId, t.Title, t.Description, t.Assignee, t.AssigneeIsAgent, t.Status, t.Result, t.CreatedBy, t.UpdatedAt, t.MessageId, t.Agent);
+    static TaskDto ToDto(TaskEntity t) => new(t.Id, t.ChannelId, t.Title, t.Description, t.Assignee, t.AssigneeIsAgent, t.Status, t.Result, t.CreatedBy, t.UpdatedAt, t.MessageId, t.Agent,
+        t.ParentTaskId, t.DependsOn.Count == 0 ? null : [.. t.DependsOn], t.NeedsApproval);
 
     [GeneratedRegex(@"@([\p{L}\p{N}_-]+)")]
     private static partial Regex MentionRegex();

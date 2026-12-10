@@ -18,9 +18,11 @@ public sealed record SearchHitDto(MessageDto Message, string ChannelName);
 
 public sealed record MarkReadRequest(long LastId);
 
-// Backlog e Closed in fondo: i valori già salvati nel DB (interi) non cambiano significato.
+// I valori nuovi vanno in fondo (Backlog, Closed, poi Waiting): quelli già salvati nel DB (interi) non cambiano significato.
 // Backlog = parcheggiato (gli agenti non lo prendono); Closed = annullato senza farlo.
-public enum WorkStatus { Todo, InProgress, Done, Failed, Backlog, Closed }
+// Waiting = aspetta da solo: i task da cui dipende, i sotto-task del suo piano (poi riparte per comporre il risultato)
+// o l'approvazione di una persona (NeedsApproval: la si dà spostandolo in "Da fare").
+public enum WorkStatus { Todo, InProgress, Done, Failed, Backlog, Closed, Waiting }
 
 // Pagina Attività: lavori degli agenti in corso e ultimi terminati (Seconds/Error), task aperti.
 public sealed record AgentRunDto(string Agent, int ChannelId, string Channel, string Kind, DateTimeOffset StartedAt, double? Seconds, string? Error);
@@ -46,8 +48,10 @@ public sealed record FeedItemDto(int ChannelId, string Channel, bool IsPrivate, 
 
 // MessageId: il messaggio da cui nasce il task (il suo thread è la conversazione del task); Agent: l'agente che ci lavora,
 // anche quando ha passato il task a una persona per una decisione (una risposta nel thread glielo restituisce).
+// ParentTaskId: il task del piano (o del flusso) di cui è un passo; DependsOn: i passi che devono finire prima.
 public sealed record TaskDto(int Id, int ChannelId, string Title, string Description, string? Assignee, bool AssigneeIsAgent,
-    WorkStatus Status, string? Result, string CreatedBy, DateTimeOffset UpdatedAt, long? MessageId = null, string? Agent = null);
+    WorkStatus Status, string? Result, string CreatedBy, DateTimeOffset UpdatedAt, long? MessageId = null, string? Agent = null,
+    int? ParentTaskId = null, List<int>? DependsOn = null, bool NeedsApproval = false);
 
 public sealed record NewTaskRequest(string Title, string Description, string? Assignee)
 {

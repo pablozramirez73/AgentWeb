@@ -62,6 +62,20 @@ Fondamenta dell'orchestratore (fase 1). Codice in `AgentWeb.Web/AgentQueue.cs`, 
 Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo (un budget su un agente daemon si ignora e si azzera). Una delega ha il tempo massimo del suo agente, dentro quello di chi ha delegato.
 La coda presuppone **una sola istanza** del server: all'avvio tutti i job "in corso" si considerano interrotti. Con più repliche servirebbero lease per job, come in `DaemonBroker`.
 
+## Piani, approvazioni e flussi
+
+- **Piani**: nel turno di un suo task, un agente con il gruppo *Collaborare* può dividere il lavoro in passi con `plan_tasks`. Ogni passo è un sotto-task (`ParentTaskId`) affidato a un agente del canale e può dipendere da passi precedenti (`DependsOn`).
+  - Un passo senza dipendenze parte subito (se non è da approvare); gli altri restano **In attesa** e partono, anche in parallelo, quando i passi da cui dipendono sono fatti. Un passo riceve nel prompt la richiesta generale e i risultati dei passi da cui dipende.
+  - Se un passo fallisce o viene chiuso, falliscono con lui i passi che ne dipendono, senza partire.
+  - Finiti i passi, il task torna all'agente che l'ha diviso: riceve i loro risultati e compone il risultato finale.
+  - Limiti: 10 passi per piano, 20 passi in tutto per task, un passo può dividersi a sua volta al massimo 2 livelli.
+- **Approvazioni**: un passo con `approval: true`, quando è pronto, aspetta **In attesa** che una persona lo approvi ("Approva", o spostandolo in "Da fare"). Nel canale compare l'avviso.
+- **Flussi**: sequenze di passi definite una volta e riusate. `{input}` in titolo e descrizione diventa il testo con cui si avvia il flusso.
+  - Si gestiscono con l'API `/api/workspace/flows` (`GET`, `POST`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/run` con `channelId` e `input`) o con i tool MCP `list_flows`, `save_flow`, `run_flow`.
+  - Avviato da una persona, un flusso crea un task contenitore che si chiude da solo con i risultati dei passi (fallito se un passo non è riuscito).
+  - Un agente può usarlo come piano del suo task (`list_flows`, `run_flow`).
+  - Gli agenti dei passi devono essere nel canale; un flusso si rifiuta prima di creare qualsiasi task.
+
 ## Training RL di agenti esterni (Lightning)
 
 Gateway compatibile con il server di [Agent Lightning](https://github.com/microsoft/agent-lightning) (Microsoft, MIT), allineato al codice originale al commit `6d7f272` (v1.0.3). È una reimplementazione in ASP.NET Core dal contratto HTTP: nessun codice copiato, nessuna affiliazione con Microsoft.

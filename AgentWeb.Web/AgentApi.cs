@@ -109,6 +109,18 @@ public static class AgentApi
             await s.SetStatusByUserAsync(id, b.Status, User(u));
             return Results.NoContent();
         });
+        // Flussi riutilizzabili: elenco, salvataggio, avvio in un canale (crea il task del flusso e i suoi passi).
+        ws.MapGet("/flows", (FlowStore f, CancellationToken ct) => f.ListAsync(ct));
+        ws.MapGet("/flows/{id:int}", (int id, FlowStore f, CancellationToken ct) => f.GetAsync(id, ct));
+        ws.MapPost("/flows", (SaveFlowRequest b, FlowStore f, ClaimsPrincipal u, CancellationToken ct) => f.SaveAsync(null, b, User(u), ct));
+        ws.MapPut("/flows/{id:int}", (int id, SaveFlowRequest b, FlowStore f, ClaimsPrincipal u, CancellationToken ct) => f.SaveAsync(id, b, User(u), ct));
+        ws.MapDelete("/flows/{id:int}", async (int id, FlowStore f, CancellationToken ct) =>
+        {
+            await f.DeleteAsync(id, ct);
+            return Results.NoContent();
+        });
+        ws.MapPost("/flows/{id:int}/run", async (int id, RunFlowRequest b, FlowStore f, WorkspaceStore s, ClaimsPrincipal u, CancellationToken ct) =>
+            await s.StartFlowAsync(b.ChannelId, User(u), await f.GetAsync(id, ct), b.Input));
         ws.MapGet("/channels/{id:int}/reactions", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetReactionsAsync(id, User(u)));
         ws.MapPost("/channels/{id:int}/messages/{mid:long}/reactions", (int id, long mid, ReactionRequest b, WorkspaceStore s, ClaimsPrincipal u) =>
             s.ToggleReactionAsync(id, mid, User(u), b.Emoji));

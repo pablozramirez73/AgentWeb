@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261209232936_AgentJobQueueAndRunTree";
+    public override string LastMigrationId => "20261210082646_TaskPlansAndFlows";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -545,6 +545,45 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.ToTable("DaemonMachines");
             });
 
+        modelBuilder.Entity("AgentWeb.Web.FlowEntity", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("CreatedBy")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("NameKey")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Steps")
+                    .IsRequired()
+                    .HasColumnType("jsonb");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("NameKey")
+                    .IsUnique();
+
+                b.ToTable("Flows");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.MemoryEntity", b =>
             {
                 var id = b.Property<long>("Id")
@@ -763,12 +802,22 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("text");
 
+                b.PrimitiveCollection<List<int>>("DependsOn")
+                    .IsRequired()
+                    .HasColumnType("integer[]");
+
                 b.Property<string>("Description")
                     .IsRequired()
                     .HasColumnType("text");
 
                 b.Property<long?>("MessageId")
                     .HasColumnType("bigint");
+
+                b.Property<bool>("NeedsApproval")
+                    .HasColumnType("boolean");
+
+                b.Property<int?>("ParentTaskId")
+                    .HasColumnType("integer");
 
                 b.Property<string>("Result")
                     .HasColumnType("text");
@@ -790,6 +839,8 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.HasIndex("MessageId")
                     .IsUnique()
                     .HasFilter("\"MessageId\" IS NOT NULL");
+
+                b.HasIndex("ParentTaskId");
 
                 b.ToTable("Tasks");
             });

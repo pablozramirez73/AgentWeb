@@ -183,7 +183,13 @@ else
             <dt>@T("tasks.assignedTo")</dt><dd>@Person(s.Assignee, s.AssigneeIsAgent)</dd>
             <dt>@T("tasks.createdBy")</dt><dd>@Person(s.CreatedBy, false)</dd>
             <dt>@T("tasks.updated")</dt><dd>@s.UpdatedAt.ToLocalTime().ToString("g")</dd>
+            @if (s.ParentTaskId is { } parent) { <dt>@T("tasks.plan")</dt><dd>@T("tasks.partOf", parent)</dd> }
+            @if (s.DependsOn is { Count: > 0 } deps) { <dt>@T("tasks.after")</dt><dd>@string.Join(", ", deps.Select(d => "#" + d))</dd> }
         </dl>
+        @if (PlanUi.CanApprove(s, tasks))
+        {
+            <p><button class="btn btn-primary" @onclick="() => SetStatusAsync(s, WorkStatus.Todo)">@T("tasks.approve")</button></p>
+        }
         @if (!string.IsNullOrWhiteSpace(s.Description)) { <h4>@T("tasks.description")</h4><p class="pre">@s.Description</p> }
         @if (!string.IsNullOrWhiteSpace(s.Result)) { <h4>@T(s.Status == WorkStatus.Failed ? "tasks.error" : "tasks.result")</h4><p class="pre">@s.Result</p> }
         <a class="btn btn-outline-secondary" href="channels/@s.ChannelId">@T("tasks.openChannel")</a>
@@ -220,7 +226,8 @@ else
     sealed record Col(WorkStatus Status, string Label);
     static Col[] Columns =>
     [
-        new(WorkStatus.Backlog, "Backlog"), new(WorkStatus.Todo, T("task.status.Todo")), new(WorkStatus.InProgress, T("task.status.InProgress")),
+        new(WorkStatus.Backlog, "Backlog"), new(WorkStatus.Todo, T("task.status.Todo")), new(WorkStatus.Waiting, T("task.status.Waiting")),
+        new(WorkStatus.InProgress, T("task.status.InProgress")),
         new(WorkStatus.Done, T("task.status.Done")), new(WorkStatus.Closed, T("task.status.Closed")),
     ];
     static WorkStatus Column(WorkStatus s) => s == WorkStatus.Failed ? WorkStatus.Closed : s; // i falliti stanno tra i chiusi, in rosso
@@ -306,9 +313,13 @@ else
     }
 
     // Stati in cui l'utente può spostare il task: gli agenti gestiscono da soli "In corso" e "Fatto".
-    static List<WorkStatus> Allowed(TaskDto t)
+    // In attesa: si approva (se è un passo da approvare e i passi prima sono fatti) o si chiude; con passi aperti non si sposta.
+    List<WorkStatus> Allowed(TaskDto t)
     {
         if (t.AssigneeIsAgent && t.Status == WorkStatus.InProgress) return [t.Status];
+        if (t.Status == WorkStatus.Waiting)
+            return tasks.Any(x => x.ParentTaskId == t.Id && !PlanRules.IsFinished(x.Status)) ? [t.Status]
+                : PlanUi.CanApprove(t, tasks) ? [t.Status, WorkStatus.Todo, WorkStatus.Closed] : [t.Status, WorkStatus.Closed];
         List<WorkStatus> all = t.AssigneeIsAgent ? [WorkStatus.Backlog, WorkStatus.Todo, WorkStatus.Closed]
             : [WorkStatus.Backlog, WorkStatus.Todo, WorkStatus.InProgress, WorkStatus.Done, WorkStatus.Closed];
         if (!all.Contains(t.Status)) all.Insert(0, t.Status);

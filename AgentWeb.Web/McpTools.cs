@@ -11,7 +11,7 @@ namespace AgentWeb.Web;
 // Server MCP di AgentWeb (/mcp): Claude, Hermes e qualsiasi client MCP lavorano nel workspace come l'utente del token.
 // Ogni tool passa da WorkspaceStore con quell'utente: stesse regole di web, app e CLI (canali privati compresi).
 [McpServerToolType]
-public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentSettingsStore settings, IHttpContextAccessor http)
+public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentSettingsStore settings, IHttpContextAccessor http, FlowStore flows)
 {
     string User => http.HttpContext?.User.Identity?.Name ?? throw new McpException(T("mcp.err.unauthenticated"));
 
@@ -57,6 +57,28 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         await store.SetStatusByUserAsync(task_id, s, User);
         return $"Task #{task_id}: {status}.";
     });
+
+    [McpServerTool(Name = "list_flows", ReadOnly = true), LDescription("mcp.list_flows")]
+    public Task<List<FlowDto>> ListFlows() => Run(() => flows.ListAsync());
+
+    [McpServerTool(Name = "save_flow"), LDescription("mcp.save_flow")]
+    public Task<FlowDto> SaveFlow(
+        [LDescription("mcp.save_flow.name")] string name,
+        [LDescription("mcp.save_flow.steps")] List<PlanStepDto> steps,
+        [LDescription("mcp.save_flow.description")] string? description = null) => Run(async () =>
+    {
+        // Stesso nome = stesso flusso: lo si aggiorna invece di rifiutarlo.
+        int? existing = null;
+        try { existing = (await flows.FindAsync(name)).Id; } catch (KeyNotFoundException) { } // nuovo
+        return await flows.SaveAsync(existing, new SaveFlowRequest(name, description ?? "", steps), User);
+    });
+
+    [McpServerTool(Name = "run_flow"), LDescription("mcp.run_flow")]
+    public Task<TaskDto> RunFlow(
+        [LDescription("mcp.run_flow.flow")] string flow,
+        [LDescription("mcp.channel")] string channel,
+        [LDescription("mcp.run_flow.input")] string input) =>
+        Run(async () => await store.StartFlowAsync(await ChannelAsync(channel), User, await flows.FindAsync(flow), input));
 
     // Solo gli agenti con protocollo "MCP" sono raggiungibili da qui (gli altri restano interni o su A2A).
     List<LocalAgentConfig> McpAgents() => settings.Get().LocalAgents.Where(a => a.Enabled && a.Protocol == AgentProtocols.Mcp).ToList();
