@@ -30,10 +30,7 @@ public sealed class CredentialStore(string dir)
     public void Save(Credentials c)
     {
         Directory.CreateDirectory(dir);
-        var tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(c, CliJson.Options));
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.Move(tmp, FilePath, overwrite: true);
+        SecretFiles.WritePrivate(FilePath, JsonSerializer.Serialize(c, CliJson.Options)); // 0600 dalla creazione, non dopo
     }
 
     public void Delete() { if (File.Exists(FilePath)) File.Delete(FilePath); }
