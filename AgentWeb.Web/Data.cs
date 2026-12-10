@@ -173,6 +173,30 @@ public sealed class TaskEntity
     public bool NeedsApproval { get; set; }        // pronto, aspetta l'ok di una persona prima di partire
 }
 
+// Conversazione con un agente A2A remoto: per agente e "dove" (un task, un thread, un canale), il contextId da riusare
+// e, se l'agente remoto aspetta una risposta (input-required), il suo task da continuare.
+public sealed class A2ASessionEntity
+{
+    public long Id { get; set; }
+    public string Agent { get; set; } = "";
+    public string Key { get; set; } = "";
+    public string ContextId { get; set; } = "";
+    public string? TaskId { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+// Scambi con chi chiama un nostro agente esposto via A2A: la memoria della conversazione (stesso contextId, stesso utente).
+public sealed class A2AExchangeEntity
+{
+    public long Id { get; set; }
+    public string Agent { get; set; } = "";
+    public string Caller { get; set; } = "";
+    public string ContextId { get; set; } = "";
+    public string Question { get; set; } = "";
+    public string Answer { get; set; } = "";
+    public DateTimeOffset At { get; set; }
+}
+
 // Flusso riutilizzabile: i passi (PlanStepDto) in JSON; avviarlo crea un task e i suoi passi come piano.
 public sealed class FlowEntity
 {
@@ -284,6 +308,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<MessageEntity> Messages => Set<MessageEntity>();
     public DbSet<TaskEntity> Tasks => Set<TaskEntity>();
     public DbSet<FlowEntity> Flows => Set<FlowEntity>();
+    public DbSet<A2ASessionEntity> A2ASessions => Set<A2ASessionEntity>();
+    public DbSet<A2AExchangeEntity> A2AExchanges => Set<A2AExchangeEntity>();
     public DbSet<ChannelMemberEntity> ChannelMembers => Set<ChannelMemberEntity>();
     public DbSet<UserSessionEntity> UserSessions => Set<UserSessionEntity>();
     public DbSet<ChannelAgentEntity> ChannelAgents => Set<ChannelAgentEntity>();
@@ -341,6 +367,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<TaskEntity>().HasIndex(t => t.ChannelId);
         b.Entity<TaskEntity>().HasIndex(t => t.ParentTaskId);
         b.Entity<FlowEntity>().HasIndex(f => f.NameKey).IsUnique();
+        b.Entity<A2ASessionEntity>().HasIndex(s => new { s.Agent, s.Key }).IsUnique();
+        b.Entity<A2AExchangeEntity>().HasIndex(e => new { e.Agent, e.Caller, e.ContextId, e.Id });
         b.Entity<FlowEntity>().Property(f => f.Steps).HasColumnType("jsonb");
         b.Entity<TaskEntity>().HasIndex(t => t.MessageId).IsUnique().HasFilter("\"MessageId\" IS NOT NULL"); // un messaggio, al massimo un task
         b.Entity<ChannelMemberEntity>().HasKey(m => new { m.ChannelId, m.UserName });

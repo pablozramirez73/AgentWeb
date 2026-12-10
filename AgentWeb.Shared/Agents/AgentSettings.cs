@@ -13,6 +13,8 @@ public sealed class LocalAgentConfig
     public string Prompt { get; set; } = ""; // lo scopo dell'agente: diventa il suo system prompt
     // Testo pubblico per la Agent Card A2A (/a2a/<nome>): non è il prompt e non lo rivela. Vuoto: etichetta generica.
     public string PublicDescription { get; set; } = "";
+    // Competenze pubbliche, una per voce (es. "Revisione di codice"): diventano le skill della Agent Card, per chi sceglie a chi chiedere.
+    public List<string> PublicSkills { get; set; } = [];
     public string Protocol { get; set; } = AgentProtocols.Internal;
     public LlmProviderConfig Llm { get; set; } = new();
     // Limiti di ogni suo lavoro (AgentWeb.Web/AgentLimits): minuti e token massimi, deleghe comprese. 0 = default del server.
@@ -179,6 +181,7 @@ public sealed partial class AgentSettings
             a.Llm.Name = a.Name;
             // Agenti salvati prima dei permessi: tengono ciò che avevano (collaborazione e tutti i server MCP) più lettura e memoria.
             a.Files ??= []; // agenti salvati prima dei diritti sui file, o file modificato a mano
+            a.PublicSkills = [.. (a.PublicSkills ?? []).OfType<string>().Select(k => k.Trim()).Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)];
             a.Tools ??= [.. AgentTools.Defaults, .. McpServers.Select(m => AgentTools.McpPrefix + m.Name)];
             if (AgentProtocols.All.All(p => p.Value != a.Protocol)) a.Protocol = AgentProtocols.Internal;
             a.Provider = null;
@@ -213,6 +216,8 @@ public sealed partial class AgentSettings
             if (string.IsNullOrWhiteSpace(p.DefaultModel)) errors.Add(T("val.model", a.Name));
             if (AgentProtocols.All.All(x => x.Value != a.Protocol)) errors.Add(T("val.protocol", a.Name, a.Protocol));
             if (a.TimeoutMinutes is < 0 or > MaxTimeoutMinutes) errors.Add(T("val.timeout", a.Name, MaxTimeoutMinutes));
+            var skills = (a.PublicSkills ?? []).Select(k => k?.Trim() ?? "").Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); // come le salva Normalize
+            if (skills.Count > MaxPublicSkills || skills.Any(k => k.Length > 80)) errors.Add(T("val.publicSkills", a.Name, MaxPublicSkills, 80));
             if (a.TokenBudget < 0) errors.Add(T("val.tokenBudget", a.Name));
             foreach (var t in a.Tools ?? [])
             {
@@ -260,7 +265,7 @@ public sealed partial class AgentSettings
         return errors;
     }
 
-    public const int MaxTimeoutMinutes = 24 * 60;
+    public const int MaxTimeoutMinutes = 24 * 60, MaxPublicSkills = 10;
 
     public static IEnumerable<string> HeaderLines(string headers) =>
         headers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

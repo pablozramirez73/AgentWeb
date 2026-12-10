@@ -130,6 +130,7 @@ builder.Services.AddSingleton<AgentLimits>();
 builder.Services.AddSingleton<AgentActivity>();
 builder.Services.AddSingleton<ChannelCache>(); // canali, membri, agenti e ultimi messaggi in memoria (vedi ChannelCache)
 builder.Services.AddSingleton<WorkspaceStore>();
+builder.Services.AddSingleton<A2APeers>();
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddHostedService<AgentWorker>();
 builder.Services.AddSingleton<PushSender>();

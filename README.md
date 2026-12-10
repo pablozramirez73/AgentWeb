@@ -76,6 +76,20 @@ La coda presuppone **una sola istanza** del server: all'avvio tutti i job "in co
   - Un agente può usarlo come piano del suo task (`list_flows`, `run_flow`).
   - Gli agenti dei passi devono essere nel canale; un flusso si rifiuta prima di creare qualsiasi task.
 
+## A2A: agenti remoti ed esposti
+
+- **Agenti remoti** (Impostazioni → agenti A2A), da client:
+  - La Agent Card si legge al più ogni 10 minuti. Descrizione e competenze compaiono nell'elenco degli agenti del canale, così chi delega o fa un piano sceglie l'agente giusto.
+  - Ogni conversazione riusa il suo `contextId`, salvato in `A2ASessions`: uno per task, per thread o per canale, uno a parte per le deleghe.
+  - Se l'agente remoto chiede un chiarimento (`input-required`), la richiesta dopo continua lo stesso task A2A. In un task, il task passa a chi l'ha chiesto e la sua risposta nel thread lo restituisce all'agente remoto.
+  - Lavori lunghi: in streaming se la card lo dichiara, altrimenti si controlla lo stato del task finché non finisce. Il tempo massimo del lavoro ferma l'attesa e chiede all'agente remoto di annullare il task.
+- **Agenti esposti** (protocollo A2A, `/a2a/<nome>`):
+  - Ogni richiesta è un task A2A: inviato, in lavorazione, risultato come artifact, completato o fallito. Si può seguire in streaming.
+  - Valgono tempo massimo e budget di token dell'agente, e ogni chiamata compare nello storico dei lavori (tipo `a2a`).
+  - Stesso `contextId` e stesso utente: l'agente vede gli ultimi 10 scambi della conversazione (`A2AExchanges`, al massimo 50 per conversazione). Un `contextId` usato da un altro utente non apre la conversazione di nessuno.
+  - Le *competenze pubbliche* della scheda dell'agente diventano le skill della card.
+  - I task A2A in corso stanno in memoria (`InMemoryTaskStore`): un riavvio interrompe quelli non finiti. Le conversazioni restano nel DB.
+
 ## Training RL di agenti esterni (Lightning)
 
 Gateway compatibile con il server di [Agent Lightning](https://github.com/microsoft/agent-lightning) (Microsoft, MIT), allineato al codice originale al commit `6d7f272` (v1.0.3). È una reimplementazione in ASP.NET Core dal contratto HTTP: nessun codice copiato, nessuna affiliazione con Microsoft.

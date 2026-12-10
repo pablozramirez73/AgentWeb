@@ -36,6 +36,10 @@ else
                     <div class="col-md-8"><label class="form-label">@T("agents.publicDescription")</label>
                         <textarea class="form-control" rows="2" @bind="l.PublicDescription" placeholder="@T("agents.publicDescription.placeholder")"></textarea>
                         <div class="form-text">@T("agents.publicDescription.help")</div></div>
+                    <div class="col-md-8"><label class="form-label">@T("agents.publicSkills")</label>
+                        <input class="form-control" value="@string.Join(", ", l.PublicSkills)" placeholder="@T("agents.publicSkills.placeholder")"
+                               @onchange="e => SetSkills(l, e.Value)" />
+                        <div class="form-text">@T("agents.publicSkills.help")</div></div>
                 }
                 <div class="col-md-4"><label class="form-label">@T("agents.protocol")</label>
                     <select class="form-select" @bind="l.Protocol">
@@ -208,6 +212,10 @@ else
 </SettingsShell>
 
 @code {
+    // Competenze pubbliche scritte separate da virgole.
+    static void SetSkills(LocalAgentConfig agent, object? value) =>
+        agent.PublicSkills = ((string?)value ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+
     private AgentSettings settings = new();
     private readonly Dictionary<object, (bool Ok, string Text)> results = [];
     private List<string> errors = [];

@@ -1,6 +1,7 @@
 using A2A;
 using A2A.AspNetCore;
 using AgentWeb.Shared.Agents;
+using Microsoft.EntityFrameworkCore;
 
 using static AgentWeb.Shared.Lang;
 
@@ -9,20 +10,82 @@ namespace AgentWeb.Web;
 // Agenti con protocollo "A2A": ognuno è un agente A2A su /a2a/<nome> (JSON-RPC), con la sua Agent Card in
 // /a2a/<nome>/.well-known/agent-card.json. La card è pubblica (scoperta); i messaggi richiedono un token API (awt_...).
 // Un solo server A2A per tutti: l'agente da eseguire si legge dal percorso della richiesta (le impostazioni cambiano a caldo).
-public sealed class ExposedAgentHandler(AgentRuntime runtime, AgentSettingsStore store, IHttpContextAccessor http) : IAgentHandler
+// Ogni richiesta è un task A2A (inviato → in lavorazione → risultato come artifact → completato o fallito): chi chiama può
+// seguirlo in streaming o chiederne lo stato. Come un lavoro nel canale: tempo massimo e budget dell'agente, e una riga nello storico.
+// Stesso contextId (e stesso utente) = stessa conversazione: l'agente vede gli ultimi scambi.
+public sealed class ExposedAgentHandler(AgentRuntime runtime, AgentSettingsStore store, IHttpContextAccessor http, AgentActivity activity,
+    AgentLimits limits, IDbContextFactory<AppDb> dbf, ILogger<ExposedAgentHandler> log) : IAgentHandler
 {
+    public const int HistoryTurns = 10, KeptTurns = 50, RetentionDays = 30;
+
     public async Task ExecuteAsync(RequestContext context, AgentEventQueue eventQueue, CancellationToken cancellationToken)
     {
-        var responder = new MessageResponder(eventQueue, context.ContextId);
         var name = http.HttpContext?.GetRouteValue("agent") as string;
         if (name is null || A2AExposure.Find(store.Get(), name) is not { } agent)
         {
-            await responder.ReplyAsync(T("a2a.notExposed"), cancellationToken: cancellationToken);
+            await new MessageResponder(eventQueue, context.ContextId).ReplyAsync(T("a2a.notExposed"), cancellationToken: cancellationToken);
             return;
         }
-        var answer = await runtime.AskAsync(agent.Name, context.UserText ?? "", cancellationToken);
-        await responder.ReplyAsync(answer.Length > 0 ? answer : T("agent.noAnswer"), cancellationToken: cancellationToken);
+        var caller = http.HttpContext?.User.Identity?.Name ?? "";
+        var question = context.UserText ?? "";
+        var updater = new TaskUpdater(eventQueue, context.TaskId, context.ContextId);
+        if (context.Task is null) await updater.SubmitAsync(cancellationToken: cancellationToken);
+        await updater.StartWorkAsync(cancellationToken: cancellationToken);
+        try
+        {
+            var prompt = await HistoryAsync(agent.Name, caller, context.ContextId, cancellationToken) + question;
+            var answer = "";
+            // ChannelId 0: un lavoro fuori dai canali (lo storico lo conta, la pagina Attività non lo mostra a nessuno).
+            await activity.TrackAsync(new AgentJob(0, agent.Name, null, 0),
+                async () => answer = await limits.WithinTimeLimitAsync(agent.Name, ct => runtime.AskAsync(agent.Name, prompt, ct), cancellationToken),
+                "a2a", cancellationToken);
+            if (answer.Length == 0) answer = T("agent.noAnswer");
+            await RememberAsync(agent.Name, caller, context.ContextId, question, answer); // prima di chiudere: la richiesta dopo lo vede già
+            await updater.AddArtifactAsync([Part.FromText(answer)], name: "risposta", cancellationToken: cancellationToken);
+            await updater.CompleteAsync(cancellationToken: cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Agente {Agent} esposto via A2A fallito", agent.Name);
+            // A chi chiama da fuori solo i motivi che lo riguardano (tempo, budget); il resto (errori interni) resta nel log.
+            var reason = ex is TimeoutException or TokenBudgetExceededException ? ex.Message : T("a2a.failed", agent.Name);
+            await updater.FailAsync(new Message { MessageId = Guid.NewGuid().ToString("N"), Role = Role.Agent, Parts = [Part.FromText(reason)] },
+                cancellationToken: cancellationToken);
+        }
     }
+
+    // Gli ultimi scambi di questa conversazione, solo di chi chiama (un contextId altrui non apre la sua conversazione).
+    async Task<string> HistoryAsync(string agent, string caller, string contextId, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(contextId) || caller.Length == 0) return "";
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var turns = await db.A2AExchanges.AsNoTracking().Where(e => e.Agent == agent && e.Caller == caller && e.ContextId == contextId)
+            .OrderByDescending(e => e.Id).Take(HistoryTurns).ToListAsync(ct);
+        if (turns.Count == 0) return "";
+        turns.Reverse();
+        return T("a2a.prompt.history", string.Join("\n\n", turns.Select(t => T("a2a.prompt.turn", Short(t.Question), Short(t.Answer))))) + "\n\n";
+    }
+
+    // Dopo la risposta: un errore qui non la toglie a chi l'ha chiesta (la prossima richiesta avrà solo meno contesto).
+    async Task RememberAsync(string agent, string caller, string contextId, string question, string answer)
+    {
+        if (string.IsNullOrEmpty(contextId) || caller.Length == 0) return;
+        try
+        {
+            await using var db = await dbf.CreateDbContextAsync();
+            db.A2AExchanges.Add(new A2AExchangeEntity { Agent = agent, Caller = caller, ContextId = contextId, Question = Short(question), Answer = Short(answer), At = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+            // Si tengono gli ultimi KeptTurns scambi di ogni conversazione: la tabella non cresce senza fine.
+            var old = db.A2AExchanges.Where(e => e.Agent == agent && e.Caller == caller && e.ContextId == contextId).OrderByDescending(e => e.Id).Skip(KeptTurns).Select(e => e.Id);
+            await db.A2AExchanges.Where(e => old.Contains(e.Id)).ExecuteDeleteAsync();
+            // E le conversazioni ferme da oltre RetentionDays giorni di chi chiama: tanti contextId diversi non la gonfiano.
+            var cutoff = DateTimeOffset.UtcNow.AddDays(-RetentionDays);
+            await db.A2AExchanges.Where(e => e.Agent == agent && e.Caller == caller && e.At < cutoff).ExecuteDeleteAsync();
+        }
+        catch (Exception ex) { log.LogWarning(ex, "Scambio A2A con {Agent} non salvato", agent); }
+    }
+
+    static string Short(string s) => s.Length <= 4000 ? s : s[..4000] + "…";
 }
 
 public static class A2AExposure
@@ -76,12 +139,17 @@ public static class A2AExposure
                 ],
                 DefaultInputModes = ["text/plain"],
                 DefaultOutputModes = ["text/plain"],
-                Capabilities = new AgentCapabilities { Streaming = false },
-                Skills = [new AgentSkill { Id = "ask", Name = a.Name, Description = description, Tags = ["agentweb"] }],
+                Capabilities = new AgentCapabilities { Streaming = true }, // stato del task e risultato come eventi
+                Skills = Skills(a, description),
             };
             return Results.Text(System.Text.Json.JsonSerializer.Serialize(card, A2AJsonUtilities.DefaultOptions), "application/json");
         }).AllowAnonymous();
     }
+
+    // Una skill per competenza pubblica; senza competenze, una sola skill generica con la descrizione.
+    static List<AgentSkill> Skills(LocalAgentConfig a, string description) => a.PublicSkills is { Count: > 0 } skills
+        ? [.. skills.Select((k, i) => new AgentSkill { Id = $"skill-{i + 1}", Name = k, Description = k, Tags = ["agentweb"] })]
+        : [new AgentSkill { Id = "ask", Name = a.Name, Description = description, Tags = ["agentweb"] }];
 
     // La card è pubblica: mai il prompt. La descrizione scelta dall'admin, altrimenti un'etichetta generica.
     public static string CardDescription(LocalAgentConfig a) =>

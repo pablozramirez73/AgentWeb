@@ -15,7 +15,7 @@ public sealed class TaskPlanState { public bool Planned { get; set; } }
 
 // Esegue un agente (LLM del suo provider + tool MCP + strumenti per collaborare, oppure remoto via A2A).
 // Collaborazione: un agente chiama ask_agent per consultare un altro agente; domanda e risposta compaiono nel canale.
-public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, WorkspaceStore ws, WorkspaceBus bus, NativeTools native, MemoryStore memory, AgentActivity activity, AgentLimits limits, ILogger<AgentRuntime> log)
+public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, WorkspaceStore ws, WorkspaceBus bus, NativeTools native, MemoryStore memory, AgentActivity activity, AgentLimits limits, A2APeers peers, ILogger<AgentRuntime> log)
 {
     public const int MaxDelegationDepth = 2; // A chiede a B, B può chiedere a C; C non delega oltre (niente catene infinite)
 
@@ -39,7 +39,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             if (call is not null)
             {
                 var team = await ws.ChannelAgentNamesAsync(call.ChannelId);
-                if (local.Can(AgentTools.Collaborate)) tools.AddRange(CollaborationTools(s, local.Name, call, team, ct));
+                if (local.Can(AgentTools.Collaborate)) { await WarmTeamAsync(s, team, ct); tools.AddRange(CollaborationTools(s, local.Name, call, team, ct)); }
                 tools.AddRange(native.For(local, call, team));
             }
             try
@@ -65,11 +65,24 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         }
         if (s.A2AAgents.FirstOrDefault(a => a.Enabled && a.Name.Equals(agent, StringComparison.OrdinalIgnoreCase)) is { } remote)
         {
-            var (_, client) = await AgentConnections.ConnectA2AAsync(remote, ct);
-            return (await AgentConnections.AskA2AAsync(client, prompt, ct)).Trim();
+            var reply = await peers.AskAsync(remote, prompt, ConversationKey(call), ct, resumable: call is not { Depth: > 0 });
+            if (!reply.NeedsInput) return reply.Text.Trim();
+            // L'agente remoto aspetta una risposta. Nel suo task: il task passa a chi l'ha chiesto e, alla sua risposta nel thread,
+            // torna qui e continua lo stesso task A2A. Altrove (risposta in chat, delega): la sua domanda è la risposta.
+            return call is { TaskId: not null, Depth: 0 } ? T("agent.handMarker") + " " + reply.Text.Trim() : T("conn.needsInput", reply.Text.Trim());
         }
         throw new InvalidOperationException(T("agent.notFound", agent));
     }
+
+    // Una conversazione A2A per task, per thread o per canale; le deleghe ne hanno una a parte (le chiede un altro agente).
+    static string? ConversationKey(AgentCall? call) => call switch
+    {
+        null => null,
+        { Depth: > 0 } => $"channel:{call.ChannelId}:delegate",
+        { TaskId: { } t } => $"task:{t}",
+        { ThreadId: { } m } => $"thread:{m}",
+        _ => $"channel:{call.ChannelId}",
+    };
 
     // Fino a 3 ricordi pertinenti (dell'agente e del canale) aggiunti al system prompt: la memoria aiuta anche i modelli
     // che usano poco gli strumenti. Solo ricordi abbastanza vicini alla richiesta (distanza coseno < 0,55).
@@ -83,12 +96,17 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     }
 
     // Elenco "Nome: scopo" degli altri agenti del canale, da mettere nel prompt di chi può delegare.
-    public static string Directory(AgentSettings s, string except, IReadOnlyCollection<string> team)
+    // Gli agenti A2A remoti si descrivono con la loro card (descrizione e competenze): così chi delega sceglie quello giusto.
+    public string Directory(AgentSettings s, string except, IReadOnlyCollection<string> team)
     {
         bool InTeam(string n) => !n.Equals(except, StringComparison.OrdinalIgnoreCase) && team.Contains(n, StringComparer.OrdinalIgnoreCase);
         return string.Join("\n", s.LocalAgents.Where(a => a.Enabled && InTeam(a.Name)).Select(a => $"- {a.Name}: {Short(a.Prompt)}")
-            .Concat(s.A2AAgents.Where(a => a.Enabled && InTeam(a.Name)).Select(a => $"- {a.Name}: {T("agent.remoteA2A")}")));
+            .Concat(s.A2AAgents.Where(a => a.Enabled && InTeam(a.Name)).Select(a => $"- {a.Name}: {peers.Describe(a)}")));
     }
+
+    // Prima di un elenco: le card degli agenti remoti della squadra, lette al più ogni A2APeers.CardTtl.
+    public Task WarmTeamAsync(AgentSettings s, IReadOnlyCollection<string> team, CancellationToken ct) =>
+        peers.WarmAsync(s.A2AAgents.Where(a => a.Enabled && team.Contains(a.Name, StringComparer.OrdinalIgnoreCase)), ct);
 
     // La squadra è quella del canale: un agente collabora solo con gli agenti che chi ha creato il canale vi ha inserito.
     List<AITool> CollaborationTools(AgentSettings s, string self, AgentCall call, List<string> team, CancellationToken ct) =>
@@ -300,10 +318,12 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
     }
 
-    async Task<string> TeamAsync(string agent, int channelId) =>
-        AgentRuntime.Directory(settings.Get(), agent, await ws.ChannelAgentNamesAsync(channelId)) is { Length: > 0 } d
-            ? "\n" + T("agent.team", d) + "\n"
-            : "";
+    async Task<string> TeamAsync(string agent, int channelId, CancellationToken ct = default)
+    {
+        var (s, team) = (settings.Get(), await ws.ChannelAgentNamesAsync(channelId));
+        await runtime.WarmTeamAsync(s, team, ct);
+        return runtime.Directory(s, agent, team) is { Length: > 0 } d ? "\n" + T("agent.team", d) + "\n" : "";
+    }
 
     // Canale lungo: la parte vecchia diventa un riassunto (memoria del canale) con l'LLM dell'agente che ha appena lavorato.
     async Task SummarizeAsync(AgentJob job, CancellationToken ct)

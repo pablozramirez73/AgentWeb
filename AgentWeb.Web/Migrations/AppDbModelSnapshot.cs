@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261210082646_TaskPlansAndFlows";
+    public override string LastMigrationId => "20261210090812_A2ASessionsAndExchanges";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -28,6 +28,78 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
         NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("AgentWeb.Web.A2AExchangeEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Answer")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Caller")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ContextId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Question")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Agent", "Caller", "ContextId", "Id");
+
+                b.ToTable("A2AExchanges");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.A2ASessionEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ContextId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Key")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("TaskId")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Agent", "Key")
+                    .IsUnique();
+
+                b.ToTable("A2ASessions");
+            });
 
         modelBuilder.Entity("AgentWeb.Web.ActionCardEntity", b =>
             {
