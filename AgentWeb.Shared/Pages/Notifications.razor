@@ -41,17 +41,15 @@
     NotificationSettingsDto? settings;
     PushConfigDto? config;
     PushDeviceRequest? device;
-    bool available, checkedDevice, busy;
+    bool available, supported, checkedDevice, busy;
+    Task? loading; // la configurazione arriva dopo il primo disegno: il controllo del dispositivo la aspetta
     (bool Ok, string Text)? notice;
 
-    string Status => T(!checkedDevice ? "notif.checking"
-        : device is not null ? "notif.on"
-        : available ? "notif.off"
-        : Device.Kind == "web" ? "notif.browserUnsupported"
-        : config?.Kinds.Contains(Device.Kind) == true ? "notif.appUnsupported"
-        : "notif.serverOff");
+    string Status => T(AgentWeb.Shared.Services.PushStatus.Key(checkedDevice, device is not null, config, Device.Kind, supported));
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => loading = LoadAsync();
+
+    async Task LoadAsync()
     {
         try { settings = await Accounts.GetNotificationSettingsAsync(); config = await Accounts.GetPushConfigAsync(); }
         catch (Exception ex) { notice = (false, ex.GetBaseException().Message); }
@@ -62,7 +60,9 @@
         if (!firstRender) return;
         try
         {
-            available = config is not null && config.Kinds.Contains(Device.Kind) && await Device.SupportedAsync();
+            if (loading is not null) await loading; // OnAfterRender(firstRender) arriva mentre OnInitializedAsync aspetta ancora il server
+            supported = await Device.SupportedAsync();
+            available = config is not null && config.Kinds.Contains(Device.Kind) && supported;
             if (available && await Device.CurrentAsync() is { } d)
             {
                 await Accounts.RegisterPushDeviceAsync(d); // il server potrebbe averlo dimenticato (sessione revocata): si riallinea

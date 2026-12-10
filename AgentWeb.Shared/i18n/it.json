@@ -649,6 +649,7 @@
   "notif.appUnsupported": "Questa versione dell'app non può ricevere notifiche push.",
   "notif.browserUnsupported": "Questo browser non supporta le notifiche push. Su iPhone e iPad: prima \"Aggiungi alla schermata Home\", poi apri AgentWeb da lì.",
   "notif.checking": "Controllo…",
+  "notif.configUnavailable": "Non riesco a leggere dal server la configurazione delle notifiche: ricarica la pagina.",
   "notif.denied": "Permesso negato: abilita le notifiche per AgentWeb nelle impostazioni del browser o del telefono.",
   "notif.disabled": "Notifiche disattivate su questo dispositivo.",
   "notif.enabled": "Notifiche attivate su questo dispositivo.",

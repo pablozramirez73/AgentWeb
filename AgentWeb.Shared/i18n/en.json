@@ -649,6 +649,7 @@
   "notif.appUnsupported": "This version of the app cannot receive push notifications.",
   "notif.browserUnsupported": "This browser does not support push notifications. On iPhone and iPad: first \"Add to Home Screen\", then open AgentWeb from there.",
   "notif.checking": "Checking…",
+  "notif.configUnavailable": "Couldn't read the notification settings from the server: reload the page.",
   "notif.denied": "Permission denied: allow notifications for AgentWeb in the browser or phone settings.",
   "notif.disabled": "Notifications turned off for this device.",
   "notif.enabled": "Notifications turned on for this device.",
