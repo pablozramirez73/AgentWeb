@@ -86,6 +86,8 @@ La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" 
 
 Da terminale: `agentweb flow list|show|run|save --file F.json|delete`, `agentweb task approve <id>`, `agentweb run list` e `agentweb a2a card <agente>` (scheda di un agente esposto; lo stesso token di `agentweb token create` vale per MCP e A2A).
 
+Log della CLI e del daemon: JSON in `~/.config/agentweb/logs/agentweb.log` (0600, ruotato a 5 MB × 7), `agentweb log tail [--level warn]`, `-v` o `--log-level debug` per vedere anche le richieste HTTP sul terminale. Mai testi, prompt, token o segreti; email mascherate.
+
 ## A2A: agenti remoti ed esposti
 
 - **Agenti remoti** (Impostazioni → agenti A2A), da client:

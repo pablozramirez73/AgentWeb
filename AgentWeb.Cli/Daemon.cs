@@ -44,7 +44,10 @@ public static class Daemon
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(env.Cancel);
         using var key = DaemonKeys.LoadOrCreate(env.ConfigDir);
         var secrets = new Secrets(key, DaemonKeys.Public(key), new SecretVault(env.ConfigDir));
-        env.Err.WriteLine(T(asUser is null ? "daemon.listening" : "daemon.listeningAs", machine, api.UserName, api.Server, string.Join(", ", byName.Keys), asUser));
+        // L'email nel log di launchd/systemd è mascherata come nel file di log (niente PII nei log).
+        env.Err.WriteLine(T(asUser is null ? "daemon.listening" : "daemon.listeningAs", machine, CliLog.MaskEmail(api.UserName), api.Server, string.Join(", ", byName.Keys), asUser));
+        env.Log.Info("daemon", "started", ("machine", machine), ("runtimes", string.Join(",", byName.Keys)), ("parallel", parallel),
+            ("isolated", asUser is not null), ("passEnv", passEnv.Count), ("server", api.Server));
         return await RunWorkersAsync(api, env, byName, done, stop, machine, passEnv, parallel, asUser, secrets);
     }
 
@@ -76,8 +79,9 @@ public static class Daemon
                 if (!SecretVault.ValidName(secret.Name)) throw new System.Security.Cryptography.CryptographicException(T("daemon.secretName", secret.Name));
                 s.Vault.Set(secret.Agent, secret.Name, Jwe.Open(s.Key, secret.Jwe));
                 env.Err.WriteLine(T("daemon.secretSaved", secret.Name, secret.Agent)); // mai il valore
+                env.Log.Info("daemon", "secret saved", ("name", secret.Name), ("agent", secret.Agent));
             }
-            catch (System.Security.Cryptography.CryptographicException ex) { error = ex.Message; }
+            catch (System.Security.Cryptography.CryptographicException ex) { error = ex.Message; env.Log.Error("daemon", "secret not opened", ex, ("name", secret.Name), ("agent", secret.Agent)); }
             (await api.SendRawAsync(HttpMethod.Post, $"api/daemon/secrets/{secret.Id}/ack", new SecretAckRequest(error), ct)).Dispose();
         }
     }
@@ -96,6 +100,7 @@ public static class Daemon
                 catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException && !stop.IsCancellationRequested)
                 {
                     env.Err.WriteLine(T("daemon.unreachable", ex.Message));
+                    env.Log.Warn("daemon", "server unreachable, retrying in 5 s", ("error", ex.Message));
                     await Task.Delay(TimeSpan.FromSeconds(5), stop.Token);
                     continue;
                 }
@@ -104,11 +109,16 @@ public static class Daemon
                 if (!r.IsSuccessStatusCode)
                 {
                     env.Err.WriteLine(T("daemon.httpError", (int)r.StatusCode));
+                    env.Log.Warn("daemon", "poll refused, retrying in 5 s", ("status", (int)r.StatusCode));
                     await Task.Delay(TimeSpan.FromSeconds(5), stop.Token);
                     continue;
                 }
                 var d = (await r.Content.ReadFromJsonAsync<DaemonDelivery>(CliJson.Options, stop.Token))!;
+                using var scope = CliLog.Scope("dlv-" + d.Id[..Math.Min(8, d.Id.Length)]); // gli eventi di questa consegna
                 env.Err.WriteLine($"daemon: → {d.Id[..8]} {d.Runtime}"); // mai il prompt nei log
+                var replay = done.ContainsKey(d.Id);
+                env.Log.Info("daemon", "delivery received", ("delivery", d.Id), ("runtime", d.Runtime), ("agent", d.Agent), ("promptChars", d.Prompt.Length), ("replay", replay));
+                using var timed = env.Log.Time("daemon", "delivery finished").With("delivery", d.Id).With("runtime", d.Runtime);
                 if (!done.TryGetValue(d.Id, out var result))
                 {
                     // Prima di eseguire: i segreti appena inviati (la risposta che ha fatto ripartire questo lavoro) devono esserci già.
@@ -119,7 +129,10 @@ public static class Daemon
                     done[d.Id] = result;
                     if (done.Count > 1000) done.Clear(); // basta ricordare le ultime
                 }
-                (await api.SendRawAsync(HttpMethod.Post, $"api/daemon/deliveries/{d.Id}/complete", result, stop.Token)).Dispose(); // 404: già scaduta, il server l'ha riassegnata
+                using (var completed = await api.SendRawAsync(HttpMethod.Post, $"api/daemon/deliveries/{d.Id}/complete", result, stop.Token)) // 404: già scaduta, il server l'ha riassegnata
+                    timed.With("ok", result.Error is null).With("outputChars", result.Text?.Length ?? 0).With("accepted", completed.IsSuccessStatusCode);
+                // Il testo dell'errore può contenere lo stderr del runtime (e quindi pezzi del lavoro): nel log solo che è fallita.
+                if (result.Error is not null) timed.Level(CliLogLevel.Warn).With("errorChars", result.Error.Length);
                 env.Err.WriteLine($"daemon: ← {d.Id[..8]} {(result.Error is null ? "ok" : T("daemon.error", result.Error))}");
             }
         }
@@ -136,6 +149,7 @@ public static class Daemon
             stop.Cancel(); // termina i processi figli ancora attivi
             try { await Task.WhenAll(workers); } catch { /* già riportato dal primo */ }
             env.Err.WriteLine("daemon: fermato");
+            env.Log.Info("daemon", "stopped", ("signal", env.Cancel.IsCancellationRequested));
         }
     }
 
@@ -184,7 +198,12 @@ public static class Daemon
         if (asUser is not null && secrets.Count > 0) env.Err.WriteLine(T("daemon.secretsAsUser", d.Agent));
         using var process = new Process { StartInfo = StartInfo(rt, passEnv, asUser, secrets) };
         try { process.Start(); }
-        catch (Exception ex) { return new(null, T("daemon.cannotStart", rt.File, ex.Message)); }
+        catch (Exception ex)
+        {
+            env.Log.Error("daemon", "runtime did not start", ex, ("runtime", rt.Name), ("file", rt.File));
+            return new(null, T("daemon.cannotStart", rt.File, ex.Message));
+        }
+        env.Log.Debug("daemon", "runtime started", ("runtime", rt.Name), ("pid", process.Id), ("secrets", secrets.Count), ("isolated", asUser is not null));
         // Fuori dal callback: Cancel() esegue le registrazioni in fila, e il kill via sudo può attendere fino a 5 s per processo.
         using var kill = run.Token.Register(() => _ = Task.Run(() => Kill(process, asUser)));
 
@@ -202,10 +221,14 @@ public static class Daemon
                 try
                 {
                     using var h = await api.SendRawAsync(HttpMethod.Post, $"api/daemon/deliveries/{d.Id}/heartbeat", null, run.Token);
-                    if (h.StatusCode == HttpStatusCode.NotFound) return; // annullata o riassegnata
+                    env.Log.Trace("daemon", "heartbeat", ("status", (int)h.StatusCode));
+                    if (h.StatusCode == HttpStatusCode.NotFound) { env.Log.Warn("daemon", "delivery cancelled or reassigned by the server"); return; } // annullata o riassegnata
                 }
                 // Rete assente o lenta per un attimo (anche il timeout di HttpClient): ci pensa il lease se dura troppo.
-                catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException && !run.IsCancellationRequested) { }
+                catch (Exception ex) when (ex is HttpRequestException || ex is TaskCanceledException && !run.IsCancellationRequested)
+                {
+                    env.Log.Warn("daemon", "heartbeat failed", ("error", ex.Message));
+                }
             }
         });
 
@@ -222,6 +245,9 @@ public static class Daemon
         try { await heartbeat; } catch (OperationCanceledException) { }
         stop.ThrowIfCancellationRequested();
         var (output, error) = (await stdout, await stderr);
+        // Mai l'output del runtime nel log (è la risposta dell'agente): solo codice d'uscita e dimensioni.
+        env.Log.Write(process.ExitCode == 0 ? CliLogLevel.Debug : CliLogLevel.Warn, "daemon", "runtime exited", null,
+            ("runtime", rt.Name), ("exitCode", process.ExitCode), ("stdoutChars", output.Length), ("stderrChars", error.Length));
         return process.ExitCode == 0 ? new(output.Trim(), null)
             : new(null, T("daemon.exited", rt.Name, process.ExitCode, Tail(error)));
     }

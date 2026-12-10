@@ -14,7 +14,7 @@ public static class CliApp
     // Riassunto leggibile delle regole: quella eseguibile è Phase3AuthorizationTests.Matrix. Cambiando una regola, aggiornare entrambe.
     static string Manual => T("cli.manual");
 
-    static readonly HashSet<string> Flags =["--json", "--private", "--password-stdin", "--help", "-h"];
+    static readonly HashSet<string> Flags =["--json", "--private", "--password-stdin", "--help", "-h", "-v"];
 
     sealed record Args(List<string> Positional, Dictionary<string, string> Options, HashSet<string> Switches, Dictionary<string, List<string>> All)
     {
@@ -25,11 +25,78 @@ public static class CliApp
         public string Rest(int from, string what) => Positional.Count > from ? string.Join(' ', Positional.Skip(from)) : throw new CliException(T("cli.missing", what), ExitCodes.Usage);
     }
 
+    // Ogni comando è un evento di log con id, nome (solo le parole del comando, mai gli argomenti: possono essere testo
+    // dell'utente), codice d'uscita e durata.
     public static async Task<int> RunAsync(string[] argv, CliEnvironment env)
+    {
+        Args a;
+        try { a = Parse(argv); env.Log = CreateLog(a, env); }
+        catch (CliException ex) { env.Err.WriteLine(ex.Message); return ex.ExitCode; }
+        using var scope = CliLog.Scope(CliLog.NewId());
+        using var timed = env.Log.Time("cli", "command").With("command", CommandName(a))
+            .With("version", typeof(CliApp).Assembly.GetName().Version?.ToString(3));
+        try
+        {
+            var code = await RunCoreAsync(a, env);
+            timed.With("exit", code);
+            if (code != ExitCodes.Ok) timed.Level(CliLogLevel.Warn);
+            return code;
+        }
+        catch (Exception ex) { timed.With("exit", "crash").Fail(ex); throw; }
+    }
+
+    // Solo parole di comando note: un comando sbagliato ("ciao mondo") non porta nel log quello che l'utente ha scritto.
+    static readonly HashSet<string> Commands = ["login", "logout", "whoami", "sessions", "token", "2fa", "channel", "message", "task", "flow", "run",
+        "a2a", "agent", "user", "daemon", "manual", "log"];
+    static readonly HashSet<string> Verbs = ["list", "create", "send", "read", "reply", "thread", "search", "members", "invite", "done", "reopen", "approve",
+        "show", "run", "save", "delete", "status", "setup", "enable", "disable", "revoke", "install", "uninstall", "path", "tail", "card", "start"];
+
+    static string CommandName(Args a) => a.Positional.ElementAtOrDefault(0) switch
+    {
+        null => "help",
+        var c when !Commands.Contains(c) => "unknown",
+        var c => a.Positional.ElementAtOrDefault(1) is { } v && Verbs.Contains(v) ? $"{c} {v}" : c,
+    };
+
+    // --log-level / AGENTWEB_LOG_LEVEL (terminale; -v = debug), --log-file PATH|none / AGENTWEB_LOG_FILE,
+    // --log-format text|json / AGENTWEB_LOG_FORMAT. Il file riceve sempre almeno info (e debug/trace se chiesti).
+    static CliLog CreateLog(Args a, CliEnvironment env)
+    {
+        var console = a.Switches.Contains("-v") ? CliLogLevel.Debug : CliLogLevel.Off;
+        if ((a.Opt("--log-level") ?? env.GetEnv("AGENTWEB_LOG_LEVEL")) is { Length: > 0 } text && !CliLog.TryParse(text, out console))
+            throw new CliException(T("cli.badLogLevel", text), ExitCodes.Usage);
+        var format = (a.Opt("--log-format") ?? env.GetEnv("AGENTWEB_LOG_FORMAT") ?? "text").Trim().ToLowerInvariant();
+        if (format is not ("text" or "json")) throw new CliException(T("cli.badLogFormat", format), ExitCodes.Usage);
+        var path = (a.Opt("--log-file") ?? env.GetEnv("AGENTWEB_LOG_FILE")) switch
+        {
+            "none" or "off" => null,
+            { Length: > 0 } f => Path.GetFullPath(f),
+            _ => CliLog.DefaultFile(env.ConfigDir),
+        };
+        var fileLevel = console is CliLogLevel.Trace or CliLogLevel.Debug ? console : CliLogLevel.Info;
+        var log = new CliLog(fileLevel, path, console, env.Err, format == "json");
+        if (log.FileError is { } why && a.Positional.FirstOrDefault() != "log") env.Err.WriteLine(T("cli.logFileUnavailable", path, why));
+        return log;
+    }
+
+    // log path | log tail [--lines N] [--level LIVELLO] [--json]: senza server, legge il file di log locale.
+    static int LogCommand(Args a, CliEnvironment env)
+    {
+        var path = env.Log.FilePath ?? throw new CliException(env.Log.FileError is { } why ? T("cli.logFileUnavailable", "", why).Trim() : T("cli.logDisabled"), ExitCodes.Usage);
+        if (a.Positional.ElementAtOrDefault(1) == "path") { env.Out.WriteLine(path); return ExitCodes.Ok; }
+        if (a.Positional.ElementAtOrDefault(1) != "tail") throw new CliException(T("cli.unknownCommand", string.Join(' ', a.Positional.Take(2))), ExitCodes.Usage);
+        var lines = a.Opt("--lines") is { } n ? Int(n) : 50;
+        var min = CliLogLevel.Trace;
+        if (a.Opt("--level") is { } l && !CliLog.TryParse(l, out min)) throw new CliException(T("cli.badLogLevel", l), ExitCodes.Usage);
+        var events = CliLog.Tail(path, Math.Clamp(lines, 1, 10_000), min);
+        env.Out.WriteLine(events.Count == 0 ? T("cli.none") : string.Join('\n', a.Json ? events : events.Select(CliLog.Pretty)));
+        return ExitCodes.Ok;
+    }
+
+    static async Task<int> RunCoreAsync(Args a, CliEnvironment env)
     {
         try
         {
-            var a = Parse(argv);
             if (a.Positional.Count == 0 || a.Switches.Contains("--help") || a.Switches.Contains("-h"))
             {
                 env.Out.WriteLine(Help);
@@ -42,6 +109,7 @@ public static class CliApp
                 case "login": return await LoginAsync(a, env, store);
                 case "logout": return await LogoutAsync(env, store);
                 case "manual": env.Out.WriteLine(Manual); return ExitCodes.Ok;
+                case "log": return LogCommand(a, env);
                 case "daemon" when a.Positional.ElementAtOrDefault(1) is "install" or "uninstall": return Service(a, env);
             }
             if (command == "daemon") Daemon.CheckOptions(a.Many("--runtime").Count, DaemonEnv(a), a.Opt("--as-user"));
@@ -113,11 +181,14 @@ public static class CliApp
         }
         catch (CliException ex)
         {
+            // Il messaggio può ripetere ciò che l'utente ha scritto (nomi, testo): nel log solo il codice d'uscita.
+            env.Log.Warn("cli", "command failed", ("exit", ex.ExitCode));
             env.Err.WriteLine(ex.Message);
             return ex.ExitCode;
         }
         catch (HttpRequestException ex)
         {
+            env.Log.Error("cli", "server unreachable", ex);
             env.Err.WriteLine(T("cli.unreachable", ex.Message));
             return ExitCodes.Error;
         }
@@ -147,7 +218,7 @@ public static class CliApp
     static ApiClient Connect(CliEnvironment env, CredentialStore store)
     {
         var creds = store.Load() ?? throw new CliException(T("cli.notSignedIn"), ExitCodes.Unauthenticated);
-        return new ApiClient(Http(env, creds.Server), store, creds);
+        return new ApiClient(Http(env, creds.Server), store, creds, env.Log);
     }
 
     static HttpClient Http(CliEnvironment env, string server)
@@ -199,7 +270,7 @@ public static class CliApp
         {
             try
             {
-                var api = new ApiClient(Http(env, creds.Server), store, creds);
+                var api = new ApiClient(Http(env, creds.Server), store, creds, env.Log);
                 var me = await api.GetAsync<AccountInfo>("api/account/me");
                 if (me.SessionId is { } sid) await api.PostAsync($"api/account/sessions/{sid}/revoke", null);
             }
@@ -240,8 +311,9 @@ public static class CliApp
     // Scrive (o rimuove) il file di avvio automatico; caricarlo resta un comando esplicito dell'utente.
     static int Service(Args a, CliEnvironment env)
     {
-        var keep = new[] { "--runtime", "--machine", "--env", "--parallel", "--as-user" };
-        var args = keep.SelectMany(k => a.Many(k).SelectMany(v => new[] { k, v })).ToList();
+        var keep = new[] { "--runtime", "--machine", "--env", "--parallel", "--as-user", "--log-level", "--log-file", "--log-format" };
+        // --log-file relativo: il servizio parte da un'altra cartella, quindi si salva il percorso assoluto.
+        var args = keep.SelectMany(k => a.Many(k).SelectMany(v => new[] { k, k == "--log-file" && v is not ("none" or "off") ? Path.GetFullPath(v) : v })).ToList();
         if (a.Positional[1] == "install" && a.Many("--runtime").Count == 0) throw new CliException(T("cli.needRuntime"), ExitCodes.Usage);
         foreach (var r in a.Many("--runtime")) Daemon.ParseRuntime(r); // errori di sintassi subito, non al primo avvio
         if (a.Positional[1] == "install") Daemon.CheckOptions(a.Many("--runtime").Count, DaemonEnv(a), a.Opt("--as-user"));
