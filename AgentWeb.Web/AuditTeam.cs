@@ -7,7 +7,7 @@ namespace AgentWeb.Web;
 
 // Orchestratore di audit di AgentWeb: un flusso a quattro passi con tre revisori (difetti, sicurezza, performance) e un
 // coordinatore che compone il verdetto dai loro risultati. Si crea da sé: alla prima chiamata aggiunge gli agenti che
-// mancano (con lo stesso LLM degli agenti già configurati), salva il flusso, mette tutti nel canale e avvia l'audit.
+// mancano (con il modello scelto in configurazione, Audit:Llm), salva il flusso, mette tutti nel canale e avvia l'audit.
 // Idempotente: richiamarlo sullo stesso canale riavvia un nuovo audit con gli stessi agenti e lo stesso flusso.
 public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, WorkspaceStore ws, IConfiguration config, ILogger<AuditTeam> log)
 {
@@ -57,29 +57,41 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
         // Prima di toccare qualsiasi cosa: senza i permessi per crearli, la squadra deve esserci già tutta.
         if (!isAdmin && Members.Any(m => !s.LocalAgents.Any(a => a.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
             throw new UnauthorizedAccessException(T("audit.adminFirst"));
-        // Gli agenti nuovi non devono inventarsi un modello: prendono quello degli agenti già in uso, se ce n'è uno.
-        var template = s.LocalAgents.FirstOrDefault(a => a.Enabled && !string.IsNullOrWhiteSpace(a.Llm.DefaultModel));
         var added = new List<string>();
+        LlmProviderConfig? llm = null;
         foreach (var (name, promptKey) in Members)
         {
             if (s.LocalAgents.Any(a => a.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) continue;
+            llm ??= ConfiguredLlm();
             s.LocalAgents.Add(new LocalAgentConfig
             {
                 Name = name,
                 Prompt = T(promptKey),
                 Tools = [AgentTools.Collaborate, AgentTools.ReadChannel, AgentTools.Memory, AgentTools.Web],
-                Llm = template is null
-                    ? new LlmProviderConfig { Kind = LlmKinds.OllamaLocal, Url = config["Ollama:Url"] ?? "http://localhost:11434", DefaultModel = config["Ollama:Model"] ?? "" }
-                    : new LlmProviderConfig { Kind = template.Llm.Kind, Url = template.Llm.Url, ApiKey = template.Llm.ApiKey, DefaultModel = template.Llm.DefaultModel },
+                Llm = new LlmProviderConfig { Kind = llm.Kind, Url = llm.Url, ApiKey = llm.ApiKey, DefaultModel = llm.DefaultModel },
             });
             added.Add(name);
         }
         if (added.Count > 0)
         {
-            settings.Save(s); // dentro il gate di StartAsync: nessun altro audit salva nel frattempo
+            // Dentro il gate di StartAsync: nessun altro audit salva nel frattempo. Configurazione non valida: 400, file intatto.
+            try { settings.Save(s); }
+            catch (InvalidOperationException ex) { throw new ArgumentException(T("audit.llmInvalid", ex.Message)); }
             log.LogInformation("Agenti di audit creati: {Agents}", string.Join(", ", added));
         }
         return [.. Members.Select(m => m.Name)];
+    }
+
+    // L'LLM degli agenti nuovi si sceglie in configurazione (Audit:Llm:Kind, Url, ApiKey, DefaultModel; ApiKey da variabile
+    // d'ambiente, mai nel repo). Niente indovinare dagli agenti esistenti: si userebbero chiave e quota di un altro agente,
+    // o il daemon di un utente, che si troverebbe a eseguire sul suo computer bersagli scelti da altri. Mai un daemon.
+    LlmProviderConfig ConfiguredLlm()
+    {
+        var llm = config.GetSection("Audit:Llm").Get<LlmProviderConfig>();
+        if (llm is null || string.IsNullOrWhiteSpace(llm.Kind) || string.IsNullOrWhiteSpace(llm.DefaultModel))
+            throw new ArgumentException(T("audit.llmMissing"));
+        if (llm.Kind == LlmKinds.Daemon) throw new ArgumentException(T("audit.llmDaemon"));
+        return llm;
     }
 
     async Task<FlowDto> EnsureFlowAsync(string user, CancellationToken ct)

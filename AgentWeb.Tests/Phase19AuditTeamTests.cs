@@ -19,6 +19,17 @@ public sealed class Phase19AuditTeamTests
         LocalAgents = [new() { Name = "Capo", Prompt = "Coordini il lavoro.", Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = "capo" } }],
     };
 
+    // Il modello dei revisori si sceglie in configurazione (Audit:Llm), mai copiandolo da un altro agente.
+    static TestApp AppFor(FakeLlm llm, Dictionary<string, string?>? extra = null)
+    {
+        var config = new Dictionary<string, string?>
+        {
+            ["Audit:Llm:Kind"] = LlmKinds.OpenAI, ["Audit:Llm:Url"] = llm.Url + "/v1", ["Audit:Llm:ApiKey"] = "chiave-audit", ["Audit:Llm:DefaultModel"] = "revisore",
+        };
+        foreach (var (k, v) in extra ?? []) config[k] = v;
+        return new TestApp(config);
+    }
+
     static async Task<(HttpClient Alice, int Channel)> WorldAsync(TestApp app, FakeLlm llm)
     {
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(Seed(llm)));
@@ -38,7 +49,7 @@ public sealed class Phase19AuditTeamTests
     public async Task FirstAudit_CreatesTheTeamAndTheFlow_ThenStartsFourSteps()
     {
         await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
-        using var app = new TestApp();
+        using var app = AppFor(llm);
         var (alice, channel) = await WorldAsync(app, llm);
 
         var run = (await (await StartAsync(alice, channel, "src/AgentWeb.Web/WorkspaceStore.cs")).Content.ReadFromJsonAsync<AuditRunDto>())!;
@@ -48,7 +59,7 @@ public sealed class Phase19AuditTeamTests
         Assert.Equal(Team, run.Agents);
         Assert.True(run.RootTaskId > 0);
 
-        // Gli agenti: i quattro nuovi, con lo stesso LLM di quelli già configurati (nessun modello inventato).
+        // Gli agenti: i quattro nuovi, con il modello scelto in configurazione (Audit:Llm), nessuno inventato o copiato.
         var stored = Stored(app);
         foreach (var name in Team)
         {
@@ -81,7 +92,7 @@ public sealed class Phase19AuditTeamTests
     public async Task SecondAudit_ReusesTheSameAgentsAndFlow()
     {
         await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
-        using var app = new TestApp();
+        using var app = AppFor(llm);
         var (alice, channel) = await WorldAsync(app, llm);
 
         var first = (await (await StartAsync(alice, channel, "primo giro")).Content.ReadFromJsonAsync<AuditRunDto>())!;
@@ -97,7 +108,7 @@ public sealed class Phase19AuditTeamTests
     public async Task Audit_OnACannelOfSomebodyElse_IsForbidden_AndLeavesNoTrace()
     {
         await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
-        using var app = new TestApp();
+        using var app = AppFor(llm);
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(Seed(llm)));
         await app.CreateUserAsync(Alice);
         await app.CreateUserAsync(Bob);
@@ -117,7 +128,7 @@ public sealed class Phase19AuditTeamTests
     public async Task FirstAudit_ByANonAdmin_IsForbidden_AndDoesNotTouchTheSettings()
     {
         await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
-        using var app = new TestApp();
+        using var app = AppFor(llm);
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(Seed(llm)));
         var before = await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"));
         await app.CreateUserAsync(Bob);
@@ -138,7 +149,7 @@ public sealed class Phase19AuditTeamTests
     public async Task AfterTheAdminsFirstAudit_ANonAdmin_CanStartOne_InTheirChannel()
     {
         await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
-        using var app = new TestApp();
+        using var app = AppFor(llm);
         var (alice, aliceChannel) = await WorldAsync(app, llm);
         Assert.Equal(HttpStatusCode.OK, (await StartAsync(alice, aliceChannel, "primo giro")).StatusCode);
         var after = await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"));
@@ -158,7 +169,7 @@ public sealed class Phase19AuditTeamTests
     public async Task TwoFirstAudits_AtTheSameTime_BothStart_WithOneTeamAndOneFlow()
     {
         await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
-        using var app = new TestApp();
+        using var app = AppFor(llm);
         var (alice, channel) = await WorldAsync(app, llm);
         var other = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("audit-2"))).Content.ReadFromJsonAsync<ChannelDto>())!;
 
@@ -174,7 +185,7 @@ public sealed class Phase19AuditTeamTests
     public async Task AuditStart_FromTheCli_IsLoggedByName()
     {
         await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
-        using var app = new TestApp();
+        using var app = AppFor(llm);
         await WorldAsync(app, llm);
         var config = Path.Combine(app.Dir, "cli");
         async Task<(int Code, string Out)> Cli(string? stdin, params string[] args)
@@ -193,5 +204,46 @@ public sealed class Phase19AuditTeamTests
         var log = (await Cli(null, "log", "tail", "--lines", "50")).Out;
         Assert.Contains("command=audit start", log);
         Assert.DoesNotContain("command=unknown", log);
+    }
+
+    // Un daemon in testa alle impostazioni non diventa il modello dei revisori: usano solo quello configurato.
+    [Fact]
+    public async Task TheReviewers_UseTheConfiguredModel_NeverAnotherAgentsDaemonOrKey()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm);
+        var seed = Seed(llm);
+        seed.LocalAgents.Insert(0, new() { Name = "SulMac", Prompt = "Gira sul computer di Bob.", Llm = new() { Kind = LlmKinds.Daemon, Url = Bob, DefaultModel = "claude" } });
+        await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(seed));
+        await app.CreateUserAsync(Alice, admin: true);
+        var alice = await app.LoginAsync(Alice);
+        var channel = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("audit"))).Content.ReadFromJsonAsync<ChannelDto>())!;
+
+        Assert.Equal(HttpStatusCode.OK, (await StartAsync(alice, channel.Id, "src/")).StatusCode);
+
+        var team = Stored(app).LocalAgents.Where(a => Team.Contains(a.Name)).ToList();
+        Assert.Equal(4, team.Count);
+        Assert.All(team, a => Assert.Equal((LlmKinds.OpenAI, "revisore", "chiave-audit"), (a.Llm.Kind, a.Llm.DefaultModel, a.Llm.ApiKey)));
+        Assert.All(team, a => Assert.Null(a.DaemonOwner));
+    }
+
+    [Theory]
+    [InlineData(null, "audit.llmMissing")]        // niente Audit:Llm: si rifiuta invece di indovinare
+    [InlineData(LlmKinds.Daemon, "audit.llmDaemon")] // un daemon non è mai il modello dei revisori
+    public async Task FirstAudit_WithoutAValidConfiguredModel_IsRefused_AndChangesNothing(string? kind, string message)
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm, kind is null
+            ? new() { ["Audit:Llm:Kind"] = null, ["Audit:Llm:Url"] = null, ["Audit:Llm:ApiKey"] = null, ["Audit:Llm:DefaultModel"] = null }
+            : new() { ["Audit:Llm:Kind"] = kind, ["Audit:Llm:Url"] = Bob });
+        var (alice, channel) = await WorldAsync(app, llm);
+        var before = await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"));
+
+        var r = await StartAsync(alice, channel, "src/");
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Equal(AgentWeb.Shared.Lang.T(message), await r.Content.ReadAsStringAsync());
+        Assert.Equal(before, await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json")));
+        Assert.Empty((await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!);
     }
 }
