@@ -27,6 +27,18 @@ public sealed class SettingsPagesTests
         Assert.Contains(content, html);
     }
 
+    // Il token API vale per MCP e per gli agenti esposti via A2A: la pagina lo dice e mostra l'indirizzo /a2a/<nome>.
+    [Fact]
+    public async Task DevicesPage_ExplainsTheTokenAlsoForA2A()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("alice@test.it");
+        using var browser = await BrowserLoginAsync(app, "alice@test.it");
+        var html = await (await browser.GetAsync("/devices")).Content.ReadAsStringAsync();
+        Assert.Contains("Token per agenti esterni (MCP e A2A)", html);
+        Assert.Contains("/a2a/&lt;nome&gt;", html);
+    }
+
     // Agenti: come Utenti, voce del menu e pagina solo per gli amministratori. Prima un utente normale vedeva
     // un modulo vuoto con "Impossibile leggere le impostazioni: … 403".
     [Fact]

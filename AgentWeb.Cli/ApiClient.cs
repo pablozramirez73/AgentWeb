@@ -63,6 +63,11 @@ public sealed class ApiClient(HttpClient http, CredentialStore store, Credential
     public async Task PostAsync(string path, object? body) =>
         (await SendAsync(() => new(HttpMethod.Post, path) { Content = body is null ? null : JsonContent.Create(body, options: CliJson.Options) })).Dispose();
 
+    public async Task<T> PutAsync<T>(string path, object? body) =>
+        await ReadAsync<T>(await SendAsync(() => new(HttpMethod.Put, path) { Content = body is null ? null : JsonContent.Create(body, options: CliJson.Options) }));
+
+    public async Task DeleteAsync(string path) => (await SendAsync(() => new(HttpMethod.Delete, path))).Dispose();
+
     // Come le altre chiamate (refresh, 401 -> codice 3), ma restituisce la risposta qualunque sia lo stato: 204, 404… li gestisce chi chiama.
     public Task<HttpResponseMessage> SendRawAsync(HttpMethod method, string path, object? body, CancellationToken ct) =>
         SendCoreAsync(() => new(method, path) { Content = body is null ? null : JsonContent.Create(body, options: CliJson.Options) }, ct);

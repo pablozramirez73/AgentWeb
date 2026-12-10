@@ -84,6 +84,8 @@ La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" 
 - **Flussi**: editor dei flussi riutilizzabili (passi con agente, "dopo i passi", approvazione; `{input}` diventa il testo di partenza) e avvio in un canale.
 - **Lavori**: albero degli ultimi lavori degli agenti (deleghe, passi, job messi in coda da un agente), con durata, errori e token del sotto-albero. API: `GET /api/workspace/runs?roots=30`.
 
+Da terminale: `agentweb flow list|show|run|save --file F.json|delete`, `agentweb task approve <id>`, `agentweb run list` e `agentweb a2a card <agente>` (scheda di un agente esposto; lo stesso token di `agentweb token create` vale per MCP e A2A).
+
 ## A2A: agenti remoti ed esposti
 
 - **Agenti remoti** (Impostazioni → agenti A2A), da client:
