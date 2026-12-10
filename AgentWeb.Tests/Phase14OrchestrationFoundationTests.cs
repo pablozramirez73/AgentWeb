@@ -120,6 +120,9 @@ public sealed class Phase14OrchestrationFoundationTests
         Assert.Equal(capo.RunId, esperto.ParentRunId);
         Assert.Equal(capo.RunId, esperto.RootRunId);
         Assert.Equal("delega", esperto.Kind);
+        // Dopo la delega il capo torna al suo lavoro: la sua seconda chiamata (la sintesi) conta per lui, non per l'esperto.
+        Assert.Equal(4, capo.InputTokens + capo.OutputTokens);    // 2 chiamate da 2 token
+        Assert.Equal(2, esperto.InputTokens + esperto.OutputTokens);
     }
 
     // Un agente che menziona un altro agente mette in coda un lavoro a sé, collegato all'albero di chi l'ha scritto.
