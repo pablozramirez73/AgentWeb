@@ -48,6 +48,10 @@
     int startChannel;
     string startInput = "";
     bool busy;
+    // Orchestratore di audit: bersaglio da controllare e canale in cui far lavorare il team.
+    string auditTarget = "";
+    int auditChannel;
+    bool auditBusy;
 
     protected override async Task OnInitializedAsync()
     {
@@ -88,7 +92,10 @@
             switch (tab)
             {
                 case "plans": tasks = await Ws.GetAllTasksAsync(); break;
-                case "flows": flows = await Ws.GetFlowsAsync(); agents = await Ws.GetAgentsAsync(); break;
+                case "flows":
+                    flows = await Ws.GetFlowsAsync(); agents = await Ws.GetAgentsAsync();
+                    if (auditChannel == 0) auditChannel = channels.FirstOrDefault()?.Id ?? 0;
+                    break;
                 default: runs = await Ws.GetRunTreesAsync(); break;
             }
             loadError = null;
@@ -160,6 +167,24 @@
             }
         </article>;
 
+    // Avvia l'audit: il server crea (se mancano) i tre revisori e il coordinatore, salva il flusso e fa partire i passi.
+    async Task StartAuditAsync()
+    {
+        if (auditChannel == 0) { error = T("audit.channelRequired"); return; }
+        if (auditTarget.Trim().Length == 0) { error = T("audit.targetRequired"); return; }
+        auditBusy = true;
+        try
+        {
+            var run = await Ws.StartAuditAsync(new StartAuditRequest(auditChannel, auditTarget.Trim()));
+            notice = T("audit.started", run.RootTaskId, string.Join(", ", run.Agents));
+            error = null;
+            tab = "plans"; // i quattro passi si seguono da lì
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; return; }
+        finally { auditBusy = false; }
+        await LoadAsync();
+    }
+
     async Task ApproveAsync(TaskDto step)
     {
         busy = true;
@@ -187,6 +212,26 @@
     RenderFragment Flows() => __builder =>
     {
         if (form is not null) { @Editor(form); return; }
+        @* Orchestratore di audit: tre revisori e un coordinatore, quattro passi in un flusso pronto. *@
+        <article class="flow audit-start">
+            <h3>@T("audit.title")</h3>
+            <p class="muted">@T("audit.help")</p>
+            <div class="row g-2">
+                <div class="col-md-4">
+                    <label class="form-label" for="audit-channel">@T("audit.channel")</label>
+                    <select id="audit-channel" class="form-select" @bind="auditChannel">
+                        @foreach (var c in channels) { <option value="@c.Id">@ChannelName(c.Id)</option> }
+                    </select>
+                </div>
+                <div class="col-md-8">
+                    <label class="form-label" for="audit-target">@T("audit.target")</label>
+                    <input id="audit-target" class="form-control" maxlength="@PlanRules.MaxInput" @bind="auditTarget" placeholder="@T("audit.target.placeholder")" />
+                </div>
+            </div>
+            <div class="flow-actions">
+                <button class="btn btn-primary btn-sm" disabled="@auditBusy" @onclick="StartAuditAsync">@T("audit.start")</button>
+            </div>
+        </article>
         <div class="orch-actions">
             <button class="btn btn-primary" @onclick="() => { form = new FlowForm(); editingId = null; notice = null; }">@T("orch.newFlow")</button>
         </div>

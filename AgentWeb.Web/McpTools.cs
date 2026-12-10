@@ -11,7 +11,7 @@ namespace AgentWeb.Web;
 // Server MCP di AgentWeb (/mcp): Claude, Hermes e qualsiasi client MCP lavorano nel workspace come l'utente del token.
 // Ogni tool passa da WorkspaceStore con quell'utente: stesse regole di web, app e CLI (canali privati compresi).
 [McpServerToolType]
-public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentSettingsStore settings, IHttpContextAccessor http, FlowStore flows)
+public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentSettingsStore settings, IHttpContextAccessor http, FlowStore flows, AuditTeam audits)
 {
     string User => http.HttpContext?.User.Identity?.Name ?? throw new McpException(T("mcp.err.unauthenticated"));
 
@@ -79,6 +79,13 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         [LDescription("mcp.channel")] string channel,
         [LDescription("mcp.run_flow.input")] string input) =>
         Run(async () => await store.StartFlowAsync(await ChannelAsync(channel), User, await flows.FindAsync(flow), input));
+
+    // Orchestratore di audit: prepara (una volta sola) i tre revisori e il coordinatore, poi li fa lavorare in quattro passi.
+    [McpServerTool(Name = "start_audit"), LDescription("mcp.start_audit")]
+    public Task<AuditRunDto> StartAudit(
+        [LDescription("mcp.channel")] string channel,
+        [LDescription("mcp.start_audit.target")] string target) =>
+        Run(async () => await audits.StartAsync(await ChannelAsync(channel), User, http.HttpContext?.User.IsInRole(AccountEndpoints.AdminRole) == true, target));
 
     // Solo gli agenti con protocollo "MCP" sono raggiungibili da qui (gli altri restano interni o su A2A).
     List<LocalAgentConfig> McpAgents() => settings.Get().LocalAgents.Where(a => a.Enabled && a.Protocol == AgentProtocols.Mcp).ToList();

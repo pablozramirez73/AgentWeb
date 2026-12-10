@@ -81,14 +81,22 @@ La coda presuppone **una sola istanza** del server: all'avvio tutti i job "in co
 La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" dell'app) mostra solo i canali che vedi e ha tre schede:
 
 - **Piani**: i task divisi in passi, con l'avanzamento, gli stati, le dipendenze, i risultati e il pulsante *Approva* sui passi in attesa.
-- **Flussi**: editor dei flussi riutilizzabili (passi con agente, "dopo i passi", approvazione; `{input}` diventa il testo di partenza) e avvio in un canale.
+- **Flussi**: in cima *Audit del codice* (vedi la sezione sotto), poi l'editor dei flussi riutilizzabili (passi con agente, "dopo i passi", approvazione; `{input}` diventa il testo di partenza) e avvio in un canale.
 - **Lavori**: albero degli ultimi lavori degli agenti (deleghe, passi, job messi in coda da un agente), con durata, errori e token del sotto-albero. API: `GET /api/workspace/runs?roots=30`.
 
-Da terminale: `agentweb flow list|show|run|save --file F.json|delete`, `agentweb task approve <id>`, `agentweb run list` e `agentweb a2a card <agente>` (scheda di un agente esposto; lo stesso token di `agentweb token create` vale per MCP e A2A).
+Da terminale: `agentweb flow list|show|run|save --file F.json|delete`, `agentweb audit start <canale> <bersaglio>`, `agentweb task approve <id>`, `agentweb run list` e `agentweb a2a card <agente>` (scheda di un agente esposto; lo stesso token di `agentweb token create` vale per MCP e A2A).
 
 Server della CLI solo in `https://` (`http://` solo verso questo computer, es. `http://localhost:5294`): password, token e lavori del daemon non viaggiano in chiaro. Il daemon interrompe un runtime che non risponde entro `--timeout` minuti (default 14: il server aspetta al massimo 15) e, se la rete cade mentre invia il risultato, riprova per circa un minuto; poi lo tiene pronto per la riconsegna del server, senza rieseguire il runtime.
 
 Log della CLI e del daemon: JSON in `~/.config/agentweb/logs/agentweb.log` (0600, ruotato a 5 MB × 7), `agentweb log tail [--level warn]`, `-v` o `--log-level debug` per vedere anche le richieste HTTP sul terminale. Mai testi, prompt, token o segreti; email mascherate.
+
+## Audit del codice (orchestratore)
+
+`POST /api/workspace/audits` con `{ channelId, target }` — oppure `agentweb audit start <canale> <bersaglio>`, oppure il tool MCP `start_audit`. Alla prima chiamata crea gli agenti che mancano (`bug-auditor`, `security-auditor`, `performance-auditor`, `audit-lead`, vedi `AuditTeam.cs`) con lo stesso LLM degli agenti già configurati, salva il flusso `audit-completo` e li aggiunge al canale; poi avvia i quattro passi: i tre revisori lavorano in parallelo, il coordinatore compone il verdetto dai loro risultati. Le chiamate successive riusano agenti e flusso, senza duplicati.
+
+- I tre revisori rispondono con blocchi `FINDING n / severity / file / what / why / fix` (`NO FINDINGS` se non trovano nulla): è il formato che il coordinatore sa unire.
+- Serve che il canale sia tuo: gli agenti vanno aggiunti al canale, e questo lo può fare solo chi lo ha creato (`403` altrimenti, senza creare né agenti né flusso).
+- I revisori hanno i gruppi *Collaborare*, *Leggere il canale*, *Memoria* e *Web*; si modificano come qualsiasi agente dalla pagina Agenti (prompt compreso).
 
 ## A2A: agenti remoti ed esposti
 

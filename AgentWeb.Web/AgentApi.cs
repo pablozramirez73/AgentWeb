@@ -122,6 +122,9 @@ public static class AgentApi
         });
         ws.MapPost("/flows/{id:int}/run", async (int id, RunFlowRequest b, FlowStore f, WorkspaceStore s, ClaimsPrincipal u, CancellationToken ct) =>
             await s.StartFlowAsync(b.ChannelId, User(u), await f.GetAsync(id, ct), b.Input));
+        // Orchestratore di audit: crea gli agenti revisori e il flusso se mancano, li mette nel canale e avvia i quattro passi.
+        ws.MapPost("/audits", (StartAuditRequest b, AuditTeam team, ClaimsPrincipal u, CancellationToken ct) =>
+            team.StartAsync(b.ChannelId, User(u), u.IsInRole(AccountEndpoints.AdminRole), b.Target, ct));
         ws.MapGet("/channels/{id:int}/reactions", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetReactionsAsync(id, User(u)));
         ws.MapPost("/channels/{id:int}/messages/{mid:long}/reactions", (int id, long mid, ReactionRequest b, WorkspaceStore s, ClaimsPrincipal u) =>
             s.ToggleReactionAsync(id, mid, User(u), b.Emoji));

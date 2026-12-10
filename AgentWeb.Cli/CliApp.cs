@@ -47,7 +47,7 @@ public static class CliApp
 
     // Solo parole di comando note: un comando sbagliato ("ciao mondo") non porta nel log quello che l'utente ha scritto.
     static readonly HashSet<string> Commands = ["login", "logout", "whoami", "sessions", "token", "2fa", "channel", "message", "task", "flow", "run",
-        "a2a", "agent", "user", "daemon", "manual", "log"];
+        "a2a", "agent", "user", "daemon", "manual", "log", "audit"];
     static readonly HashSet<string> Verbs = ["list", "create", "send", "read", "reply", "thread", "search", "members", "invite", "done", "reopen", "approve",
         "show", "run", "save", "delete", "status", "setup", "enable", "disable", "revoke", "install", "uninstall", "path", "tail", "card", "start"];
 
@@ -164,6 +164,7 @@ public static class CliApp
                 "flow run" => await RunFlowAsync(env, a, api),
                 "flow save" => await SaveFlowAsync(env, a, api),
                 "flow delete" => await Done(env, a, api.DeleteAsync($"api/workspace/flows/{(await FlowAsync(api, a.At(2, T("cli.arg.flow")))).Id}")),
+                "audit start" => await StartAuditAsync(env, a, api),
 
                 "run list" => Print(env, a, await api.GetAsync<List<RunNodeDto>>($"api/workspace/runs?roots={(a.Opt("--roots") is { } n ? Int(n) : 10)}"), RunTree),
                 "a2a card" => await A2ACardAsync(env, a, api),
@@ -386,6 +387,15 @@ public static class CliApp
         var input = a.Positional.Count > 4 ? string.Join(' ', a.Positional.Skip(4)) : "";
         var root = await api.PostAsync<TaskDto>($"api/workspace/flows/{flow.Id}/run", new RunFlowRequest(channel, input));
         return Print(env, a, root, t => T("cli.flowStarted", flow.Name, t.Id));
+    }
+
+    // audit start <canale> <bersaglio...>: crea se mancano i tre revisori e il coordinatore, poi avvia i quattro passi.
+    static async Task<int> StartAuditAsync(CliEnvironment env, Args a, ApiClient api)
+    {
+        var channel = await ChannelAsync(api, a.At(2, T("cli.arg.channel")));
+        var target = a.Positional.Count > 3 ? string.Join(' ', a.Positional.Skip(3)) : "";
+        var run = await api.PostAsync<AuditRunDto>("api/workspace/audits", new StartAuditRequest(channel, target));
+        return Print(env, a, run, r => T("cli.auditStarted", r.Flow, r.RootTaskId, string.Join(", ", r.Agents)));
     }
 
     // flow save --file F.json (o - per stdin): JSON { name, description, steps: [{ title, description, assignee, after, approval }] }.

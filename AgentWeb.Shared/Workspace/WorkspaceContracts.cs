@@ -183,6 +183,8 @@ public interface IWorkspaceClient
     Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow); // id null = nuovo
     Task DeleteFlowAsync(int id);
     Task<TaskDto> RunFlowAsync(int id, RunFlowRequest run);    // il task del flusso
+    // Orchestratore di audit: crea agenti e flusso se mancano e avvia i quattro passi nel canale.
+    Task<AuditRunDto> StartAuditAsync(StartAuditRequest request);
     Task<List<RunNodeDto>> GetRunTreesAsync(int roots = 30);   // gli ultimi `roots` lavori di partenza con i figli (al più RunTreeLimits.MaxPerTree per albero)
     Task<Dictionary<string, string>> GetAgentIconsAsync(); // nome agente -> SVG quadrato (da mostrare solo come <img>)
 }

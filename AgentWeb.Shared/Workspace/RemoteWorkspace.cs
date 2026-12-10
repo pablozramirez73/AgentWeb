@@ -481,6 +481,7 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
         await RemoteAgentSettingsService.EnsureOkAsync(r, default);
     }
     public Task<TaskDto> RunFlowAsync(int id, RunFlowRequest run) => PostAsync<TaskDto>($"api/workspace/flows/{id}/run", run);
+    public Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) => PostAsync<AuditRunDto>("api/workspace/audits", request);
     public Task<List<RunNodeDto>> GetRunTreesAsync(int roots = 30) => GetAsync<List<RunNodeDto>>($"api/workspace/runs?roots={roots}");
     public Task<Dictionary<string, string>> GetAgentIconsAsync() => GetAsync<Dictionary<string, string>>("api/workspace/agents/icons");
 

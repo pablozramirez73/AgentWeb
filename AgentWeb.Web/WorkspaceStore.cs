@@ -641,6 +641,10 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.removedAgent", user, agent.Trim()));
     }
 
+    // Chi può cambiare gli agenti di un canale: chi lo ha creato. Pubblico perché serve anche a chi prepara un team
+    // (AuditTeam) prima di aggiungere gli agenti.
+    public Task EnsureChannelOwnerAsync(int channelId, string user) => EnsureOwnerAsync(channelId, user);
+
     async Task EnsureOwnerAsync(int channelId, string user)
     {
         if ((await channelCache.EnsureAccessAsync(channelId, user)).CreatedBy != user)
