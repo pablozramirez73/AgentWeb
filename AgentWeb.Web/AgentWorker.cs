@@ -12,7 +12,7 @@ public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null, i
 
 // Esegue un agente (LLM del suo provider + tool MCP + strumenti per collaborare, oppure remoto via A2A).
 // Collaborazione: un agente chiama ask_agent per consultare un altro agente; domanda e risposta compaiono nel canale.
-public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, WorkspaceStore ws, WorkspaceBus bus, NativeTools native, MemoryStore memory, AgentActivity activity, ILogger<AgentRuntime> log)
+public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, WorkspaceStore ws, WorkspaceBus bus, NativeTools native, MemoryStore memory, AgentActivity activity, AgentLimits limits, ILogger<AgentRuntime> log)
 {
     public const int MaxDelegationDepth = 2; // A chiede a B, B può chiedere a C; C non delega oltre (niente catene infinite)
 
@@ -113,7 +113,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             // Un lavoro a sé: i token e il modello di chi risponde non finiscono nel lavoro di chi ha chiesto.
             var answer = "";
             await activity.TrackAsync(new AgentJob(call.ChannelId, name, null, call.Depth + 1),
-                async () => answer = await AskAsync(name, prompt, ct, call with { Depth = call.Depth + 1 }), "delega", ct);
+                async () => answer = await limits.WithinTimeLimitAsync(name, token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }), ct), "delega", ct);
             if (answer.Length == 0) answer = T("agent.noAnswer");
             await ws.PostAsync(call.ChannelId, name, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
             return answer;
@@ -178,6 +178,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             try
             {
                 if (await queue.TryTakeAsync(ct) is { } job) return job;
+                if (queue.TakeRefusedTasks()) { await RequeueOrphanTasksAsync(ct); continue; } // coda vuota: c'è posto per i task rifiutati
                 await queue.WaitAsync(Poll, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -208,28 +209,47 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         catch (Exception ex) { log.LogWarning(ex, "Job {Job} finito ma non tolto dalla coda: potrebbe ripartire al prossimo avvio", job.JobId); }
     }
 
-    // All'avvio: job interrotti di nuovo in attesa, task degli agenti senza job (es. creati prima della coda persistente) in coda.
+    // All'avvio: job interrotti di nuovo in attesa, quelli abbandonati detti nel canale, task degli agenti senza job in coda.
+    // Il DB può non essere ancora pronto (Postgres che riparte insieme al server): si riprova invece di fermare il worker.
     async Task RecoverAsync(CancellationToken ct)
     {
-        var (abandoned, queued) = await queue.RecoverAsync(ct);
-        foreach (var taskId in abandoned) await ws.FinishTaskAsync(taskId, WorkStatus.Failed, T("agent.jobAbandoned", AgentQueue.MaxAttempts));
-        foreach (var t in await ws.RecoverAgentTasksAsync())
-            if (!queued.Contains(t.Id)) await queue.EnqueueAsync(new(t.ChannelId, t.Assignee!, t.Id, 0), ct);
-    }
-
-    // Il lavoro dell'agente entro il suo tempo massimo. Oltre: TimeoutException (non una cancellazione, che vorrebbe dire
-    // "server che si spegne"), così il task diventa Fallito e nel canale si legge il motivo.
-    async Task<string> AskLimitedAsync(AgentJob job, string prompt, AgentCall call, CancellationToken ct)
-    {
-        var timeout = limits.TimeoutFor(job.Agent);
-        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(timeout);
-        try { return await runtime.AskAsync(job.Agent, prompt, limit.Token, call); }
-        catch (Exception) when (limit.IsCancellationRequested && !ct.IsCancellationRequested)
+        for (var attempt = 1; ; attempt++)
         {
-            throw new TimeoutException(T("agent.timeout", job.Agent, Math.Round(timeout.TotalMinutes, 2)));
+            try
+            {
+                foreach (var j in await queue.RecoverAsync(ct)) await ReportAbandonedAsync(j);
+                await ws.RecoverAgentTasksAsync(); // "In corso" senza più un worker -> "Da fare"
+                await RequeueOrphanTasksAsync(ct);
+                return;
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                log.LogWarning(ex, "Ripresa della coda degli agenti non riuscita (tentativo {Attempt}): nuovo tentativo tra 5 s", attempt);
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+            }
         }
     }
+
+    async Task ReportAbandonedAsync(AgentJobEntity j)
+    {
+        var reason = T("agent.jobAbandoned", AgentQueue.MaxAttempts);
+        try
+        {
+            if (j.TaskId is { } taskId) await ws.FinishTaskAsync(taskId, WorkStatus.Failed, reason);
+            await ws.PostAsync(j.ChannelId, "Sistema", AuthorKind.System, T("agent.couldNotAnswer", j.Agent, reason), WorkspaceStore.NoMentions, parentId: j.ThreadId);
+        }
+        catch (Exception ex) { log.LogWarning(ex, "Job abbandonato {Job} non riportato nel canale {Channel}", j.Id, j.ChannelId); } // es. canale eliminato
+    }
+
+    // Task "Da fare" di un agente senza job: rifiutati a coda piena (si riprova quando la coda si svuota) o di prima della coda.
+    async Task RequeueOrphanTasksAsync(CancellationToken ct)
+    {
+        foreach (var t in await queue.OrphanTasksAsync(ct))
+            if (!await queue.EnqueueAsync(new(t.ChannelId, t.Assignee!, t.Id, 0), ct)) return; // ancora piena: ci si riprova più avanti
+    }
+
+    Task<string> AskLimitedAsync(AgentJob job, string prompt, AgentCall call, CancellationToken ct) =>
+        limits.WithinTimeLimitAsync(job.Agent, token => runtime.AskAsync(job.Agent, prompt, token, call), ct);
 
     async Task HandleAsync(AgentJob job, CancellationToken ct)
     {

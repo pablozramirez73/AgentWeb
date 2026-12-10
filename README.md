@@ -56,10 +56,11 @@ Fondamenta dell'orchestratore (fase 1). Codice in `AgentWeb.Web/AgentQueue.cs`, 
 |---|---|---|
 | `Agents:TimeoutMinutes` | `30` | tempo massimo di un lavoro, deleghe comprese; oltre, il lavoro si ferma e il task risulta fallito (`0` = nessun limite) |
 | `Agents:TokenBudget` | `0` | token massimi di un lavoro, deleghe comprese (`0` = nessun limite); controllati prima di ogni chiamata al modello |
-| `Agents:QueueCapacity` | `5000` | job in attesa o in corso; oltre, la richiesta si rifiuta e nel canale si spiega perché |
+| `Agents:QueueCapacity` | `5000` | job in attesa o in corso; oltre, la richiesta si rifiuta e nel canale si spiega perché (un task rifiutato riparte da solo appena c'è posto) |
 | `Agents:MaxParallel` | numero di core | job eseguiti insieme |
 
-Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo.
+Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo (a un agente daemon non si possono dare token massimi). Una delega ha il tempo massimo del suo agente, dentro quello di chi ha delegato.
+La coda presuppone **una sola istanza** del server: all'avvio tutti i job "in corso" si considerano interrotti. Con più repliche servirebbero lease per job, come in `DaemonBroker`.
 
 ## Training RL di agenti esterni (Lightning)
 

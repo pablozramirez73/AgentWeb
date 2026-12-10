@@ -206,6 +206,8 @@ public sealed partial class AgentSettings
             if (AgentProtocols.All.All(x => x.Value != a.Protocol)) errors.Add(T("val.protocol", a.Name, a.Protocol));
             if (a.TimeoutMinutes is < 0 or > MaxTimeoutMinutes) errors.Add(T("val.timeout", a.Name, MaxTimeoutMinutes));
             if (a.TokenBudget < 0) errors.Add(T("val.tokenBudget", a.Name));
+            // Il daemon non riporta i token (risponde con il solo testo): un budget non si potrebbe rispettare.
+            if (a.TokenBudget > 0 && a.DaemonOwner is not null) errors.Add(T("val.tokenBudgetDaemon", a.Name));
             foreach (var t in a.Tools ?? [])
             {
                 if (t.StartsWith(AgentTools.McpPrefix) ? McpServers.All(m => !m.Name.Equals(t[AgentTools.McpPrefix.Length..], StringComparison.OrdinalIgnoreCase))

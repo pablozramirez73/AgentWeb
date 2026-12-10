@@ -93,6 +93,12 @@ public sealed class AgentActivity
         if (job.TaskId is { } t) span?.SetTag("agentweb.task", t);
         running[run.Id] = run;
         var usage = Current.Value = new Usage(run.Id, rootId, job.Agent, limits.TokenBudgetFor(job.Agent), parent);
+        try { await TrackCoreAsync(job, work, kind, ct, run, parentRunId, rootId, usage, span); }
+        finally { Current.Value = parent; } // esplicito: chi ha delegato torna al suo lavoro anche se il flusso fosse condiviso
+    }
+
+    async Task TrackCoreAsync(AgentJob job, Func<Task> work, string kind, CancellationToken ct, Run run, Guid? parentRunId, Guid rootId, Usage usage, Activity? span)
+    {
         var watch = Stopwatch.StartNew();
         string? error = null;
         var cancelled = false;

@@ -89,7 +89,8 @@ public sealed class Phase14OrchestrationFoundationTests
         using var second = new TestApp(sharedDatabase: first.Database);
         await File.WriteAllTextAsync(Path.Combine(second.Dir, "agentsettings.json"), JsonSerializer.Serialize(settings));
         using var alice2 = await second.LoginAsync(Alice);
-        await WaitForAsync(alice2, channel, m => m.Any(x => x.Kind == AuthorKind.Agent && x.Text == "ripreso dopo il riavvio"));
+        var after = await WaitForAsync(alice2, channel, m => m.Any(x => x.Kind == AuthorKind.Agent && x.Text == "ripreso dopo il riavvio"));
+        Assert.Contains(after, x => x.Kind == AuthorKind.System && x.Text.Contains("interrotto 3 volte")); // l'abbandono si dice nel canale
 
         var task = (await alice2.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single(t => t.Id == stuckTask);
         Assert.Equal(WorkStatus.Failed, task.Status);
@@ -199,6 +200,44 @@ public sealed class Phase14OrchestrationFoundationTests
         Assert.Equal(0, queue.Count);
     }
 
+    // Un task rifiutato a coda piena non si perde: nel canale lo si dice e parte da solo appena la coda si libera.
+    [Fact]
+    public async Task TaskRefusedByAFullQueue_StartsByItself_WhenThereIsRoom()
+    {
+        await using var llm = await FakeLlm.StartAsync("fatto");
+        using var app = new TestApp(new() { ["Agents:QueueCapacity"] = "1", ["Agents:MaxParallel"] = "1" });
+        var (alice, channel) = await WorldAsync(app, Team(llm), "Lento", "Esperto");
+        using var _ = alice;
+        Assert.True(await app.Services.GetRequiredService<AgentQueue>().EnqueueAsync(new(channel, "Lento", null, 1))); // occupa l'unico posto per 1,5 s
+        var task = (await (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks", new NewTaskRequest("analisi", "", "Esperto"))).Content.ReadFromJsonAsync<TaskDto>())!;
+
+        await WaitForAsync(alice, channel, m => m.Any(x => x.Kind == AuthorKind.System && x.Text.Contains($"task #{task.Id}") && x.Text.Contains("appena si libera")));
+        TaskDto? done = null;
+        for (var i = 0; i < 100 && done is null; i++)
+        {
+            await Task.Delay(100);
+            done = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.FirstOrDefault(t => t.Id == task.Id && t.Status == WorkStatus.Done);
+        }
+        Assert.NotNull(done);
+    }
+
+    // Una delega ha il tempo massimo del suo agente: oltre, chi ha delegato riceve il motivo e continua (qui lo riassume).
+    [Fact]
+    public async Task Delegation_PastTheDelegatesTimeLimit_ReturnsTheReasonToTheCaller()
+    {
+        await using var llm = await FakeLlm.StartAsync("troppo tardi");
+        using var app = new TestApp(new() { ["Agents:TimeoutMinutes"] = "0.005" }); // default 0,3 s: vale per l'esperto lento
+        var team = Team(llm);
+        team.LocalAgents[0].TimeoutMinutes = 1;            // il capo ha un minuto
+        team.LocalAgents[1].Llm.DefaultModel = "lento";    // l'esperto ci mette 1,5 s
+        var (alice, channel) = await WorldAsync(app, team, "Capo", "Esperto");
+        using var _ = alice;
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages", new NewMessageRequest("@Capo serve un parere"))).EnsureSuccessStatusCode();
+
+        var messages = await WaitForAsync(alice, channel, m => m.Any(x => x.Author == "Capo" && x.Text.StartsWith("sintesi:")));
+        Assert.Contains("tempo massimo", messages.Single(x => x.Author == "Capo" && x.Text.StartsWith("sintesi:")).Text);
+    }
+
     [Fact]
     public void Limits_AreValidated()
     {
@@ -208,6 +247,12 @@ public sealed class Phase14OrchestrationFoundationTests
         Assert.Contains(errors, e => e.Contains("token massimi"));
         s.LocalAgents[0].TimeoutMinutes = AgentSettings.MaxTimeoutMinutes;
         s.LocalAgents[0].TokenBudget = 50_000;
+        Assert.Empty(s.Validate(allowStdio: false));
+
+        // Un daemon non riporta i token: niente budget, solo il tempo massimo.
+        s.LocalAgents[0].Llm = new() { Kind = LlmKinds.Daemon, Url = "bob@test.it", DefaultModel = "claude" };
+        Assert.Contains(s.Validate(allowStdio: false), e => e.Contains("daemon"));
+        s.LocalAgents[0].TokenBudget = 0;
         Assert.Empty(s.Validate(allowStdio: false));
     }
 }

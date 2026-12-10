@@ -148,7 +148,7 @@ public sealed partial class WorkspaceStore
             if (await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId) is { } task) await TryResumeTaskAsync(task, inChannel, root);
         }
         else if (inChannel.FirstOrDefault(a => a.Equals(card.Author, StringComparison.OrdinalIgnoreCase)) is { } agent)
-            await queue.EnqueueAsync(new(card.ChannelId, agent, null, 1, root, reply.Id));
+            await EnqueueOrNoticeAsync(new(card.ChannelId, agent, null, 1, root, reply.Id));
         return dto;
     }
 

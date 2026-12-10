@@ -28,7 +28,7 @@ public sealed record AgentJob(int ChannelId, string Agent, int? TaskId, int Dept
 
 // Metodi con parametro "user": chiamati per conto di una persona, passano da ChannelVisibility.
 // PostAsync/StartTaskAsync/FinishTaskAsync: autorità interna del server (agenti e messaggi di sistema).
-public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons, ChannelCache channelCache)
+public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons, ChannelCache channelCache, ILogger<WorkspaceStore> log)
 {
     const int MaxMentionDepth = 3;          // agente che menziona agente: massimo 3 salti, niente loop infiniti
     public const int NoMentions = MaxMentionDepth; // depth per messaggi le cui @menzioni non devono attivare agenti (deleghe)
@@ -478,11 +478,27 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return dto;
     }
 
-    // Coda degli agenti piena: alla persona che ha scritto si dice che l'agente non risponderà, invece di tacere.
+    // Coda degli agenti piena (o non raggiungibile): alla persona che ha scritto si dice che l'agente non risponderà, invece di tacere.
     async Task EnqueueOrTellAsync(AgentJob job, AuthorKind kind)
     {
-        if (!await queue.EnqueueAsync(job) && kind == AuthorKind.User)
-            await PostAsync(job.ChannelId, "Sistema", AuthorKind.System, T("sys.agentQueueFull", job.Agent), parentId: job.ParentId);
+        if (!await queue.EnqueueAsync(job) && kind == AuthorKind.User) await TellNotQueuedAsync(job);
+    }
+
+    // Task e risposte a schede: se il job non entra in coda lo si dice sempre nel canale. Un task non si perde comunque:
+    // resta "Da fare" e il worker lo rimette in coda appena c'è posto (AgentQueue.OrphanTasksAsync).
+    internal async Task EnqueueOrNoticeAsync(AgentJob job)
+    {
+        if (!await queue.EnqueueAsync(job)) await TellNotQueuedAsync(job);
+    }
+
+    async Task TellNotQueuedAsync(AgentJob job)
+    {
+        try
+        {
+            var text = job.TaskId is { } id ? T("sys.agentQueueFullTask", job.Agent, id) : T("sys.agentQueueFull", job.Agent);
+            await PostAsync(job.ChannelId, "Sistema", AuthorKind.System, text, NoMentions, parentId: job.ParentId);
+        }
+        catch (Exception ex) { log.LogWarning(ex, "Avviso di coda piena non pubblicato nel canale {Channel}", job.ChannelId); }
     }
 
     // Task passato a una persona (Da fare, non di un agente, con il suo agente ancora nel canale): torna all'agente e riparte.
@@ -499,7 +515,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         {
             task.Assignee = task.Agent; task.AssigneeIsAgent = true; task.UpdatedAt = now;
             bus.Publish(new("task", task.ChannelId, Task: ToDto(task)));
-            await queue.EnqueueAsync(new(task.ChannelId, task.Agent, task.Id, 0, thread));
+            await EnqueueOrNoticeAsync(new(task.ChannelId, task.Agent, task.Id, 0, thread));
         }
         return true;
     }
@@ -674,7 +690,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var dto = ToDto(t);
         bus.Publish(new("task", channelId, Task: dto));
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.agentCreatedTask", agent, t.Id, title, assignee));
-        await queue.EnqueueAsync(new(channelId, assignee, t.Id, 0));
+        await EnqueueOrNoticeAsync(new(channelId, assignee, t.Id, 0));
         return dto;
     }
 
@@ -732,7 +748,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (agent is not null)
         {
             // Prima in coda: se la conferma non si pubblica il task parte lo stesso. La conferma va nel thread della richiesta.
-            await queue.EnqueueAsync(new(m.ChannelId, agent, t.Id, 0, m.Id));
+            await EnqueueOrNoticeAsync(new(m.ChannelId, agent, t.Id, 0, m.Id));
             await PostAsync(m.ChannelId, agent, AuthorKind.Agent, T("agent.takesTask", t.Id) + (string.IsNullOrWhiteSpace(plan) ? "" : $"\n{plan.Trim()}"), NoMentions, parentId: m.Id);
         }
         return dto;
@@ -799,7 +815,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var dto = ToDto(t);
         bus.Publish(new("task", channelId, Task: dto));
         await PostAsync(channelId, "Sistema", AuthorKind.System, assignee is null ? T("sys.createdTask", user, t.Id, title) : T("sys.createdTaskFor", user, t.Id, title, assignee));
-        if (isAgent) await queue.EnqueueAsync(new(channelId, assignee!, t.Id, 0));
+        if (isAgent) await EnqueueOrNoticeAsync(new(channelId, assignee!, t.Id, 0));
         return dto;
     }
 
@@ -839,7 +855,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             WorkStatus.Backlog => "sys.taskBacklog", _ => "sys.taskClosed",
         };
         await PostAsync(t.ChannelId, "Sistema", AuthorKind.System, T(key, user, t.Id));
-        if (status == WorkStatus.Todo && t.AssigneeIsAgent) await queue.EnqueueAsync(new(t.ChannelId, t.Assignee!, t.Id, 0));
+        if (status == WorkStatus.Todo && t.AssigneeIsAgent) await EnqueueOrNoticeAsync(new(t.ChannelId, t.Assignee!, t.Id, 0));
     }
 
     // Dal worker: prende il task solo se è ancora "Da fare". Aggiornamento condizionale nel DB (atomico): con più lavoratori
