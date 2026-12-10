@@ -52,7 +52,8 @@ public static class CliApp
                 "sessions list" => Print(env, a, await api.GetAsync<List<SessionDto>>("api/account/sessions"),
                     l => Lines(l, s => $"{s.Id}  {s.Kind,-4} {s.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}{(s.Current ? T("cli.thisSession") : "")}  {s.Device}")),
                 "token create" => Print(env, a, await api.PostAsync<ApiTokenDto>("api/account/tokens", new NewApiTokenRequest(a.Rest(2, T("cli.arg.tokenName")))),
-                    t => T("cli.tokenCreated", t.Name) + $"\n{t.Token}\n\nClaude Code:\n  claude mcp add --transport http agentweb {api.Server}mcp --header \"Authorization: Bearer {t.Token}\""),
+                    t => T("cli.tokenCreated", t.Name) + $"\n{t.Token}\n\nClaude Code:\n  claude mcp add --transport http agentweb {api.Server}mcp --header \"Authorization: Bearer {t.Token}\""
+                        + "\n\n" + T("cli.tokenA2A", $"{api.Server}a2a/<{T("tokens.agentName")}>/.well-known/agent-card.json")),
                 "2fa status" => Print(env, a, await api.GetAsync<TwoFactorDto>("api/account/2fa"), t => T(t.Enabled ? "cli.2fa.on" : "cli.2fa.off")),
                 "2fa setup" => Print(env, a, await api.GetAsync<TwoFactorDto>("api/account/2fa"), t => t.Enabled ? T("cli.2fa.already") : T("cli.2fa.setup", t.SharedKey, t.AuthenticatorUri)),
                 "2fa enable" => await Done(env, a, api.PostAsync("api/account/2fa/enable", new TwoFactorCodeRequest(a.At(2, T("cli.arg.code"))))),
@@ -80,12 +81,24 @@ public static class CliApp
                     l => Lines(l, h => $"#{h.ChannelName} [{h.Message.Id}] {h.Message.At.ToLocalTime():yyyy-MM-dd HH:mm} {h.Message.Author}: {h.Message.Text}")),
 
                 "task list" => Print(env, a, await api.GetAsync<List<TaskDto>>($"api/workspace/channels/{await ChannelAsync(api, a.At(2, T("cli.arg.channel")))}/tasks"),
-                    l => Lines(l, t => $"#{t.Id,-4} {t.Status,-10} {t.Title}{(t.Assignee is null ? "" : $"  → {(t.AssigneeIsAgent ? "@" : "")}{t.Assignee}")}")),
+                    l => Lines(l, TaskLine)),
                 "task create" => Print(env, a, await api.PostAsync<TaskDto>($"api/workspace/channels/{await ChannelAsync(api, a.At(2, T("cli.arg.channel")))}/tasks",
                     new NewTaskRequest(a.Rest(3, T("cli.arg.title")), a.Opt("--description") ?? "", a.Opt("--assign") is "me" ? NewTaskRequest.Me : a.Opt("--assign"))),
                     t => $"#{t.Id} {t.Title}"),
                 "task done" => await Done(env, a, api.PostAsync($"api/workspace/tasks/{Int(a.At(2, T("cli.arg.taskId")))}/status", new { status = WorkStatus.Done })),
                 "task reopen" => await Done(env, a, api.PostAsync($"api/workspace/tasks/{Int(a.At(2, T("cli.arg.taskId")))}/status", new { status = WorkStatus.Todo })),
+                // Un passo di piano "da approvare" passa da In attesa a Da fare: il server accetta solo se i passi prima sono fatti.
+                "task approve" => await Done(env, a, api.PostAsync($"api/workspace/tasks/{Int(a.At(2, T("cli.arg.taskId")))}/status", new { status = WorkStatus.Todo })),
+
+                "flow list" => Print(env, a, await api.GetAsync<List<FlowDto>>("api/workspace/flows"),
+                    l => Lines(l, f => $"{f.Id,4}  {f.Name}  ({T("cli.flowSteps", f.Steps.Count)}){(f.Description.Length > 0 ? "  " + f.Description : "")}")),
+                "flow show" => Print(env, a, await FlowAsync(api, a.At(2, T("cli.arg.flow"))), FlowText),
+                "flow run" => await RunFlowAsync(env, a, api),
+                "flow save" => await SaveFlowAsync(env, a, api),
+                "flow delete" => await Done(env, a, api.DeleteAsync($"api/workspace/flows/{(await FlowAsync(api, a.At(2, T("cli.arg.flow")))).Id}")),
+
+                "run list" => Print(env, a, await api.GetAsync<List<RunNodeDto>>($"api/workspace/runs?roots={(a.Opt("--roots") is { } n ? Int(n) : 10)}"), RunTree),
+                "a2a card" => await A2ACardAsync(env, a, api),
 
                 "agent list" => Print(env, a, await api.GetAsync<List<string>>("api/workspace/agents"), l => string.Join('\n', l.Select(n => "@" + n))),
                 "user create" => await CreateUserAsync(env, a, api),
@@ -254,6 +267,96 @@ public static class CliApp
         else throw new CliException(T("cli.newUserPassword"), ExitCodes.Usage);
         await api.PostAsync("api/admin/users", new { email, password });
         return Print(env, a, new { userName = email }, _ => T("cli.userCreated", email));
+    }
+
+    // Task con le informazioni di piano: passo di quale task, dopo quali passi, da approvare.
+    static string TaskLine(TaskDto t) =>
+        $"#{t.Id,-4} {t.Status,-10} {t.Title}{(t.Assignee is null ? "" : $"  → {(t.AssigneeIsAgent ? "@" : "")}{t.Assignee}")}"
+        + (t.ParentTaskId is { } p ? "  " + T("cli.stepOf", p) : "")
+        + (t.DependsOn is { Count: > 0 } d ? "  " + T("cli.after", string.Join(",", d.Select(x => "#" + x))) : "")
+        + (t.NeedsApproval ? "  " + T("cli.needsApproval") : "");
+
+    // <flusso> = id o nome (senza differenza tra maiuscole e minuscole, come sul server).
+    static async Task<FlowDto> FlowAsync(ApiClient api, string idOrName)
+    {
+        var flows = await api.GetAsync<List<FlowDto>>("api/workspace/flows");
+        return (int.TryParse(idOrName, out var id) ? flows.FirstOrDefault(f => f.Id == id) : null)
+            ?? flows.FirstOrDefault(f => f.Name.Equals(idOrName, StringComparison.OrdinalIgnoreCase))
+            ?? throw new CliException(T("cli.flowNotFound", idOrName));
+    }
+
+    static string FlowText(FlowDto f) =>
+        $"{f.Id}  {f.Name}" + (f.Description.Length > 0 ? "\n" + f.Description : "") + "\n"
+        + string.Join('\n', f.Steps.Select((s, i) => $"  {i + 1}. {s.Title}  → @{s.Assignee}"
+            + (s.After is { Count: > 0 } d ? "  " + T("cli.after", string.Join(",", d)) : "")
+            + (s.Approval ? "  " + T("cli.needsApproval") : "")));
+
+    // flow run <flusso> <canale> [testo...]: il testo prende il posto di {input} nei passi.
+    static async Task<int> RunFlowAsync(CliEnvironment env, Args a, ApiClient api)
+    {
+        var flow = await FlowAsync(api, a.At(2, T("cli.arg.flow")));
+        var channel = await ChannelAsync(api, a.At(3, T("cli.arg.channel")));
+        var input = a.Positional.Count > 4 ? string.Join(' ', a.Positional.Skip(4)) : "";
+        var root = await api.PostAsync<TaskDto>($"api/workspace/flows/{flow.Id}/run", new RunFlowRequest(channel, input));
+        return Print(env, a, root, t => T("cli.flowStarted", flow.Name, t.Id));
+    }
+
+    // flow save --file F.json (o - per stdin): JSON { name, description, steps: [{ title, description, assignee, after, approval }] }.
+    // Esiste già un flusso con quel nome -> lo aggiorna; altrimenti ne crea uno nuovo.
+    static async Task<int> SaveFlowAsync(CliEnvironment env, Args a, ApiClient api)
+    {
+        var file = a.Opt("--file") ?? throw new CliException(T("cli.missing", "--file"), ExitCodes.Usage);
+        var json = file == "-" ? await env.In.ReadToEndAsync() : await File.ReadAllTextAsync(file);
+        SaveFlowRequest req;
+        try { req = JsonSerializer.Deserialize<SaveFlowRequest>(json, CliJson.Options) ?? throw new JsonException(); }
+        catch (JsonException ex) { throw new CliException(T("cli.badFlowJson", ex.Message), ExitCodes.Usage); }
+        if (PlanRules.ValidateFlow(req) is { Count: > 0 } errors) throw new CliException(string.Join('\n', errors), ExitCodes.Usage);
+        var existing = (await api.GetAsync<List<FlowDto>>("api/workspace/flows")).FirstOrDefault(f => f.Name.Equals(req.Name.Trim(), StringComparison.OrdinalIgnoreCase));
+        var saved = existing is null
+            ? await api.PostAsync<FlowDto>("api/workspace/flows", req)
+            : await api.PutAsync<FlowDto>($"api/workspace/flows/{existing.Id}", req);
+        return Print(env, a, saved, f => T("cli.flowSaved", f.Name, f.Id));
+    }
+
+    // Albero dei lavori: radici più recenti prima, figli indentati sotto chi li ha avviati.
+    static string RunTree(List<RunNodeDto> runs)
+    {
+        if (runs.Count == 0) return T("cli.none");
+        var kids = runs.Where(r => r.ParentRunId is not null).ToLookup(r => r.ParentRunId!.Value);
+        var lines = new List<string>();
+        void Add(RunNodeDto r, int depth)
+        {
+            lines.Add($"{new string(' ', depth * 2)}{(depth > 0 ? "↳ " : "")}{r.Agent}  {r.Kind}  #{r.Channel}  {r.StartedAt.ToLocalTime():yyyy-MM-dd HH:mm}  {r.Seconds:0.#}s  "
+                + $"{r.InputTokens + r.OutputTokens} tok{(r.Error is { } e ? "  ✗ " + e.ReplaceLineEndings(" ") : "")}");
+            foreach (var k in kids[r.RunId].OrderBy(k => k.StartedAt)) Add(k, Math.Min(depth + 1, 8));
+        }
+        foreach (var r in runs.Where(r => r.RunId == r.RootRunId).OrderByDescending(r => r.StartedAt))
+        {
+            Add(r, 0);
+            if (r.TreeCut) lines.Add("  " + T("cli.treeCut", RunTreeLimits.MaxPerTree));
+        }
+        return string.Join('\n', lines);
+    }
+
+    // a2a card <agente>: la scheda pubblica di un agente esposto via A2A (URL, interfacce, competenze).
+    static async Task<int> A2ACardAsync(CliEnvironment env, Args a, ApiClient api)
+    {
+        var name = a.At(2, T("cli.arg.agent")).TrimStart('@');
+        var path = $"a2a/{Uri.EscapeDataString(name)}/.well-known/agent-card.json";
+        using var r = await api.SendRawAsync(HttpMethod.Get, path, null, default);
+        if (r.StatusCode == System.Net.HttpStatusCode.NotFound) throw new CliException(T("cli.notExposed", name));
+        if (!r.IsSuccessStatusCode) throw new CliException(T("cli.httpStatus", (int)r.StatusCode));
+        var card = await r.Content.ReadFromJsonAsync<JsonElement>();
+        if (a.Json) { env.Out.WriteLine(JsonSerializer.Serialize(card, CliJson.Options)); return ExitCodes.Ok; }
+        string Str(JsonElement e, string p) => e.TryGetProperty(p, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()! : "";
+        var lines = new List<string> { $"{Str(card, "name")}  {Str(card, "description")}", T("cli.a2aCard", api.Server + path) };
+        if (card.TryGetProperty("supportedInterfaces", out var ifs) && ifs.ValueKind == JsonValueKind.Array)
+            lines.AddRange(ifs.EnumerateArray().Select(i => $"  {Str(i, "protocolBinding"),-10} {Str(i, "url")}"));
+        if (card.TryGetProperty("skills", out var sk) && sk.ValueKind == JsonValueKind.Array)
+            lines.Add(T("cli.a2aSkills", string.Join(", ", sk.EnumerateArray().Select(s => Str(s, "name")))));
+        lines.Add(T("cli.a2aAuth"));
+        env.Out.WriteLine(string.Join('\n', lines));
+        return ExitCodes.Ok;
     }
 
     // <canale> = id numerico o nome (risolto tra i canali che l'utente vede: un privato altrui "non esiste").

@@ -63,6 +63,7 @@ else
 
 <h4 class="mt-4">@T("tokens.title")</h4>
 <p class="text-muted">@((MarkupString)T("tokens.intro", $"<code>{System.Net.WebUtility.HtmlEncode(Mcp)}</code>"))</p>
+<p class="text-muted">@((MarkupString)T("tokens.introA2A", $"<code>{System.Net.WebUtility.HtmlEncode(A2A)}&lt;{T("tokens.agentName")}&gt;</code>"))</p>
 <form @onsubmit="CreateTokenAsync" class="d-flex gap-2 mb-3">
     <input class="form-control" style="max-width: 320px" @bind="tokenName" @bind:event="oninput" placeholder="@T("tokens.placeholder")" aria-label="@T("tokens.name")" maxlength="100" />
     <button class="btn btn-primary" type="submit" disabled="@string.IsNullOrWhiteSpace(tokenName)">@T("tokens.create")</button>
@@ -80,7 +81,8 @@ else
     url: @Mcp
     headers:
       Authorization: Bearer @t.Token</pre>
-            <strong>@T("tokens.otherClients")</strong>: @T("tokens.transport") <code>@Mcp</code> @T("tokens.withHeader") <code>Authorization: Bearer &lt;token&gt;</code>.
+            <strong>@T("tokens.otherClients")</strong>: @T("tokens.transport") <code>@Mcp</code> @T("tokens.withHeader") <code>Authorization: Bearer &lt;token&gt;</code>.<br />
+            <strong>@T("tokens.a2aClients")</strong>: @T("tokens.a2aCard") <code>@(A2A)&lt;@T("tokens.agentName")&gt;/.well-known/agent-card.json</code>, @T("tokens.withHeader") <code>Authorization: Bearer &lt;token&gt;</code>.
         </div>
     </div>
 }
@@ -96,6 +98,7 @@ else
     ApiTokenDto? created;
 
     string Mcp => new Uri(Account.ServerBase, "mcp").ToString();
+    string A2A => new Uri(Account.ServerBase, "a2a/").ToString(); // agenti esposti: /a2a/<nome>
 
 
     TwoFactorDto? twoFactor;
