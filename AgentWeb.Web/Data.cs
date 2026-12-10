@@ -170,6 +170,30 @@ public sealed class TaskEntity
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
 }
 
+// Conversazione con un agente A2A remoto: per agente e "dove" (un task, un thread, un canale), il contextId da riusare
+// e, se l'agente remoto aspetta una risposta (input-required), il suo task da continuare.
+public sealed class A2ASessionEntity
+{
+    public long Id { get; set; }
+    public string Agent { get; set; } = "";
+    public string Key { get; set; } = "";
+    public string ContextId { get; set; } = "";
+    public string? TaskId { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+// Scambi con chi chiama un nostro agente esposto via A2A: la memoria della conversazione (stesso contextId, stesso utente).
+public sealed class A2AExchangeEntity
+{
+    public long Id { get; set; }
+    public string Agent { get; set; } = "";
+    public string Caller { get; set; } = "";
+    public string ContextId { get; set; } = "";
+    public string Question { get; set; } = "";
+    public string Answer { get; set; } = "";
+    public DateTimeOffset At { get; set; }
+}
+
 // Action card (domanda strutturata di un agente). Lo stato non è una colonna: risposta = AnsweredBy valorizzato,
 // scaduta = ExpiresAt passato senza risposta. Rispondere è un UPDATE condizionato a "ancora aperta": vince la prima risposta.
 public sealed class ActionCardEntity
@@ -270,6 +294,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<ChannelEntity> Channels => Set<ChannelEntity>();
     public DbSet<MessageEntity> Messages => Set<MessageEntity>();
     public DbSet<TaskEntity> Tasks => Set<TaskEntity>();
+    public DbSet<A2ASessionEntity> A2ASessions => Set<A2ASessionEntity>();
+    public DbSet<A2AExchangeEntity> A2AExchanges => Set<A2AExchangeEntity>();
     public DbSet<ChannelMemberEntity> ChannelMembers => Set<ChannelMemberEntity>();
     public DbSet<UserSessionEntity> UserSessions => Set<UserSessionEntity>();
     public DbSet<ChannelAgentEntity> ChannelAgents => Set<ChannelAgentEntity>();
@@ -326,6 +352,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<DaemonMachineEntity>().HasKey(m => m.Sid);
         b.Entity<DaemonMachineEntity>().HasIndex(m => m.Owner);
         b.Entity<TaskEntity>().HasIndex(t => t.ChannelId);
+        b.Entity<A2ASessionEntity>().HasIndex(s => new { s.Agent, s.Key }).IsUnique();
+        b.Entity<A2AExchangeEntity>().HasIndex(e => new { e.Agent, e.Caller, e.ContextId, e.Id });
         b.Entity<TaskEntity>().HasIndex(t => t.MessageId).IsUnique().HasFilter("\"MessageId\" IS NOT NULL"); // un messaggio, al massimo un task
         b.Entity<ChannelMemberEntity>().HasKey(m => new { m.ChannelId, m.UserName });
         b.Entity<ChannelAgentEntity>().HasKey(a => new { a.ChannelId, a.AgentName });
