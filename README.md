@@ -56,7 +56,7 @@ Fondamenta dell'orchestratore (fase 1). Codice in `AgentWeb.Web/AgentQueue.cs`, 
 |---|---|---|
 | `Agents:TimeoutMinutes` | `30` | tempo massimo di un lavoro, deleghe comprese; oltre, il lavoro si ferma e il task risulta fallito (`0` = nessun limite) |
 | `Agents:TokenBudget` | `0` | token massimi di un lavoro, deleghe comprese (`0` = nessun limite); controllati prima di ogni chiamata al modello |
-| `Agents:QueueCapacity` | `5000` | job in attesa o in corso; oltre, la richiesta si rifiuta e nel canale si spiega perché (un task rifiutato resta "Da fare" e riparte da solo quando non ci sono più lavori in attesa, o al riavvio) |
+| `Agents:QueueCapacity` | `5000` | job in attesa o in corso; oltre, la richiesta si rifiuta; se l'aveva fatta una persona, o è un task, nel canale si spiega perché (un task rifiutato resta "Da fare" e riparte da solo quando non ci sono più lavori in attesa, o al riavvio) |
 | `Agents:MaxParallel` | numero di core | job eseguiti insieme |
 
 Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo (un budget su un agente daemon si ignora e si azzera). Una delega ha il tempo massimo del suo agente, dentro quello di chi ha delegato.

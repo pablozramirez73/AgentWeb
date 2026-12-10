@@ -247,11 +247,19 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
         // Errore passeggero del DB: si esce senza toglierlo, la ripresa riprova e l'avviso non va perso.
         // Altri errori (es. canale eliminato): l'avviso non si potrà mai dare, il job si toglie comunque.
-        catch (Exception ex) when (ex.GetBaseException() is not (Npgsql.NpgsqlException { IsTransient: true } or TimeoutException))
+        catch (Exception ex) when (!IsTransient(ex))
         {
             log.LogWarning(ex, "Job abbandonato {Job} non riportato nel canale {Channel}", j.Id, j.ChannelId);
         }
         await queue.DropAsync(j.Id);
+    }
+
+    // Errore passeggero del DB in qualunque punto della catena (EF avvolge le eccezioni di Npgsql, Npgsql quelle dei socket).
+    static bool IsTransient(Exception ex)
+    {
+        for (Exception? e = ex; e is not null; e = e.InnerException)
+            if (e is Npgsql.NpgsqlException { IsTransient: true } or TimeoutException) return true;
+        return false;
     }
 
     // Task "Da fare" di un agente senza job: rifiutati a coda piena (si riprova quando la coda si svuota) o di prima della coda.
