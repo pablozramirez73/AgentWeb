@@ -112,7 +112,7 @@ public static class CliApp
                 case "log": return LogCommand(a, env);
                 case "daemon" when a.Positional.ElementAtOrDefault(1) is "install" or "uninstall": return Service(a, env);
             }
-            if (command == "daemon") Daemon.CheckOptions(a.Many("--runtime").Count, DaemonEnv(a), a.Opt("--as-user"));
+            if (command == "daemon") { Daemon.CheckOptions(a.Many("--runtime").Count, DaemonEnv(a), a.Opt("--as-user")); DaemonTimeout(a); }
             var api = Connect(env, store);
             return command switch
             {
@@ -173,7 +173,7 @@ public static class CliApp
                 "daemon" => await Daemon.RunAsync(api, env, a.Many("--runtime").Select(Daemon.ParseRuntime).ToList(),
                     a.Opt("--machine") ?? Environment.MachineName,
                     DaemonEnv(a),
-                    a.Opt("--parallel") is { } p ? Int(p) : 1, a.Opt("--as-user")),
+                    a.Opt("--parallel") is { } p ? Int(p) : 1, a.Opt("--as-user"), DaemonTimeout(a)),
                 "daemon status" => Print(env, a, await api.GetAsync<List<MachineDto>>("api/daemon/machines"),
                     l => Lines(l, m => T("cli.machine", m.Machine, string.Join(", ", m.Runtimes), m.Running, m.LastSeen.ToLocalTime().ToString("HH:mm:ss")))),
                 _ => throw new CliException(T("cli.unknownCommand", command), ExitCodes.Usage),
@@ -223,12 +223,27 @@ public static class CliApp
 
     static HttpClient Http(CliEnvironment env, string server)
     {
-        var http = new HttpClient(env.CreateHandler()) { BaseAddress = new Uri(server.EndsWith('/') ? server : server + "/"), Timeout = TimeSpan.FromSeconds(60) };
+        var http = new HttpClient(env.CreateHandler()) { BaseAddress = ServerUri(server), Timeout = TimeSpan.FromSeconds(60) };
         // Riconoscibile nella pagina "Dispositivi" e in `agentweb sessions list`.
         http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent",
             $"agentweb-cli/{typeof(CliApp).Assembly.GetName().Version?.ToString(3)} ({Environment.MachineName}; {System.Runtime.InteropServices.RuntimeInformation.OSDescription})");
         return http;
     }
+
+    // Solo https: password, token e i lavori del daemon (prompt che questo computer esegue) non viaggiano in chiaro,
+    // e chi sta in rete non può rispondere al long-poll al posto del server. http solo verso questo computer (sviluppo).
+    public static Uri ServerUri(string server)
+    {
+        if (!Uri.TryCreate(server.EndsWith('/') ? server : server + "/", UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback))
+            throw new CliException(T("cli.needHttps", server), ExitCodes.Usage);
+        return uri;
+    }
+
+    // --timeout MINUTI del daemon (1-1440); assente: Daemon.DefaultTimeout.
+    static TimeSpan? DaemonTimeout(Args a) => a.Opt("--timeout") is { } m
+        ? Int(m) is var v and >= 1 and <= 1440 ? TimeSpan.FromMinutes(v) : throw new CliException(T("cli.badTimeout", m), ExitCodes.Usage)
+        : null;
 
     static async Task<int> LoginAsync(Args a, CliEnvironment env, CredentialStore store)
     {
@@ -311,12 +326,12 @@ public static class CliApp
     // Scrive (o rimuove) il file di avvio automatico; caricarlo resta un comando esplicito dell'utente.
     static int Service(Args a, CliEnvironment env)
     {
-        var keep = new[] { "--runtime", "--machine", "--env", "--parallel", "--as-user", "--log-level", "--log-file", "--log-format" };
+        var keep = new[] { "--runtime", "--machine", "--env", "--parallel", "--timeout", "--as-user", "--log-level", "--log-file", "--log-format" };
         // --log-file relativo: il servizio parte da un'altra cartella, quindi si salva il percorso assoluto.
         var args = keep.SelectMany(k => a.Many(k).SelectMany(v => new[] { k, k == "--log-file" && v is not ("none" or "off") ? Path.GetFullPath(v) : v })).ToList();
         if (a.Positional[1] == "install" && a.Many("--runtime").Count == 0) throw new CliException(T("cli.needRuntime"), ExitCodes.Usage);
         foreach (var r in a.Many("--runtime")) Daemon.ParseRuntime(r); // errori di sintassi subito, non al primo avvio
-        if (a.Positional[1] == "install") Daemon.CheckOptions(a.Many("--runtime").Count, DaemonEnv(a), a.Opt("--as-user"));
+        if (a.Positional[1] == "install") { Daemon.CheckOptions(a.Many("--runtime").Count, DaemonEnv(a), a.Opt("--as-user")); DaemonTimeout(a); }
         var (path, content, hint) = Daemon.ServiceFile(env.ExecutablePath, args, Environment.GetEnvironmentVariable("AGENTWEB_CONFIG_DIR"));
         if (a.Positional[1] == "uninstall")
         {
