@@ -252,7 +252,9 @@ public sealed class Phase14OrchestrationFoundationTests
         // Un daemon non riporta i token: niente budget, solo il tempo massimo.
         s.LocalAgents[0].Llm = new() { Kind = LlmKinds.Daemon, Url = "bob@test.it", DefaultModel = "claude" };
         Assert.Contains(s.Validate(allowStdio: false), e => e.Contains("daemon"));
-        s.LocalAgents[0].TokenBudget = 0;
+        // Un budget rimasto su un daemon (es. file scritto a mano) si toglie alla lettura: non blocca il salvataggio del resto.
+        s.Normalize("http://localhost:11434", "m");
+        Assert.Equal(0, s.LocalAgents[0].TokenBudget);
         Assert.Empty(s.Validate(allowStdio: false));
     }
 }

@@ -178,7 +178,14 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             try
             {
                 if (await queue.TryTakeAsync(ct) is { } job) return job;
-                if (queue.TakeRefusedTasks()) { await RequeueOrphanTasksAsync(ct); continue; } // coda vuota: c'è posto per i task rifiutati
+                // Niente in attesa: si riprovano i task rifiutati, poi si aspetta comunque (un nuovo rifiuto non fa girare a vuoto:
+                // il prossimo tentativo arriva quando un job finisce e libera un posto).
+                if (queue.TakeRefusedTasks())
+                {
+                    try { await RequeueOrphanTasksAsync(ct); }
+                    catch { queue.MarkRefusedTasks(); throw; } // DB non raggiungibile: il segno resta per il prossimo giro
+                    if (await queue.TryTakeAsync(ct) is { } requeued) return requeued;
+                }
                 await queue.WaitAsync(Poll, ct);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested)
@@ -239,6 +246,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             await ws.PostAsync(j.ChannelId, "Sistema", AuthorKind.System, T("agent.couldNotAnswer", j.Agent, reason), WorkspaceStore.NoMentions, parentId: j.ThreadId);
         }
         catch (Exception ex) { log.LogWarning(ex, "Job abbandonato {Job} non riportato nel canale {Channel}", j.Id, j.ChannelId); } // es. canale eliminato
+        await queue.DropAsync(j.Id); // dopo l'avviso: se fallisce, al prossimo tentativo di ripresa lo si riporta di nuovo
     }
 
     // Task "Da fare" di un agente senza job: rifiutati a coda piena (si riprova quando la coda si svuota) o di prima della coda.

@@ -181,6 +181,9 @@ public sealed partial class AgentSettings
             a.Files ??= []; // agenti salvati prima dei diritti sui file, o file modificato a mano
             a.Tools ??= [.. AgentTools.Defaults, .. McpServers.Select(m => AgentTools.McpPrefix + m.Name)];
             if (AgentProtocols.All.All(p => p.Value != a.Protocol)) a.Protocol = AgentProtocols.Internal;
+            // Un daemon non riporta i token: un budget rimasto (es. agente passato a daemon, file scritto a mano) non vale e,
+            // tolto qui alla lettura, non blocca il salvataggio di tutte le impostazioni (Validate lo rifiuta solo se lo si imposta).
+            if (a.DaemonOwner is not null) a.TokenBudget = 0;
             a.Provider = null;
             a.Model = null;
         }

@@ -21,7 +21,8 @@ public sealed class AgentQueue(IDbContextFactory<AppDb> dbf, TimeProvider time, 
     public int Count => Volatile.Read(ref pending);
 
     // False se il job non è entrato in coda (coda piena o DB non raggiungibile): chi chiama lo dice a chi aspettava una risposta.
-    // Non lancia eccezioni: il messaggio o il task che ha generato il job è già salvato e non deve risultare fallito.
+    // Un errore del DB non esce da qui (il messaggio o il task che ha generato il job è già salvato e non deve risultare fallito);
+    // esce solo l'annullamento di ct.
     // Chi mette in coda dentro un lavoro di un agente (menzione, task creato con uno strumento) ne diventa il figlio nell'albero.
     public async Task<bool> EnqueueAsync(AgentJob job, CancellationToken ct = default)
     {
@@ -51,11 +52,14 @@ public sealed class AgentQueue(IDbContextFactory<AppDb> dbf, TimeProvider time, 
         return true;
     }
 
+    // Nessun risveglio qui: a coda piena non c'è posto finché un job non finisce, ed è CompleteAsync a svegliare il worker.
     bool Refused(AgentJob job)
     {
-        if (job.TaskId is not null) { Volatile.Write(ref refusedTasks, 1); Wake(); }
+        if (job.TaskId is not null) MarkRefusedTasks();
         return false;
     }
+
+    public void MarkRefusedTasks() => Volatile.Write(ref refusedTasks, 1);
 
     void Wake()
     {
@@ -91,6 +95,7 @@ public sealed class AgentQueue(IDbContextFactory<AppDb> dbf, TimeProvider time, 
             {
                 await using var db = await dbf.CreateDbContextAsync();
                 if (await db.AgentJobs.Where(j => j.Id == jobId).ExecuteDeleteAsync() > 0) Interlocked.Decrement(ref pending);
+                if (Volatile.Read(ref refusedTasks) == 1) Wake(); // c'è un posto: il worker riprova i task rifiutati
                 return;
             }
             catch (Exception ex) when (attempt < 3)
@@ -110,18 +115,22 @@ public sealed class AgentQueue(IDbContextFactory<AppDb> dbf, TimeProvider time, 
     }
 
     // All'avvio: i job rimasti "in corso" (il server si è fermato a metà) tornano in attesa; quelli già interrotti MaxAttempts volte
-    // si abbandonano e si restituiscono, perché il worker lo dica nel canale (e chiuda il task come fallito).
+    // si abbandonano: restano "in corso" e si restituiscono, il worker lo dice nel canale e solo dopo li toglie (DropAsync).
+    // Così, se la ripresa si interrompe a metà, al nuovo tentativo l'avviso non è perso.
     public async Task<List<AgentJobEntity>> RecoverAsync(CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var abandoned = await db.AgentJobs.Where(j => j.StartedAt != null && j.Attempts >= MaxAttempts).ToListAsync(ct);
+        await db.AgentJobs.Where(j => j.StartedAt != null && j.Attempts < MaxAttempts)
+            .ExecuteUpdateAsync(u => u.SetProperty(j => j.StartedAt, (DateTimeOffset?)null), ct);
+        var abandoned = await db.AgentJobs.AsNoTracking().Where(j => j.StartedAt != null).OrderBy(j => j.Id).ToListAsync(ct);
         foreach (var j in abandoned)
             log.LogWarning("Job {Job} di {Agent} nel canale {Channel} abbandonato dopo {Attempts} tentativi interrotti", j.Id, j.Agent, j.ChannelId, j.Attempts);
-        if (abandoned.Count > 0) await db.AgentJobs.Where(j => j.StartedAt != null && j.Attempts >= MaxAttempts).ExecuteDeleteAsync(ct);
-        await db.AgentJobs.Where(j => j.StartedAt != null).ExecuteUpdateAsync(u => u.SetProperty(j => j.StartedAt, (DateTimeOffset?)null), ct);
         Volatile.Write(ref pending, await db.AgentJobs.CountAsync(ct));
         return abandoned;
     }
+
+    // Un job abbandonato, già riportato nel canale: via dalla coda.
+    public Task DropAsync(long jobId) => CompleteAsync(jobId);
 
     // Task "Da fare" di un agente senza un job in coda: rifiutati a coda piena, o nati prima della coda persistente.
     public async Task<List<TaskEntity>> OrphanTasksAsync(CancellationToken ct)

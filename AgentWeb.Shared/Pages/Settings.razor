@@ -50,7 +50,7 @@ else
                 <div class="col-sm-6 col-md-3"><label class="form-label">@T("agents.timeoutMinutes")</label>
                     <input type="number" class="form-control" min="0" max="@AgentSettings.MaxTimeoutMinutes" step="1" @bind="l.TimeoutMinutes" /></div>
                 <div class="col-sm-6 col-md-3"><label class="form-label">@T("agents.tokenBudget")</label>
-                    <input type="number" class="form-control" min="0" step="1000" @bind="l.TokenBudget" /></div>
+                    <input type="number" class="form-control" min="0" step="1000" @bind="l.TokenBudget" disabled="@(l.DaemonOwner is not null)" /></div>
             </div>
 
             <h6 class="mt-3 mb-2">@T("agents.tools")</h6>
