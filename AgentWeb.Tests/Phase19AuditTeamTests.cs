@@ -246,4 +246,32 @@ public sealed class Phase19AuditTeamTests
         Assert.Equal(before, await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json")));
         Assert.Empty((await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!);
     }
+
+    // Un revisore omonimo spento da un admin: errore chiaro prima di toccare canale, configurazione e flusso,
+    // e lo stesso errore a ogni tentativo (non un fallimento a metà con gli altri agenti già nel canale).
+    [Fact]
+    public async Task ADisabledTeamAgent_StopsTheAudit_BeforeTouchingTheChannel()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm);
+        var seed = Seed(llm);
+        seed.LocalAgents.Add(new() { Name = "security-auditor", Enabled = false, Prompt = "Spento da un admin.", Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = "capo" } });
+        await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(seed));
+        var before = await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"));
+        await app.CreateUserAsync(Alice, admin: true);
+        var alice = await app.LoginAsync(Alice);
+        var channel = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("audit"))).Content.ReadFromJsonAsync<ChannelDto>())!.Id;
+        var messagesBefore = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!.Count;
+
+        foreach (var attempt in new[] { 1, 2 })
+        {
+            var r = await StartAsync(alice, channel, "src/");
+            Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+            Assert.Equal(AgentWeb.Shared.Lang.T("audit.agentDisabled", "security-auditor"), await r.Content.ReadAsStringAsync());
+        }
+        Assert.Empty((await alice.GetFromJsonAsync<ChannelAgentsDto>($"/api/workspace/channels/{channel}/agents"))!.Agents);
+        Assert.Equal(messagesBefore, (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!.Count);
+        Assert.Equal(before, await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json")));
+        Assert.Empty((await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!);
+    }
 }

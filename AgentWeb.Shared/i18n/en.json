@@ -192,6 +192,7 @@
   "audit.llmMissing": "The first audit needs the reviewers' model in the configuration: Audit__Llm__Kind, Audit__Llm__Url, Audit__Llm__DefaultModel (and Audit__Llm__ApiKey if the provider needs one). Another agent's model is never copied.",
   "audit.llmDaemon": "Audit:Llm cannot be a daemon: the reviewers would run on a user's computer with targets chosen by others.",
   "audit.llmInvalid": "The model configured in Audit:Llm is not valid: {0}",
+  "audit.agentDisabled": "The audit team agent {0} is disabled: an admin must enable it again in Settings → Agents (or rename it, so the audit creates a new one).",
   "audit.channel": "Channel",
   "audit.flow.description": "Full AgentWeb audit: three independent reviewers (defects, security, performance) and a coordinator that composes the verdict.",
   "audit.help": "Starts the review team: defects, security and performance work in parallel, then the coordinator composes the verdict. Agents are created on the first run.",

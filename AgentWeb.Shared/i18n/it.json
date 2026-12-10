@@ -192,6 +192,7 @@
   "audit.llmMissing": "Per il primo audit serve il modello dei revisori in configurazione: Audit__Llm__Kind, Audit__Llm__Url, Audit__Llm__DefaultModel (e Audit__Llm__ApiKey se il provider la chiede). Non si copia quello di un altro agente.",
   "audit.llmDaemon": "Audit:Llm non può essere un daemon: i revisori girerebbero sul computer di un utente con bersagli scelti da altri.",
   "audit.llmInvalid": "Il modello configurato in Audit:Llm non è valido: {0}",
+  "audit.agentDisabled": "L'agente {0} della squadra di audit è disabilitato: un admin deve riabilitarlo in Impostazioni → Agenti (o rinominarlo, così l'audit ne crea uno nuovo).",
   "audit.channel": "Canale",
   "audit.flow.description": "Audit completo di AgentWeb: tre revisori indipendenti (difetti, sicurezza, performance) e un coordinatore che compone il verdetto.",
   "audit.help": "Avvia il team di revisione: difetti, sicurezza e performance lavorano in parallelo, poi il coordinatore compone il verdetto. Gli agenti si creano alla prima esecuzione.",

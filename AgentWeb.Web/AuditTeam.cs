@@ -54,7 +54,13 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
     List<string> EnsureAgents(bool isAdmin)
     {
         var s = settings.Get();
-        // Prima di toccare qualsiasi cosa: senza i permessi per crearli, la squadra deve esserci già tutta.
+        // Prima di toccare il canale: un omonimo disabilitato non si ricrea (il nome è occupato) né si riabilita da qui
+        // (l'ha spento un admin), e AddChannelAgentAsync lo rifiuterebbe dopo aver già aggiunto gli altri al canale.
+        // Un omonimo abilitato, invece, è una scelta di un admin (solo loro scrivono gli agenti) e si usa com'è.
+        if (Members.Select(m => s.LocalAgents.FirstOrDefault(a => a.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase)))
+            .FirstOrDefault(a => a is { Enabled: false }) is { } off)
+            throw new ArgumentException(T("audit.agentDisabled", off.Name));
+        // Senza i permessi per crearli, la squadra deve esserci già tutta.
         if (!isAdmin && Members.Any(m => !s.LocalAgents.Any(a => a.Name.Equals(m.Name, StringComparison.OrdinalIgnoreCase))))
             throw new UnauthorizedAccessException(T("audit.adminFirst"));
         var added = new List<string>();
