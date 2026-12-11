@@ -239,12 +239,51 @@ public sealed class LocalUserAdminService(AuthenticationStateProvider auth, User
     }
 }
 
+// Connessioni SignalR aperte per utente: per togliere da un gruppo tutte quelle di chi non è più membro.
+public sealed class HubConnections
+{
+    readonly Dictionary<string, Dictionary<string, byte>> byUser = new(StringComparer.OrdinalIgnoreCase);
+    readonly Lock gate = new();
+
+    public void Add(string user, string connectionId)
+    {
+        lock (gate)
+        {
+            if (!byUser.TryGetValue(user, out var set)) byUser[user] = set = new();
+            set[connectionId] = 0;
+        }
+    }
+
+    public void Remove(string user, string connectionId)
+    {
+        lock (gate)
+            if (byUser.TryGetValue(user, out var set) && set.Remove(connectionId) && set.Count == 0) byUser.Remove(user);
+    }
+
+    public IReadOnlyList<string> For(string user)
+    {
+        lock (gate) return byUser.TryGetValue(user, out var set) ? [.. set.Keys] : [];
+    }
+}
+
+// Toglie subito un utente dai gruppi dei canali che non vede più: senza, task/typing/agenti gli arriverebbero
+// fino alla disconnessione (i messaggi sono già filtrati sui membri letti ora).
+// shortcut: solo le connessioni di questa replica; con più repliche servirebbe un registro condiviso.
+public sealed class HubGroups(IHubContext<WorkspaceHub> hub, HubConnections connections)
+{
+    public async Task EvictAsync(int channelId, string user)
+    {
+        foreach (var connectionId in connections.For(user))
+            await hub.Groups.RemoveFromGroupAsync(connectionId, WorkspaceHub.ChannelGroup(channelId));
+    }
+}
+
 // Hub del workspace (browser WebAssembly e app MAUI). Gruppi:
 //   "u:{utente}"  -> eventi "channel" dei canali privati di cui è membro
 //   "ch:{id}"     -> task/typing/agenti del canale, solo dopo Watch con ChannelVisibility
 // I messaggi vanno a tutti quelli che vedono il canale (anche senza guardarlo: badge dei non letti), una volta sola.
 [Authorize]
-public sealed class WorkspaceHub(WorkspaceStore store, SessionConnections connections) : Hub
+public sealed class WorkspaceHub(WorkspaceStore store, SessionConnections connections, HubConnections hubConnections) : Hub
 {
     public static string UserGroup(string user) => "u:" + user;
     public static string ChannelGroup(int id) => "ch:" + id;
@@ -255,12 +294,14 @@ public sealed class WorkspaceHub(WorkspaceStore store, SessionConnections connec
     public override async Task OnConnectedAsync()
     {
         if (Sid is { } sid) connections.Add(sid, Context);
+        hubConnections.Add(User, Context.ConnectionId);
         await Groups.AddToGroupAsync(Context.ConnectionId, UserGroup(User));
     }
 
     public override Task OnDisconnectedAsync(Exception? exception)
     {
         if (Sid is { } sid) connections.Remove(sid, Context.ConnectionId);
+        hubConnections.Remove(User, Context.ConnectionId);
         return Task.CompletedTask;
     }
 

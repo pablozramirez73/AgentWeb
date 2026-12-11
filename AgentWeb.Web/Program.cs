@@ -73,6 +73,8 @@ builder.Services.AddCascadingAuthenticationState();
 
 // Sessioni revocabili: ogni login ha una riga in UserSessions e il claim "sid", verificato a ogni autenticazione.
 builder.Services.AddSingleton<SessionConnections>();
+builder.Services.AddSingleton<HubConnections>(); // connessioni SignalR per utente (uscita da un canale: eviction dal gruppo)
+builder.Services.AddSingleton<HubGroups>();
 builder.Services.AddSingleton<SessionStore>();
 builder.Services.AddSingleton<Mailer>();
 builder.AddExternalProviders(); // Google/GitHub, solo se configurati (Auth:Google:ClientId, Auth:GitHub:ClientId)
