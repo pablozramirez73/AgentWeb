@@ -306,6 +306,23 @@ public sealed class Phase19AuditTeamTests
         Assert.Contains("NO ACCESS", team.Single(a => a.Name == "audit-lead").Prompt);
     }
 
+    // Richiesta annullata (client disconnesso) prima della preparazione: si ferma senza toccare impostazioni né flussi.
+    [Fact]
+    public async Task ACancelledStart_StopsBeforeChangingAnything()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm);
+        var (alice, channel) = await WorldAsync(app, llm);
+        var before = await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"));
+        var team = app.Services.GetRequiredService<AgentWeb.Web.AuditTeam>();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            team.StartAsync(channel, Alice, isAdmin: true, "src/", new CancellationToken(canceled: true)));
+
+        Assert.Equal(before, await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json")));
+        Assert.Empty((await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!);
+    }
+
     // Un revisore omonimo spento da un admin: errore chiaro prima di toccare canale, configurazione e flusso,
     // e lo stesso errore a ogni tentativo (non un fallimento a metà con gli altri agenti già nel canale).
     [Fact]

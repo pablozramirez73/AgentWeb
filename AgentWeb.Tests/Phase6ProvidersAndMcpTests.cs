@@ -293,6 +293,16 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync("/api/workspace/channels")).StatusCode);
     }
 
+    // Il CancellationToken di start_audit arriva dall'SDK: non compare tra gli argomenti che il client deve passare.
+    [Fact]
+    public async Task StartAudit_TakesTheRequestCancellation_OutsideItsSchema()
+    {
+        await using var bob = await McpAsync(await TokenAsync("bob@test.it"));
+        var audit = (await bob.ListToolsAsync()).Single(t => t.Name == "start_audit");
+        var props = audit.JsonSchema.GetProperty("properties").EnumerateObject().Select(p => p.Name).ToList();
+        Assert.Equal(["channel", "target"], props);
+    }
+
     [Fact]
     public async Task McpTools_RespectChannelVisibility()
     {

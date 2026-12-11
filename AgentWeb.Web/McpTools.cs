@@ -84,8 +84,9 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
     [McpServerTool(Name = "start_audit"), LDescription("mcp.start_audit")]
     public Task<AuditRunDto> StartAudit(
         [LDescription("mcp.channel")] string channel,
-        [LDescription("mcp.start_audit.target")] string target) =>
-        Run(async () => await audits.StartAsync(await ChannelAsync(channel), User, http.HttpContext?.User.IsInRole(AccountEndpoints.AdminRole) == true, target));
+        [LDescription("mcp.start_audit.target")] string target,
+        CancellationToken ct = default) => // dall'SDK: la richiesta del client (fuori dallo schema dello strumento)
+        Run(async () => await audits.StartAsync(await ChannelAsync(channel), User, http.HttpContext?.User.IsInRole(AccountEndpoints.AdminRole) == true, target, ct));
 
     // Solo gli agenti con protocollo "MCP" sono raggiungibili da qui (gli altri restano interni o su A2A).
     List<LocalAgentConfig> McpAgents() => settings.Get().LocalAgents.Where(a => a.Enabled && a.Protocol == AgentProtocols.Mcp).ToList();
