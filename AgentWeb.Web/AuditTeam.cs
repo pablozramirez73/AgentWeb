@@ -58,8 +58,7 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
     List<string> EnsureAgents(bool isAdmin)
     {
         var added = new List<string>();
-        try { settings.Update(s => AddMissing(s, isAdmin, added)); }
-        catch (InvalidOperationException ex) { throw new ArgumentException(T("audit.llmInvalid", ex.Message)); } // validazione: 400, file intatto
+        settings.Update(s => AddMissing(s, isAdmin, added));
         if (added.Count > 0) log.LogInformation("Agenti di audit creati: {Agents}", string.Join(", ", added));
         return [.. Members.Select(m => m.Name)];
     }
@@ -89,7 +88,14 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
             });
             added.Add(name);
         }
-        return added.Count > 0;
+        if (added.Count == 0) return false;
+        // Save rivaluta tutto il file: si distingue l'errore dei revisori nuovi (Audit:Llm) da quello di un agente che era
+        // già invalido, invece di attribuire tutto ad Audit:Llm. In entrambi i casi 400 e file intatto (non un 500).
+        var errors = s.ClearUnsupportedLimits().Validate(settings.AllowStdio, settings.AllowExecute);
+        var ours = errors.Where(e => added.Any(n => e.Contains(n, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (ours.Count > 0) throw new ArgumentException(T("audit.llmInvalid", string.Join(" ", ours)));
+        if (errors.Count > 0) throw new ArgumentException(T("audit.settingsInvalid", string.Join(" ", errors)));
+        return true;
     }
 
     // L'LLM degli agenti nuovi si sceglie in configurazione (Audit:Llm:Kind, Url, ApiKey, DefaultModel; ApiKey da variabile

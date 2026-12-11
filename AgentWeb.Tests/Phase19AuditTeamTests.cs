@@ -248,6 +248,46 @@ public sealed class Phase19AuditTeamTests
         Assert.Empty((await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!);
     }
 
+    // Una Audit:Llm presente ma non valida (URL sbagliato): 400 con l'errore dei revisori, mai un 500, file intatto.
+    [Fact]
+    public async Task FirstAudit_WithAnInvalidConfiguredModel_IsA400_NamingTheReviewers()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm, new() { ["Audit:Llm:Url"] = "non-un-url" });
+        var (alice, channel) = await WorldAsync(app, llm);
+        var before = await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"));
+
+        var r = await StartAsync(alice, channel, "src/");
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var body = await r.Content.ReadAsStringAsync();
+        Assert.StartsWith(AgentWeb.Shared.Lang.T("audit.llmInvalid", "").Trim()[..20], body);
+        Assert.Contains("bug-auditor", body);
+        Assert.Equal(before, await File.ReadAllTextAsync(Path.Combine(app.Dir, "agentsettings.json")));
+    }
+
+    // Un agente che era già invalido nel file non è colpa di Audit:Llm: l'errore lo dice, e il file resta com'era.
+    [Fact]
+    public async Task AnAgentAlreadyInvalid_IsReportedAsSuch_NotAsAnAuditModelError()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm);
+        var (alice, channel) = await WorldAsync(app, llm);
+        var path = Path.Combine(app.Dir, "agentsettings.json");
+        var broken = JsonSerializer.Deserialize<AgentSettings>(await File.ReadAllTextAsync(path))!;
+        broken.LocalAgents.Add(new() { Name = "Rotto", Prompt = "p", Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", DefaultModel = "" } });
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(broken)); // a mano: Save lo rifiuterebbe
+        var before = await File.ReadAllTextAsync(path);
+
+        var r = await StartAsync(alice, channel, "src/");
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var body = await r.Content.ReadAsStringAsync();
+        Assert.Contains("Rotto", body);
+        Assert.Contains(AgentWeb.Shared.Lang.T("audit.settingsInvalid", "").Trim()[..20], body);
+        Assert.Equal(before, await File.ReadAllTextAsync(path));
+    }
+
     // Un revisore omonimo spento da un admin: errore chiaro prima di toccare canale, configurazione e flusso,
     // e lo stesso errore a ogni tentativo (non un fallimento a metà con gli altri agenti già nel canale).
     [Fact]
