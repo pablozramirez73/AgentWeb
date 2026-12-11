@@ -288,6 +288,24 @@ public sealed class Phase19AuditTeamTests
         Assert.Equal(before, await File.ReadAllTextAsync(path));
     }
 
+    // I revisori non leggono disco né repository: niente strumenti sui file, e il prompt dice di rispondere NO ACCESS
+    // invece di inventare finding; il coordinatore non riempie un ambito non letto.
+    [Fact]
+    public async Task TheReviewers_CannotReadFiles_AndAreToldToSayNoAccess()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm);
+        var (alice, channel) = await WorldAsync(app, llm);
+
+        Assert.Equal(HttpStatusCode.OK, (await StartAsync(alice, channel, "src/")).StatusCode);
+
+        var team = Stored(app).LocalAgents.Where(a => Team.Contains(a.Name)).ToList();
+        Assert.Equal(4, team.Count);
+        Assert.All(team, a => Assert.Empty(a.Files));
+        Assert.All(team.Where(a => a.Name != "audit-lead"), a => Assert.Contains("NO ACCESS", a.Prompt));
+        Assert.Contains("NO ACCESS", team.Single(a => a.Name == "audit-lead").Prompt);
+    }
+
     // Un revisore omonimo spento da un admin: errore chiaro prima di toccare canale, configurazione e flusso,
     // e lo stesso errore a ogni tentativo (non un fallimento a metà con gli altri agenti già nel canale).
     [Fact]
