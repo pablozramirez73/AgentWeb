@@ -826,6 +826,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var title = Required(req.Title, 200, "field.title");
         var description = (req.Description ?? "").Trim();
         if (description.Length > 4000) throw new ArgumentException(T("field.tooLong", T("field.description"), 4000));
+        await channelCache.EnsureAccessAsync(channelId, user); // prima di rivelare quali agenti sono nel canale
         string? assignee = null;
         var isAgent = false;
         if (req.Assignee == NewTaskRequest.Me) assignee = user;
@@ -837,7 +838,6 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         }
 
         await using var db = await dbf.CreateDbContextAsync();
-        await channelCache.EnsureAccessAsync(channelId, user);
         var t = new TaskEntity
         {
             ChannelId = channelId, Title = title, Description = description, Assignee = assignee, AssigneeIsAgent = isAgent, Agent = isAgent ? assignee : null,

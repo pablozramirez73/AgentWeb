@@ -104,7 +104,8 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         var name = McpAgents().Select(a => a.Name).FirstOrDefault(a => a.Equals(agent.TrimStart('@'), StringComparison.OrdinalIgnoreCase))
             ?? throw new McpException(T("mcp.err.agentNotMcp", agent));
         var id = await ChannelAsync(channel);
-        if (!(await store.ChannelAgentNamesAsync(id)).Contains(name, StringComparer.OrdinalIgnoreCase))
+        // Autorizza prima di leggere gli agenti del canale e di ascoltare il bus: con un canale che non vedi non si rivela chi lo abita.
+        if (!(await store.GetChannelAgentsAsync(id, User)).Agents.Contains(name, StringComparer.OrdinalIgnoreCase))
             throw new McpException(T("mcp.err.agentNotInChannel", name, channel));
         long after = 0; // diventa l'id della domanda appena scritta: le risposte arrivano sempre dopo
         var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
