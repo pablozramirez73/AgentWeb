@@ -93,8 +93,13 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
         // già invalido, invece di attribuire tutto ad Audit:Llm. In entrambi i casi 400 e file intatto (non un 500).
         var errors = s.ClearUnsupportedLimits().Validate(settings.AllowStdio, settings.AllowExecute);
         var ours = errors.Where(e => added.Any(n => e.Contains(n, StringComparison.OrdinalIgnoreCase))).ToList();
-        if (ours.Count > 0) throw new ArgumentException(T("audit.llmInvalid", string.Join(" ", ours)));
-        if (errors.Count > 0) throw new ArgumentException(T("audit.settingsInvalid", string.Join(" ", errors)));
+        var others = errors.Except(ours).ToList();
+        // Entrambi i messaggi quando sbagliano sia Audit:Llm sia un agente già presente: chi corregge uno solo non deve
+        // scoprire l'altro al tentativo successivo.
+        var why = new List<string>();
+        if (ours.Count > 0) why.Add(T("audit.llmInvalid", string.Join(" ", ours)));
+        if (others.Count > 0) why.Add(T("audit.settingsInvalid", string.Join(" ", others)));
+        if (why.Count > 0) throw new ArgumentException(string.Join(" ", why));
         return true;
     }
 

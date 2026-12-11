@@ -323,6 +323,34 @@ public sealed class Phase19AuditTeamTests
         Assert.Empty((await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!);
     }
 
+    // Audit:Llm sbagliata e un agente già invalido insieme: il messaggio riporta entrambi, non solo il primo.
+    [Fact]
+    public async Task BothAnInvalidAuditModel_AndAnInvalidAgent_AreReportedTogether()
+    {
+        await using var llm = await FakeLlm.StartAsync("NO FINDINGS: letto tutto.");
+        using var app = AppFor(llm, new() { ["Audit:Llm:Url"] = "non-un-url" });
+        var (alice, channel) = await WorldAsync(app, llm);
+        var path = Path.Combine(app.Dir, "agentsettings.json");
+        var broken = JsonSerializer.Deserialize<AgentSettings>(await File.ReadAllTextAsync(path))!;
+        broken.LocalAgents.Add(new() { Name = "Rotto", Prompt = "p", Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", DefaultModel = "" } });
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(broken));
+
+        var r = await StartAsync(alice, channel, "src/");
+
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        var body = await r.Content.ReadAsStringAsync();
+        Assert.Contains("bug-auditor", body);
+        Assert.Contains("Rotto", body);
+        Assert.Contains(AgentWeb.Shared.Lang.T("audit.settingsInvalid", "").Trim()[..20], body);
+    }
+
+    // Il verdetto "non valutabile" è tra quelli ammessi nella riga VERDETTO del coordinatore, in ogni lingua.
+    [Theory]
+    [InlineData("it", "|non valutabile\"")]
+    [InlineData("en", "|cannot be assessed\"")]
+    public void TheLeadsVerdictLine_AllowsNotAssessable(string lang, string option) =>
+        Assert.Contains(option, AgentWeb.Shared.Lang.All[lang]["audit.agent.lead.prompt"]);
+
     // Un revisore omonimo spento da un admin: errore chiaro prima di toccare canale, configurazione e flusso,
     // e lo stesso errore a ogni tentativo (non un fallimento a metà con gli altri agenti già nel canale).
     [Fact]
