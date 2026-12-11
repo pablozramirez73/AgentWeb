@@ -41,7 +41,9 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
         try
         {
             names = EnsureAgents(isAdmin);
-            flow = await EnsureFlowAsync(user, ct);
+            // I passi eseguiti sono sempre questi, non quelli salvati: i flussi sono globali e chiunque li modifica,
+            // e chi riscrivesse "audit-completo" sceglierebbe agenti e istruzioni dell'audit degli altri.
+            flow = await EnsureFlowAsync(user, ct) with { Steps = Steps() };
         }
         finally { setup.Release(); }
         foreach (var n in names) await ws.AddChannelAgentAsync(channelId, user, n);
@@ -106,16 +108,9 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
     {
         try { return await flows.FindAsync(FlowName, ct); }
         catch (KeyNotFoundException) { } // primo audit su questa installazione
-        var steps = new List<PlanStepDto>
-        {
-            new(T("audit.step.bugs.title"), T("audit.step.bugs.description"), Bugs),
-            new(T("audit.step.security.title"), T("audit.step.security.description"), Security),
-            new(T("audit.step.performance.title"), T("audit.step.performance.description"), Performance),
-            new(T("audit.step.verdict.title"), T("audit.step.verdict.description"), Lead, [1, 2, 3]),
-        };
         FlowDto flow;
-        try { flow = await flows.SaveAsync(null, new SaveFlowRequest(FlowName, T("audit.flow.description"), steps), user, ct); }
-        catch (ArgumentException)
+        try { flow = await flows.SaveAsync(null, new SaveFlowRequest(FlowName, T("audit.flow.description"), Steps()), user, ct); }
+        catch (FlowNameTakenException)
         {
             // Salvato nello stesso istante da un'altra replica (il gate vale per una sola): si usa quello.
             if (await TryFindFlowAsync(ct) is { } other) return other;
@@ -124,6 +119,15 @@ public sealed class AuditTeam(AgentSettingsStore settings, FlowStore flows, Work
         log.LogInformation("Flusso {Flow} creato con {Steps} passi", flow.Name, flow.Steps.Count);
         return flow;
     }
+
+    // Il flusso dell'audit: tre revisori indipendenti, poi il verdetto che li legge.
+    static List<PlanStepDto> Steps() =>
+    [
+        new(T("audit.step.bugs.title"), T("audit.step.bugs.description"), Bugs),
+        new(T("audit.step.security.title"), T("audit.step.security.description"), Security),
+        new(T("audit.step.performance.title"), T("audit.step.performance.description"), Performance),
+        new(T("audit.step.verdict.title"), T("audit.step.verdict.description"), Lead, [1, 2, 3]),
+    ];
 
     async Task<FlowDto?> TryFindFlowAsync(CancellationToken ct)
     {

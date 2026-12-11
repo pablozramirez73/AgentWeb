@@ -44,7 +44,7 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, ILogger<FlowStore> l
         var name = req!.Name.Trim();
         var key = Key(name);
         await using var db = await dbf.CreateDbContextAsync(ct);
-        if (await db.Flows.AnyAsync(f => f.NameKey == key && f.Id != id, ct)) throw new ArgumentException(T("flow.nameTaken", name));
+        if (await db.Flows.AnyAsync(f => f.NameKey == key && f.Id != id, ct)) throw new FlowNameTakenException(T("flow.nameTaken", name));
         FlowEntity f;
         if (id is { } existing) f = await db.Flows.FirstOrDefaultAsync(x => x.Id == existing, ct) ?? throw new KeyNotFoundException(T("nf.flow", existing));
         else db.Flows.Add(f = new FlowEntity { CreatedBy = user });
@@ -56,7 +56,7 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, ILogger<FlowStore> l
         try { await db.SaveChangesAsync(ct); }
         catch (DbUpdateException e) when (e.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation })
         {
-            throw new ArgumentException(T("flow.nameTaken", name)); // salvato da un altro nello stesso istante
+            throw new FlowNameTakenException(T("flow.nameTaken", name)); // salvato da un altro nello stesso istante
         }
         log.LogInformation("Flusso {Flow} salvato ({Steps} passi)", f.Id, steps.Count);
         return ToDto(f);
@@ -74,3 +74,7 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, ILogger<FlowStore> l
     static FlowDto ToDto(FlowEntity f) =>
         new(f.Id, f.Name, f.Description, JsonSerializer.Deserialize<List<PlanStepDto>>(f.Steps, Json) ?? [], f.CreatedBy, f.UpdatedAt);
 }
+
+// Nome di flusso già usato: è un 400 come gli altri errori di validazione (ArgumentException), ma chi crea un flusso
+// "se manca" (AuditTeam) lo distingue da un errore vero e rilegge quello salvato nel frattempo.
+public sealed class FlowNameTakenException(string message) : ArgumentException(message);
