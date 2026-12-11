@@ -20,6 +20,10 @@ namespace AgentWeb.Tests;
 // Finto LLM su una porta locale: parla OpenAI (/v1/chat/completions, /v1/models), Anthropic (/v1/messages) e Ollama (/api/tags).
 // Per OpenAI la risposta dipende dal modello richiesto:
 //   "capo"    -> al primo giro chiama lo strumento ask_agent verso Esperto, al secondo compone "sintesi: <risposta>"
+//   "tool:<nome>:<JSON>" -> chiama lo strumento <nome> con quegli argomenti, poi risponde "fatto: <risultato>"
+//   "plan:<JSON>" -> chiama plan_tasks; quando il task torna con i risultati dei passi risponde "composto ok" (o "ko" se nessuno è fatto)
+//   "rotto…"  -> errore 400 (un agente che fallisce sempre)
+//   "lento…"  -> come il default, dopo 1,5 s
 //   altrimenti -> il testo fisso passato a StartAsync
 public sealed class FakeLlm : IAsyncDisposable
 {
@@ -29,6 +33,8 @@ public sealed class FakeLlm : IAsyncDisposable
     // Per modello: gli strumenti offerti nell'ultima richiesta e il system prompt ricevuto.
     public System.Collections.Concurrent.ConcurrentDictionary<string, List<string>> ToolsSeen { get; } = new();
     public System.Collections.Concurrent.ConcurrentDictionary<string, string> SystemSeen { get; } = new();
+    // Per modello: tutti i messaggi utente ricevuti (i prompt dei lavori), nell'ordine.
+    public System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<string>> PromptsSeen { get; } = new();
 
     FakeLlm(WebApplication app, string url) { this.app = app; Url = url; }
 
@@ -50,8 +56,22 @@ public sealed class FakeLlm : IAsyncDisposable
                 ? tools.EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()!).ToList() : [];
             self.SystemSeen[model!] = body.RootElement.GetProperty("messages").EnumerateArray()
                 .Where(m => m.GetProperty("role").GetString() == "system").Select(m => m.GetProperty("content").ToString()).FirstOrDefault() ?? "";
+            var userText = string.Join("\n", body.RootElement.GetProperty("messages").EnumerateArray()
+                .Where(m => m.GetProperty("role").GetString() == "user").Select(m => m.GetProperty("content").ToString()));
+            self.PromptsSeen.GetOrAdd(model!, _ => new()).Enqueue(userText);
+            if (model!.StartsWith("rotto")) return Results.Json(new { error = new { message = "modello rotto" } }, statusCode: 400);
+            // "plan:<argomenti JSON>": divide il task con plan_tasks; quando il task torna a lui con i risultati dei passi li compone
+            // ("composto ok" se almeno un passo è fatto, "composto ko" altrimenti).
+            if (model.StartsWith("plan:"))
+            {
+                if (userText.Contains("Hai diviso questo task in passi"))
+                    return Completion(model, userText.Contains("[Done]") ? "composto ok" : "composto ko", "stop", null);
+                if (toolResult is null)
+                    return Completion(model, null, "tool_calls", new[] { new { id = "call_p", type = "function", function = new { name = "plan_tasks", arguments = model[5..] } } });
+                return Completion(model, $"piano: {toolResult}", "stop", null);
+            }
             // "tool:<nome>:<argomenti JSON>": al primo giro chiama lo strumento, al secondo risponde "fatto: <risultato>".
-            if (model!.StartsWith("tool:"))
+            if (model.StartsWith("tool:"))
             {
                 var parts = model.Split(':', 3);
                 if (toolResult is null)
@@ -185,6 +205,7 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
                 new() { Name = "Capo", Prompt = "Coordini il lavoro.", Llm = Llm("capo") },
                 new() { Name = "Esperto", Prompt = "Dai pareri tecnici.", Protocol = AgentProtocols.Mcp, Llm = Llm("esperto") },
                 new() { Name = "Pubblico", Prompt = "Agente esposto via A2A.", Protocol = AgentProtocols.A2A, Llm = Llm("esperto") },
+                new() { Name = "Docs", Prompt = "Istruzioni interne segrete.", PublicDescription = "Consulta la documentazione pubblica.", Protocol = AgentProtocols.A2A, Llm = Llm("esperto") },
             ],
         };
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(settings));
@@ -270,6 +291,16 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
     {
         using var http = app.Bearer(await TokenAsync("alice@test.it"));
         Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync("/api/workspace/channels")).StatusCode);
+    }
+
+    // Il CancellationToken di start_audit arriva dall'SDK: non compare tra gli argomenti che il client deve passare.
+    [Fact]
+    public async Task StartAudit_TakesTheRequestCancellation_OutsideItsSchema()
+    {
+        await using var bob = await McpAsync(await TokenAsync("bob@test.it"));
+        var audit = (await bob.ListToolsAsync()).Single(t => t.Name == "start_audit");
+        var props = audit.JsonSchema.GetProperty("properties").EnumerateObject().Select(p => p.Name).ToList();
+        Assert.Equal(["channel", "target"], props);
     }
 
     [Fact]
@@ -412,6 +443,14 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await http.PostAsJsonAsync("/mcp", new { jsonrpc = "2.0", id = 1, method = "tools/list" })).StatusCode);
     }
 
+    // Un canale privato di `owner` con l'agente dentro: è la via che autorizza le chiamate A2A.
+    async Task ChannelWithAgentAsync(string owner, string agent)
+    {
+        using var http = await app.LoginAsync(owner);
+        var channel = (await (await http.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest($"a2a-{Guid.NewGuid():N}", IsPrivate: true))).Content.ReadFromJsonAsync<ChannelDto>())!;
+        (await http.PostAsJsonAsync($"/api/workspace/channels/{channel.Id}/agents", new { name = agent })).EnsureSuccessStatusCode();
+    }
+
     [Fact]
     public async Task A2AAgent_PublishesItsCard_AndAnswersWithAToken()
     {
@@ -419,6 +458,19 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await anon.GetAsync("/a2a/Capo/.well-known/agent-card.json")).StatusCode); // interno: non esiste per A2A
         Assert.Equal(HttpStatusCode.Unauthorized, (await anon.PostAsJsonAsync("/a2a/Pubblico", new { jsonrpc = "2.0", id = 1, method = "SendMessage" })).StatusCode);
 
+        // La card è pubblica (scoperta) ma non pubblica il prompt.
+        static async Task<AgentCard> CardAsync(HttpClient http, string agent) =>
+            JsonSerializer.Deserialize<AgentCard>(await http.GetStringAsync($"/a2a/{agent}/.well-known/agent-card.json"), A2AJsonUtilities.DefaultOptions)!;
+        var pubblico = await CardAsync(anon, "Pubblico");
+        Assert.False(string.IsNullOrWhiteSpace(pubblico.Description));
+        Assert.DoesNotContain("Agente esposto via A2A", pubblico.Description); // mai il prompt
+        Assert.DoesNotContain("Agente esposto via A2A", await anon.GetStringAsync("/a2a/Pubblico/.well-known/agent-card.json"));
+        var docs = await CardAsync(anon, "Docs");
+        Assert.Equal("Consulta la documentazione pubblica.", docs.Description); // descrizione pubblica scelta
+        Assert.Equal(docs.Description, Assert.Single(docs.Skills).Description);
+        Assert.DoesNotContain("Istruzioni interne segrete", await anon.GetStringAsync("/a2a/Docs/.well-known/agent-card.json"));
+
+        await ChannelWithAgentAsync("alice@test.it", "Pubblico");
         var http = app.Bearer(await TokenAsync("alice@test.it"));
         var card = await new A2ACardResolver(new Uri(app.Server.BaseAddress, "a2a/Pubblico/"), http).GetAgentCardAsync();
         Assert.Equal("Pubblico", card.Name);
@@ -434,12 +486,24 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         var body = new { message = new { messageId = Guid.NewGuid().ToString(), role = "ROLE_USER", parts = new[] { new { text = "ciao" } } } };
         Assert.Equal(HttpStatusCode.Unauthorized, (await anon.PostAsJsonAsync("/a2a/Pubblico/rest/message:send", body)).StatusCode);
 
+        await ChannelWithAgentAsync("alice@test.it", "Pubblico");
         var http = app.Bearer(await TokenAsync("alice@test.it"));
         http.DefaultRequestHeaders.Add("A2A-Version", "1.0");
         var r = await http.PostAsJsonAsync("/a2a/Pubblico/rest/message:send", body);
         var json = await r.Content.ReadAsStringAsync();
         Assert.True(r.IsSuccessStatusCode, json);
         Assert.Contains("parere dell'esperto", json);
+    }
+
+    // Token valido ma nessun canale in comune con l'agente: 403, non l'esecuzione dell'agente.
+    [Fact]
+    public async Task A2AAgent_WithATokenButNoSharedChannel_IsForbidden()
+    {
+        using var bob = app.Bearer(await TokenAsync("bob@test.it"));
+        Assert.Equal(HttpStatusCode.Forbidden, (await bob.PostAsJsonAsync("/a2a/Pubblico", new { jsonrpc = "2.0", id = 1, method = "SendMessage" })).StatusCode);
+        bob.DefaultRequestHeaders.Add("A2A-Version", "1.0");
+        var body = new { message = new { messageId = Guid.NewGuid().ToString(), role = "ROLE_USER", parts = new[] { new { text = "ciao" } } } };
+        Assert.Equal(HttpStatusCode.Forbidden, (await bob.PostAsJsonAsync("/a2a/Pubblico/rest/message:send", body)).StatusCode);
     }
 }
 

@@ -1,0 +1,81 @@
+/* Orchestrazioni: piani, flussi (editor) e albero dei lavori. Solo token (DESIGN_SYSTEM.md). */
+.orch-page { display: flex; flex-direction: column; gap: .9rem; }
+.orch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
+.orch-head h2 { font-family: var(--font-display); font-size: 1.35rem; font-weight: 700; margin: 0; }
+.seg { display: inline-flex; padding: 4px; gap: 2px; border-radius: var(--pill); background: var(--surface-2); }
+.seg button { border: 0; background: transparent; color: var(--muted); font-weight: 600; padding: .38rem .9rem; border-radius: var(--pill);
+    transition: transform .35s var(--spring); }
+.seg button:active { transform: scale(.95); }
+.seg button.on { background: var(--ink); color: var(--ink-contrast); }
+
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: .8rem; }
+.num { font-variant-numeric: tabular-nums; text-align: right; min-width: 4.5rem; }
+
+.orch-empty { padding: 2rem 1.25rem; text-align: center; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); }
+.orch-empty p { margin: 0 0 .35rem; }
+.orch-actions, .flow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+
+/* Pallini degli stati: gli stessi della pagina Task */
+.sq { width: .7rem; height: .7rem; border-radius: var(--pill); flex: 0 0 auto; display: inline-block; }
+.st-Backlog { border: 1.5px solid var(--muted); }
+.st-Todo { background: var(--peach); }
+.st-Waiting { border: 1.5px dashed var(--peach); }
+.st-InProgress { background: var(--sky); }
+.st-Done { background: var(--mint); }
+.st-Closed { background: color-mix(in srgb, var(--muted) 55%, var(--surface)); }
+.st-Failed { background: var(--danger); }
+
+/* Piani */
+.plan-list { display: flex; flex-direction: column; gap: .8rem; }
+.plan { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 1rem 1.1rem; min-width: 0; }
+.sub-plan .plan { box-shadow: none; border-radius: var(--radius); padding: .7rem .8rem; margin-top: .5rem; background: var(--surface-2); }
+.plan-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.plan-title { font-weight: 700; overflow-wrap: anywhere; }
+.plan-progress { display: flex; gap: 3px; margin: .7rem 0 .4rem; }
+.seg-step { flex: 1; height: 8px; border-radius: var(--pill); background: var(--surface-3); }
+.seg-step.st-bg-Done { background: var(--mint); }
+.seg-step.st-bg-InProgress { background: var(--sky); }
+.seg-step.st-bg-Todo { background: var(--peach); }
+.seg-step.st-bg-Failed { background: var(--danger); }
+.seg-step.st-bg-Closed { background: color-mix(in srgb, var(--muted) 55%, var(--surface)); }
+.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.step { display: flex; align-items: flex-start; gap: .6rem; padding: .55rem 0; border-top: 1px solid var(--border); }
+.step:first-child { border-top: 0; }
+.step > .sq { margin-top: .45rem; }
+.step-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.step-meta { font-size: .82rem; }
+.step-result { margin-top: .35rem; font-size: .9rem; }
+.step-result summary { cursor: pointer; color: var(--muted); font-size: .82rem; }
+
+/* Flussi */
+.flow-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: .8rem; }
+.flow { display: flex; flex-direction: column; gap: .5rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    box-shadow: var(--shadow); padding: 1rem 1.1rem; min-width: 0; transition: transform .35s var(--spring); }
+.flow:hover { transform: translateY(-2px); }
+.flow h3 { font-size: 1.05rem; font-weight: 750; letter-spacing: -.02em; margin: 0; overflow-wrap: anywhere; }
+.flow p { margin: 0; }
+.flow-steps { margin: 0; padding: 0; list-style: none; font-size: .9rem; display: flex; flex-direction: column; gap: .2rem; }
+.flow-steps li { overflow-wrap: anywhere; }
+.flow-foot { margin-top: auto; }
+.flow-start { display: flex; flex-direction: column; gap: .4rem; padding: .7rem; border-radius: var(--radius); background: var(--surface-2); }
+
+.flow-editor { display: flex; flex-direction: column; gap: .7rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 1.1rem; }
+.flow-editor h3 { font-size: 1.1rem; font-weight: 750; margin: 0; }
+.edit-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .6rem; }
+.edit-step { padding: .8rem; border-radius: var(--radius); background: var(--surface-2); display: flex; flex-direction: column; gap: .5rem; }
+.edit-step-head, .edit-step-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.chip-check { display: inline-flex; align-items: center; gap: .3rem; padding: .2rem .6rem; border-radius: var(--pill); background: var(--surface); border: 1px solid var(--border); font-size: .85rem; cursor: pointer; }
+
+/* Lavori: albero indentato */
+.run-list { padding: .3rem 0; background: var(--surface); border: 1px solid var(--border); }
+.run { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .8rem; padding: .5rem 1rem .5rem calc(1rem + var(--depth) * 1.25rem); border-top: 1px solid var(--border); }
+.run:first-child { border-top: 0; }
+.run-agent { font-weight: 650; }
+.run.failed .run-agent { color: var(--danger); }
+.run-error { flex-basis: 100%; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 600px) {
+    .run { padding-left: calc(.75rem + var(--depth) * .75rem); }
+    .num { min-width: 0; }
+}

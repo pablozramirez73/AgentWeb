@@ -1,7 +1,7 @@
 // Iscrizione del browser alle notifiche push (Web Push, chiavi VAPID). Chiamato dalla pagina Impostazioni → Notifiche.
 const sw = "_content/AgentWeb.Shared/push-sw.js";
 
-// iOS chiede il permesso solo dentro il tocco: il clic di Blazor arriva qui dopo un giro al server (InteractiveServer),
+// iOS chiede il permesso solo dentro il tocco: il clic di Blazor arriva qui dopo chiamate async (config dal server),
 // troppo tardi. Quindi lo chiediamo subito al tocco su "Attiva" e subscribe() riusa la stessa risposta.
 let asked = null;
 document.addEventListener("click", e => {

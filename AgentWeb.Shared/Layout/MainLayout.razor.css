@@ -1,4 +1,4 @@
-/* Guscio in stile chat: barra in alto a tutta larghezza e binario di icone a sinistra hanno lo stesso colore di "cornice"
+/* Guscio in stile chat (solo sito): barra in alto a tutta larghezza e binario di sole icone hanno lo stesso colore di "cornice"
    (--chrome); il contenuto sta in un'area unica, senza margini, come in un'app di messaggistica.
    Su telefono il binario diventa la barra in alto con il menu a tendina, come prima. */
 .shell {
@@ -16,69 +16,105 @@
 }
 
 /* ---------- Barra in alto ---------- */
+/* Area di lavoro a sinistra, cronologia, ricerca al centro, attività e utente a destra: tutto sulla cornice scura. */
 .topbar {
     z-index: 6;
     height: 3.5rem;
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: 1rem;
+    gap: .6rem;
     padding: 0 1rem;
     background: var(--chrome);
     color: var(--on-chrome);
     border-bottom: 1px solid var(--chrome-border);
 }
 
+/* Area di lavoro: riquadro con il quadrato giallo e il nome */
 .top-brand {
     display: none;
     align-items: center;
     gap: .6rem;
+    height: 2.4rem;
+    padding: 0 .85rem 0 .35rem;
     color: var(--on-chrome);
     text-decoration: none;
     font-family: var(--font-display);
-    font-weight: 800;
-    font-size: 1.05rem;
-    letter-spacing: -.03em;
-    border-radius: var(--pill);
+    font-weight: 750;
+    font-size: .98rem;
+    letter-spacing: -.01em;
+    border: 1px solid var(--chrome-border);
+    border-radius: var(--radius);
+    transition: background-color .15s var(--ease);
 }
+
+.top-brand:hover { background: var(--chrome-hover); color: var(--on-chrome); }
 
 .top-brand-mark {
-    width: 2rem;
-    height: 2rem;
-    padding: .4rem;
+    display: inline-grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 1.75rem;
     border-radius: var(--r-xs);
-    background: var(--ink);
-    color: var(--ink-contrast);
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.9;
-    stroke-linecap: round;
-    transition: transform .4s var(--spring);
+    background: var(--highlight);
+    color: var(--on-highlight);
+    font-weight: 800;
+    font-size: .9rem;
+    border: 1.5px solid color-mix(in srgb, var(--on-highlight) 70%, transparent);
 }
 
-.top-brand:hover .top-brand-mark { transform: rotate(-8deg) scale(1.06); }
-.top-brand-mark circle { fill: currentColor; stroke: none; }
+.top-history { display: none; align-items: center; gap: .1rem; }
 
-/* Ricerca globale al centro: pillola bianca con la scorciatoia ⌘K a destra */
+.top-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 2.3rem;
+    height: 2.3rem;
+    flex: 0 0 auto;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--muted);
+    transition: background-color .15s var(--ease), color .15s var(--ease);
+}
+
+.top-btn:hover { background: var(--chrome-hover); color: var(--on-chrome); }
+.top-btn:active { transform: scale(.94); }
+
+.top-btn svg {
+    width: 1.25rem;
+    height: 1.25rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.top-bell { color: var(--on-chrome); }
+
+/* Ricerca globale al centro: campo scuro con la scorciatoia ⌘K a destra */
 .top-search {
     display: none;
     align-items: center;
-    gap: .55rem;
-    flex: 0 1 40rem;
-    height: 2.4rem;
+    gap: .6rem;
+    flex: 1 1 auto;
+    max-width: 52rem;
+    height: 2.5rem;
     margin: 0 auto;
-    padding: 0 .4rem 0 .9rem;
-    background: var(--surface);
+    padding: 0 .45rem 0 .85rem;
+    background: var(--bg);
     border: 1.5px solid var(--chrome-border);
-    border-radius: var(--pill);
+    border-radius: var(--radius);
     transition: border-color .2s var(--ease), box-shadow .2s var(--ease);
 }
 
-.top-search:focus-within { border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus); }
+.top-search:focus-within { border-color: var(--highlight); box-shadow: 0 0 0 3px var(--focus); }
 
 .top-search svg {
-    width: 1.05rem;
-    height: 1.05rem;
+    width: 1.1rem;
+    height: 1.1rem;
     flex: 0 0 auto;
     fill: none;
     stroke: var(--muted);
@@ -93,20 +129,20 @@
     outline: none;
     background: transparent;
     color: var(--text);
-    font-size: .92rem;
+    font-size: .95rem;
 }
 
 .top-search input::placeholder { color: var(--muted); }
 
 .top-search-key {
-    font-family: var(--font);
-    font-size: .72rem;
-    font-weight: 650;
+    font-family: var(--mono);
+    font-size: .7rem;
+    font-weight: 600;
     color: var(--muted);
     background: var(--surface-2);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-strong);
     border-radius: var(--r-xs);
-    padding: .1rem .45rem;
+    padding: .1rem .4rem;
 }
 
 .content {
@@ -121,15 +157,15 @@
 @media (min-width: 768px) {
     .shell { height: 100dvh; min-height: 0; }
 
-    .top-brand, .top-search { display: inline-flex; }
-    .topbar { justify-content: space-between; padding: 0 1rem 0 .85rem; }
+    .top-brand, .top-search, .top-history { display: inline-flex; }
+    .topbar { justify-content: flex-start; padding: 0 1rem 0 .7rem; }
 
     .frame { flex-direction: row; overflow: hidden; }
 
     /* Binario: stessa cornice della barra in alto */
     .sidebar {
-        width: 5.25rem;
-        flex: 0 0 5.25rem;
+        width: 4rem;
+        flex: 0 0 4rem;
         background: var(--chrome);
         border-right: 1px solid var(--chrome-border);
         overflow-y: auto;

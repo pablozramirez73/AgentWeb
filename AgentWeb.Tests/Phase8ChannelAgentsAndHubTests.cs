@@ -374,8 +374,15 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && tasks.Count == 0; i++) { await Task.Delay(100); tasks = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!; }
         var t = Assert.Single(tasks);
         Assert.Equal(("Cindy", "alice@test.it"), (t.Agent, t.CreatedBy)); // la richiesta resta di chi l'ha fatta
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
-        Assert.Contains(messages, m => m.ParentId == t.MessageId && m.Text == $"Lo prendo io come task #{t.Id}.\npreparo la mappa dei moduli");
+        // Il task si mette in coda prima della conferma nel thread (TakeAsTaskAsync): la conferma può arrivare un attimo dopo.
+        var confirmation = $"Lo prendo io come task #{t.Id}.\npreparo la mappa dei moduli";
+        List<MessageDto> messages = [];
+        for (var i = 0; i < 50 && !messages.Any(m => m.ParentId == t.MessageId && m.Text == confirmation); i++)
+        {
+            if (i > 0) await Task.Delay(100);
+            messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
+        }
+        Assert.Contains(messages, m => m.ParentId == t.MessageId && m.Text == confirmation);
     }
 
     // DM con l'agente: rispondere nel thread di un suo task riprende il task, e basta (niente risposta di chat in più).
@@ -421,7 +428,12 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && tasks.Count == 0; i++) { await Task.Delay(100); tasks = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{dm}/tasks"))!; }
         var t = Assert.Single(tasks);
         Assert.Equal(("Cindy", "alice@test.it"), (t.Agent, t.CreatedBy));
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{dm}/messages"))!;
+        List<MessageDto> messages = []; // la conferma arriva un attimo dopo il task (TakeAsTaskAsync lo mette prima in coda)
+        for (var i = 0; i < 50 && !messages.Any(m => m.Author == "Cindy"); i++)
+        {
+            if (i > 0) await Task.Delay(100);
+            messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{dm}/messages"))!;
+        }
         Assert.Equal($"Lo prendo io come task #{t.Id}.\npreparo la mappa dei moduli", messages.First(m => m.Author == "Cindy").Text); // non "TASK: …"
     }
 }

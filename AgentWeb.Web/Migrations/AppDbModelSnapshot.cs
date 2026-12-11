@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130080744_DaemonSecrets";
+    public override string LastMigrationId => "20261210090812_A2ASessionsAndExchanges";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -28,6 +28,78 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
         NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
+
+        modelBuilder.Entity("AgentWeb.Web.A2AExchangeEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Answer")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Caller")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ContextId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Question")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Agent", "Caller", "ContextId", "Id");
+
+                b.ToTable("A2AExchanges");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.A2ASessionEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ContextId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Key")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("TaskId")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Agent", "Key")
+                    .IsUnique();
+
+                b.ToTable("A2ASessions");
+            });
 
         modelBuilder.Entity("AgentWeb.Web.ActionCardEntity", b =>
             {
@@ -133,6 +205,55 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.ToTable("ActionCards");
             });
 
+        modelBuilder.Entity("AgentWeb.Web.AgentJobEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("integer");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int>("Depth")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<Guid?>("ParentRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("RootRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<DateTimeOffset?>("StartedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<int?>("TaskId")
+                    .HasColumnType("integer");
+
+                b.Property<long?>("ThreadId")
+                    .HasColumnType("bigint");
+
+                b.HasKey("Id");
+
+                b.HasIndex("StartedAt", "Id");
+
+                b.ToTable("AgentJobs");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.AgentRunEntity", b =>
             {
                 var id = b.Property<long>("Id")
@@ -168,6 +289,15 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.Property<long>("OutputTokens")
                     .HasColumnType("bigint");
 
+                b.Property<Guid?>("ParentRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("RootRunId")
+                    .HasColumnType("uuid");
+
+                b.Property<Guid?>("RunId")
+                    .HasColumnType("uuid");
+
                 b.Property<double>("Seconds")
                     .HasColumnType("double precision");
 
@@ -175,6 +305,8 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .HasColumnType("timestamp with time zone");
 
                 b.HasKey("Id");
+
+                b.HasIndex("RootRunId");
 
                 b.HasIndex("StartedAt");
 
@@ -485,6 +617,45 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.ToTable("DaemonMachines");
             });
 
+        modelBuilder.Entity("AgentWeb.Web.FlowEntity", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("CreatedBy")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("NameKey")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Steps")
+                    .IsRequired()
+                    .HasColumnType("jsonb");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("NameKey")
+                    .IsUnique();
+
+                b.ToTable("Flows");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.MemoryEntity", b =>
             {
                 var id = b.Property<long>("Id")
@@ -579,14 +750,14 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
                 b.HasIndex("ChannelId", "Id");
 
-                var rootsIndex = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
-                    .HasFilter("\"ParentId\" IS NULL");
-
-                NpgsqlIndexBuilderExtensions.IncludeProperties(rootsIndex, new[] { "Author", "Kind" });
-
                 b.HasIndex("ChannelId", "Author", "ClientId")
                     .IsUnique()
                     .HasFilter("\"ClientId\" IS NOT NULL");
+
+                var index0 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
+                    .HasFilter("\"ParentId\" IS NULL");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "Author", "Kind" });
 
                 b.ToTable("Messages");
             });
@@ -703,12 +874,22 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("text");
 
+                b.PrimitiveCollection<List<int>>("DependsOn")
+                    .IsRequired()
+                    .HasColumnType("integer[]");
+
                 b.Property<string>("Description")
                     .IsRequired()
                     .HasColumnType("text");
 
                 b.Property<long?>("MessageId")
                     .HasColumnType("bigint");
+
+                b.Property<bool>("NeedsApproval")
+                    .HasColumnType("boolean");
+
+                b.Property<int?>("ParentTaskId")
+                    .HasColumnType("integer");
 
                 b.Property<string>("Result")
                     .HasColumnType("text");
@@ -730,6 +911,8 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.HasIndex("MessageId")
                     .IsUnique()
                     .HasFilter("\"MessageId\" IS NOT NULL");
+
+                b.HasIndex("ParentTaskId");
 
                 b.ToTable("Tasks");
             });

@@ -156,7 +156,7 @@ public sealed partial class PushSender
 // Mai all'autore, mai a chi non vede il canale, solo se l'utente ha lasciato attivo quel tipo di avviso.
 // Il bus è sincrono: OnEvent mette l'evento in una coda limitata e un solo consumer apre il DbContext e invia,
 // così un burst (agente che posta 20 messaggi) non apre 20 task e 20 connessioni in parallelo. A coda piena: warning e scarto.
-public sealed partial class PushNotifier(WorkspaceBus bus, IDbContextFactory<AppDb> dbf, PushSender sender, ILogger<PushNotifier> log) : IHostedService
+public sealed partial class PushNotifier(WorkspaceBus bus, IDbContextFactory<AppDb> dbf, ChannelCache channels, PushSender sender, ILogger<PushNotifier> log) : IHostedService
 {
     public const int Capacity = 1_000;
     readonly Channel<WorkspaceEvent> events = Channel.CreateBounded<WorkspaceEvent>(new BoundedChannelOptions(Capacity) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
@@ -202,8 +202,8 @@ public sealed partial class PushNotifier(WorkspaceBus bus, IDbContextFactory<App
 
     public async Task<List<(string User, PushNote Note)>> RecipientsAsync(WorkspaceEvent e)
     {
+        if (await channels.GetAsync(e.ChannelId) is not { } ch) return [];
         await using var db = await dbf.CreateDbContextAsync();
-        if (await db.Channels.Where(c => c.Id == e.ChannelId).Select(c => new { c.Name, c.IsPrivate, c.DirectKey }).FirstOrDefaultAsync() is not { } ch) return [];
         // Solo chi ha almeno un dispositivo registrato: gli altri non riceverebbero comunque niente.
         var users = await db.Users.Where(u => db.PushDevices.Any(d => d.UserName == u.UserName))
             .Select(u => new { Name = u.UserName!, u.NotifyMentions, u.NotifyPrivate, u.NotifyTasks }).ToListAsync();
@@ -223,7 +223,7 @@ public sealed partial class PushNotifier(WorkspaceBus bus, IDbContextFactory<App
                 if (level == NotifyLevels.Mute) continue;
                 var mention = (u.NotifyMentions || level != NotifyLevels.Default) && mentioned.Contains(Handle(u.Name));
                 if (!mention && !(level == NotifyLevels.All || level == NotifyLevels.Default && u.NotifyPrivate && ch.IsPrivate)) continue;
-                if (!await ChannelVisibility.CanAccessAsync(db, e.ChannelId, u.Name)) continue;
+                if (!await channels.CanAccessAsync(e.ChannelId, u.Name)) continue; // dalla cache: niente query per ogni utente
                 var title = ch.DirectKey is not null ? T("push.wroteYou", Handle(m.Author))
                     : mention ? T("push.mentionedYou", Handle(m.Author), ch.Name) : $"#{ch.Name} · {Handle(m.Author)}";
                 result.Add((u.Name, new(title, body, ch.DirectKey is not null ? "messages" : url)));
@@ -231,7 +231,7 @@ public sealed partial class PushNotifier(WorkspaceBus bus, IDbContextFactory<App
         }
         else if (e is { Kind: "task", Task: { AssigneeIsAgent: false, Assignee: { } assignee, Status: WorkStatus.Todo } t } && assignee != t.CreatedBy
             && users.FirstOrDefault(u => u.Name == assignee) is { NotifyTasks: true }
-            && await ChannelVisibility.CanAccessAsync(db, e.ChannelId, assignee))
+            && await channels.CanAccessAsync(e.ChannelId, assignee))
             result.Add((assignee, new(T("push.newTask", Handle(t.CreatedBy), ch.Name), t.Title, url)));
         return result;
     }

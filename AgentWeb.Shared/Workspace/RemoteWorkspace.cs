@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using AgentWeb.Shared.Agents;
+using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.SignalR.Client;
 
 namespace AgentWeb.Shared.Workspace;
@@ -129,6 +130,35 @@ public sealed class RemoteUserSession(HttpClient anonymous, ITokenStore store) :
         await store.SetAsync("user", user);
         Changed?.Invoke();
     }
+}
+
+// Browser (WebAssembly): il login è il cookie della stessa origine, gestito dalle pagine /login e /logout del server.
+// L'utente si chiede una volta a /api/account/me; un 401 lo gestisce già l'HttpClient del client (ricarica → /login).
+public sealed class CookieUserSession(HttpClient http, NavigationManager nav) : IUserSession
+{
+    Task? loading;
+
+    public event Action? Changed { add { } remove { } }
+    public bool NeedsLogin => false; // senza cookie il server non serve nemmeno la pagina
+    public string? UserName { get; private set; }
+
+    // Errore di rete o del server: niente nome per ora (la barra resta vuota, non si rompe) e il prossimo InitializeAsync riprova.
+    // Il reset avviene qui, dopo l'assegnazione di loading: dentro LoadAsync un errore sincrono verrebbe sovrascritto da ??=.
+    public async Task InitializeAsync()
+    {
+        var task = loading ??= LoadAsync();
+        try { await task; }
+        // Rete, stato HTTP, JSON non valido o tipo di contenuto inatteso: tutti momentanei, si riprova la volta dopo.
+        catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException or NotSupportedException)
+        { if (loading == task) loading = null; }
+    }
+
+    async Task LoadAsync() => UserName = (await http.GetFromJsonAsync<AccountInfo>("api/account/me"))?.UserName;
+
+    public Task<string?> LoginAsync(string email, string password, string? code = null) => Task.FromResult<string?>(Lang.T("auth.useLoginPage"));
+    public Task<string?> RegisterAsync(string email, string password) => Task.FromResult<string?>(Lang.T("auth.useLoginPage"));
+    public Task<bool> CanRegisterAsync() => Task.FromResult(false);
+    public Task LogoutAsync() { nav.NavigateTo("logout", forceLoad: true); return Task.CompletedTask; }
 }
 
 // Aggiunge il bearer token a ogni richiesta API; un 401 vuol dire sessione scaduta -> torna al login.
@@ -377,6 +407,8 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
     public Task<List<string>> GetMembersAsync(int channelId) => GetAsync<List<string>>($"api/workspace/channels/{channelId}/members");
     public Task AddMemberAsync(int channelId, string userName) => PostAsync<object?>($"api/workspace/channels/{channelId}/members", new { name = userName });
     public Task<List<MessageDto>> GetMessagesAsync(int channelId) => GetAsync<List<MessageDto>>($"api/workspace/channels/{channelId}/messages");
+    public Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null) =>
+        GetAsync<List<MessageDto>>($"api/workspace/channels/{channelId}/conversations?roots={ChannelPaging.ConversationPage}" + (before is { } b ? $"&before={b}" : ""));
     public Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId) =>
         GetAsync<ReplayDto>($"api/workspace/channels/{channelId}/messages/since/{afterId}");
     // Invio sulla connessione WebSocket (un frame, niente intestazioni HTTP né cookie); senza connessione, HTTP.
@@ -435,6 +467,22 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
     public Task<List<ActionCardDto>> GetCardsAsync(int channelId) => GetAsync<List<ActionCardDto>>($"api/workspace/channels/{channelId}/cards");
     public Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer) => PostAsync<ActionCardDto>($"api/workspace/cards/{cardId}/answer", answer);
     public Task<List<string>> GetAgentsAsync() => GetAsync<List<string>>("api/workspace/agents");
+    public Task<List<FlowDto>> GetFlowsAsync() => GetAsync<List<FlowDto>>("api/workspace/flows");
+    public async Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow)
+    {
+        if (id is null) return await PostAsync<FlowDto>("api/workspace/flows", flow);
+        using var r = await http.PutAsJsonAsync($"api/workspace/flows/{id}", flow);
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+        return (await r.Content.ReadFromJsonAsync<FlowDto>())!;
+    }
+    public async Task DeleteFlowAsync(int id)
+    {
+        using var r = await http.DeleteAsync($"api/workspace/flows/{id}");
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+    }
+    public Task<TaskDto> RunFlowAsync(int id, RunFlowRequest run) => PostAsync<TaskDto>($"api/workspace/flows/{id}/run", run);
+    public Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) => PostAsync<AuditRunDto>("api/workspace/audits", request);
+    public Task<List<RunNodeDto>> GetRunTreesAsync(int roots = 30) => GetAsync<List<RunNodeDto>>($"api/workspace/runs?roots={roots}");
     public Task<Dictionary<string, string>> GetAgentIconsAsync() => GetAsync<Dictionary<string, string>>("api/workspace/agents/icons");
 
     async Task<T> GetAsync<T>(string url)

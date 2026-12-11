@@ -154,11 +154,13 @@ sealed class ThrottledChatClient(IChatClient inner, SemaphoreSlim gate) : Delega
     }
 }
 
-// Somma i token di ogni chiamata al modello nel lavoro in corso (AgentActivity.Current), per le Statistiche.
+// Somma i token di ogni chiamata al modello nel lavoro in corso (AgentActivity.Current), per le Statistiche, e prima di ogni
+// chiamata controlla il budget del lavoro (e dei suoi antenati). Sta sotto UseFunctionInvocation: conta ogni giro con gli strumenti.
 sealed class UsageChatClient(IChatClient inner, string model) : DelegatingChatClient(inner)
 {
     public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)
     {
+        AgentActivity.Current.Value?.EnsureBudget();
         var r = await base.GetResponseAsync(messages, options, cancellationToken);
         AgentActivity.Current.Value?.Add(r.Usage, r.ModelId ?? model);
         return r;
@@ -167,6 +169,7 @@ sealed class UsageChatClient(IChatClient inner, string model) : DelegatingChatCl
     public override async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
+        AgentActivity.Current.Value?.EnsureBudget();
         await foreach (var u in base.GetStreamingResponseAsync(messages, options, cancellationToken))
         {
             foreach (var c in u.Contents) if (c is UsageContent usage) AgentActivity.Current.Value?.Add(usage.Details, u.ModelId ?? model);

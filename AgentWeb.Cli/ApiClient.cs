@@ -30,10 +30,7 @@ public sealed class CredentialStore(string dir)
     public void Save(Credentials c)
     {
         Directory.CreateDirectory(dir);
-        var tmp = FilePath + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(c, CliJson.Options));
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        File.Move(tmp, FilePath, overwrite: true);
+        SecretFiles.WritePrivate(FilePath, JsonSerializer.Serialize(c, CliJson.Options)); // 0600 dalla creazione, non dopo
     }
 
     public void Delete() { if (File.Exists(FilePath)) File.Delete(FilePath); }
@@ -46,7 +43,7 @@ public static class CliJson
 
 // Client delle API del server: stesse rotte e stessa autorizzazione delle app (nessuna rotta riservata alla CLI).
 // Su 401 prova una volta il refresh del token; se la sessione è revocata -> CliException con codice 3.
-public sealed class ApiClient(HttpClient http, CredentialStore store, Credentials creds)
+public sealed class ApiClient(HttpClient http, CredentialStore store, Credentials creds, CliLog? log = null)
 {
     sealed record TokenResponse(string AccessToken, string RefreshToken);
 
@@ -63,6 +60,11 @@ public sealed class ApiClient(HttpClient http, CredentialStore store, Credential
     public async Task PostAsync(string path, object? body) =>
         (await SendAsync(() => new(HttpMethod.Post, path) { Content = body is null ? null : JsonContent.Create(body, options: CliJson.Options) })).Dispose();
 
+    public async Task<T> PutAsync<T>(string path, object? body) =>
+        await ReadAsync<T>(await SendAsync(() => new(HttpMethod.Put, path) { Content = body is null ? null : JsonContent.Create(body, options: CliJson.Options) }));
+
+    public async Task DeleteAsync(string path) => (await SendAsync(() => new(HttpMethod.Delete, path))).Dispose();
+
     // Come le altre chiamate (refresh, 401 -> codice 3), ma restituisce la risposta qualunque sia lo stato: 204, 404… li gestisce chi chiama.
     public Task<HttpResponseMessage> SendRawAsync(HttpMethod method, string path, object? body, CancellationToken ct) =>
         SendCoreAsync(() => new(method, path) { Content = body is null ? null : JsonContent.Create(body, options: CliJson.Options) }, ct);
@@ -78,6 +80,7 @@ public sealed class ApiClient(HttpClient http, CredentialStore store, Credential
         if (r.StatusCode == HttpStatusCode.Unauthorized)
         {
             r.Dispose();
+            Log.Warn("http", "session expired");
             throw new CliException(T("cli.sessionExpired"), ExitCodes.Unauthenticated);
         }
         return r;
@@ -94,10 +97,22 @@ public sealed class ApiClient(HttpClient http, CredentialStore store, Credential
         return r;
     }
 
-    Task<HttpResponseMessage> SendOnceAsync(HttpRequestMessage req, CancellationToken ct)
+    CliLog Log => log ?? CliLog.Null;
+
+    // Ogni richiesta a livello debug: metodo, percorso senza query (la ricerca contiene testo dell'utente), stato e durata.
+    async Task<HttpResponseMessage> SendOnceAsync(HttpRequestMessage req, CancellationToken ct)
     {
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", current.AccessToken);
-        return http.SendAsync(req, ct);
+        if (!Log.IsEnabled(CliLogLevel.Debug)) return await http.SendAsync(req, ct);
+        using var t = Log.Time("http", "request", CliLogLevel.Debug).With("method", req.Method.Method).With("path", req.RequestUri?.OriginalString.Split('?')[0]);
+        try
+        {
+            var r = await http.SendAsync(req, ct);
+            t.With("status", (int)r.StatusCode);
+            if (!r.IsSuccessStatusCode && r.StatusCode != HttpStatusCode.Unauthorized && r.StatusCode != HttpStatusCode.NotFound) t.Level(CliLogLevel.Warn);
+            return r;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested) { t.Fail(ex, CliLogLevel.Warn); throw; }
     }
 
     readonly SemaphoreSlim refreshGate = new(1, 1); // il daemon usa il client da più worker: un refresh alla volta
@@ -112,7 +127,8 @@ public sealed class ApiClient(HttpClient http, CredentialStore store, Credential
     async Task<bool> RefreshOnceAsync()
     {
         using var r = await http.PostAsJsonAsync("identity/refresh", new { refreshToken = current.RefreshToken });
-        if (!r.IsSuccessStatusCode) return false;
+        if (!r.IsSuccessStatusCode) { Log.Warn("http", "token refresh refused", ("status", (int)r.StatusCode)); return false; }
+        Log.Info("http", "access token refreshed");
         var t = (await r.Content.ReadFromJsonAsync<TokenResponse>())!;
         current = current with { AccessToken = t.AccessToken, RefreshToken = t.RefreshToken };
         store.Save(current);

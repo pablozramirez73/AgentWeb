@@ -189,6 +189,7 @@
 .sq { width: .65rem; height: .65rem; border-radius: var(--pill); display: inline-block; }
 .st-Backlog { border: 1.5px solid var(--muted); }
 .st-Todo { background: var(--peach); }
+.st-Waiting { border: 1.5px dashed var(--peach); }
 .st-InProgress { background: var(--sky); }
 .st-Done { background: var(--mint); }
 .st-Closed { background: color-mix(in srgb, var(--muted) 55%, var(--surface)); }

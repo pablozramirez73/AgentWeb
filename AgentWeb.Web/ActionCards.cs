@@ -105,7 +105,7 @@ public sealed partial class WorkspaceStore
     public async Task<List<ActionCardDto>> GetCardsAsync(int channelId, string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        await ChannelVisibility.EnsureAccessAsync(db, channelId, user);
+        await channelCache.EnsureAccessAsync(channelId, user);
         var now = DateTimeOffset.UtcNow;
         var list = await db.ActionCards.AsNoTracking().Where(c => c.ChannelId == channelId).OrderByDescending(c => c.Id).Take(MaxCardsListed).ToListAsync();
         return list.AsEnumerable().Reverse().Select(c => ToDto(c, now)).ToList();
@@ -116,7 +116,7 @@ public sealed partial class WorkspaceStore
         await using var db = await dbf.CreateDbContextAsync();
         var card = await db.ActionCards.AsNoTracking().FirstOrDefaultAsync(c => c.Id == cardId);
         // Card di un canale che non vedi: per te non esiste (stessa regola dei canali privati).
-        if (card is null || !await ChannelVisibility.CanAccessAsync(db, card.ChannelId, user)) throw new KeyNotFoundException(T("card.err.notFound", cardId));
+        if (card is null || !await channelCache.CanAccessAsync(card.ChannelId, user)) throw new KeyNotFoundException(T("card.err.notFound", cardId));
         if (card.Audience is { } who && who != user) throw new UnauthorizedAccessException(T("card.err.notForYou", who));
         var now = DateTimeOffset.UtcNow;
         EnsureOpen(card, now);
@@ -148,7 +148,7 @@ public sealed partial class WorkspaceStore
             if (await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId) is { } task) await TryResumeTaskAsync(task, inChannel, root);
         }
         else if (inChannel.FirstOrDefault(a => a.Equals(card.Author, StringComparison.OrdinalIgnoreCase)) is { } agent)
-            queue.Enqueue(new(card.ChannelId, agent, null, 1, root, reply.Id));
+            await EnqueueOrNoticeAsync(new(card.ChannelId, agent, null, 1, root, reply.Id));
         return dto;
     }
 

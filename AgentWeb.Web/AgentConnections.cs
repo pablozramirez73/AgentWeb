@@ -85,12 +85,27 @@ public static class AgentConnections
 
     public static async Task<(AgentCard Card, IA2AClient Client)> ConnectA2AAsync(A2AAgentConfig a, CancellationToken ct = default)
     {
-        var http = new HttpClient(SharedHandler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(2) };
+        var card = await ResolveA2ACardAsync(a, ct);
+        // Fuori dai lavori degli agenti (dibattiti, prove) non c'è il tempo massimo di AgentLimits: si resta sui 2 minuti.
+        return (card, A2AClientFactory.Create(card, A2AHttp(a, TimeSpan.FromMinutes(2))));
+    }
+
+    public static async Task<AgentCard> ResolveA2ACardAsync(A2AAgentConfig a, CancellationToken ct = default)
+    {
+        using var http = A2AHttp(a, TimeSpan.FromSeconds(30));
+        // Lo "/" finale conta: senza, ".well-known/agent-card.json" sostituirebbe l'ultimo segmento (es. /a2a/Nome).
+        return await new A2ACardResolver(new Uri(a.Url.TrimEnd('/') + "/"), http).GetAgentCardAsync(ct);
+    }
+
+    // Senza timeout proprio: un lavoro A2A lungo (streaming o controllo dello stato) lo ferma il tempo massimo del lavoro (AgentLimits).
+    public static IA2AClient CreateA2AClient(A2AAgentConfig a, AgentCard card) => A2AClientFactory.Create(card, A2AHttp(a, Timeout.InfiniteTimeSpan));
+
+    static HttpClient A2AHttp(A2AAgentConfig a, TimeSpan timeout)
+    {
+        var http = new HttpClient(SharedHandler, disposeHandler: false) { Timeout = timeout };
         if (!string.IsNullOrWhiteSpace(a.BearerToken))
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", a.BearerToken.Trim());
-        // Lo "/" finale conta: senza, ".well-known/agent-card.json" sostituirebbe l'ultimo segmento (es. /a2a/Nome).
-        var card = await new A2ACardResolver(new Uri(a.Url.TrimEnd('/') + "/"), http).GetAgentCardAsync(ct);
-        return (card, A2AClientFactory.Create(card, http));
+        return http;
     }
 
     public static async Task<string> TestA2AAsync(A2AAgentConfig a, CancellationToken ct = default)
@@ -123,6 +138,6 @@ public static class AgentConnections
         };
     }
 
-    static string TextOf(IEnumerable<Part>? parts) =>
+    internal static string TextOf(IEnumerable<Part>? parts) =>
         string.Join("", (parts ?? []).Select(p => p.Text).Where(t => !string.IsNullOrEmpty(t)));
 }

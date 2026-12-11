@@ -44,6 +44,74 @@ Il file [`.mcp.json`](.mcp.json) nella root registra il server per Claude Code c
 - **Server non raggiungibile**: AgentWeb non è avviato (`dotnet run --project AgentWeb.Web`) oppure `AGENTWEB_MCP_URL` punta all'host sbagliato. Il path deve terminare con `/mcp`.
 - **Server duplicato**: se in passato hai usato il comando suggerito da web/CLI (`claude mcp add --transport http agentweb …`), avrai anche un server `agentweb` con gli stessi tool. Rimuovilo con `claude mcp remove agentweb` se usi `.mcp.json`.
 
+## Lavori degli agenti: coda, albero, limiti
+
+Fondamenta dell'orchestratore (fase 1). Codice in `AgentWeb.Web/AgentQueue.cs`, `AgentWorker.cs`, `AgentActivity.cs`, `AgentLimits.cs`; test in `AgentWeb.Tests/Phase14OrchestrationFoundationTests.cs`.
+
+- **Coda persistente**: ogni lavoro (risposta a una @menzione, task, ripresa dopo una scheda) è una riga di `AgentJobs` in Postgres, tolta solo a lavoro finito. Un riavvio o un deploy non perde nulla: all'avvio i job "in corso" tornano in attesa. Un job interrotto da un crash per 3 volte si abbandona (il suo task risulta fallito). Pensata per una sola istanza del server.
+- **Albero delle esecuzioni**: in `AgentRuns` ogni lavoro ha `RunId`, `ParentRunId` e `RootRunId`. Una delega (`ask_agent`) e un lavoro messo in coda da un agente (menzione, task creato con uno strumento) sono figli di chi li ha avviati.
+- **Limiti per lavoro**, dalla scheda dell'agente in Impostazioni (0 = default del server):
+
+| Chiave | Default | Cosa fa |
+|---|---|---|
+| `Agents:TimeoutMinutes` | `30` | tempo massimo di un lavoro, deleghe comprese; oltre, il lavoro si ferma e il task risulta fallito (`0` = nessun limite) |
+| `Agents:TokenBudget` | `0` | token massimi di un lavoro, deleghe comprese (`0` = nessun limite); controllati prima di ogni chiamata al modello |
+| `Agents:QueueCapacity` | `5000` | job in attesa o in corso; oltre, la richiesta si rifiuta; se l'aveva fatta una persona, o è un task, nel canale si spiega perché (un task rifiutato resta "Da fare" e riparte da solo quando non ci sono più lavori in attesa, o al riavvio) |
+| `Agents:MaxParallel` | numero di core | job eseguiti insieme |
+
+Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo (un budget su un agente daemon si ignora e si azzera). Una delega ha il tempo massimo del suo agente, dentro quello di chi ha delegato.
+La coda presuppone **una sola istanza** del server: all'avvio tutti i job "in corso" si considerano interrotti. Con più repliche servirebbero lease per job, come in `DaemonBroker`.
+
+## Piani, approvazioni e flussi
+
+- **Piani**: nel turno di un suo task, un agente con il gruppo *Collaborare* può dividere il lavoro in passi con `plan_tasks`. Ogni passo è un sotto-task (`ParentTaskId`) affidato a un agente del canale e può dipendere da passi precedenti (`DependsOn`).
+  - Un passo senza dipendenze parte subito (se non è da approvare); gli altri restano **In attesa** e partono, anche in parallelo, quando i passi da cui dipendono sono fatti. Un passo riceve nel prompt la richiesta generale e i risultati dei passi da cui dipende.
+  - Se un passo fallisce o viene chiuso, falliscono con lui i passi che ne dipendono, senza partire.
+  - Finiti i passi, il task torna all'agente che l'ha diviso: riceve i loro risultati e compone il risultato finale.
+  - Limiti: 10 passi per piano, 20 passi in tutto per task, un passo può dividersi a sua volta al massimo 2 livelli.
+- **Approvazioni**: un passo con `approval: true`, quando è pronto, aspetta **In attesa** che una persona lo approvi ("Approva", o spostandolo in "Da fare"). Nel canale compare l'avviso.
+- **Flussi**: sequenze di passi definite una volta e riusate. `{input}` in titolo e descrizione diventa il testo con cui si avvia il flusso.
+  - Si gestiscono con l'API `/api/workspace/flows` (`GET`, `POST`, `PUT /{id}`, `DELETE /{id}`, `POST /{id}/run` con `channelId` e `input`) o con i tool MCP `list_flows`, `save_flow`, `run_flow`.
+  - Avviato da una persona, un flusso crea un task contenitore che si chiude da solo con i risultati dei passi (fallito se un passo non è riuscito).
+  - Un agente può usarlo come piano del suo task (`list_flows`, `run_flow`).
+  - Gli agenti dei passi devono essere nel canale; un flusso si rifiuta prima di creare qualsiasi task.
+
+## Orchestrazioni
+
+La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" dell'app) mostra solo i canali che vedi e ha tre schede:
+
+- **Piani**: i task divisi in passi, con l'avanzamento, gli stati, le dipendenze, i risultati e il pulsante *Approva* sui passi in attesa.
+- **Flussi**: in cima *Audit del codice* (vedi la sezione sotto), poi l'editor dei flussi riutilizzabili (passi con agente, "dopo i passi", approvazione; `{input}` diventa il testo di partenza) e avvio in un canale.
+- **Lavori**: albero degli ultimi lavori degli agenti (deleghe, passi, job messi in coda da un agente), con durata, errori e token del sotto-albero. API: `GET /api/workspace/runs?roots=30`.
+
+Da terminale: `agentweb flow list|show|run|save --file F.json|delete`, `agentweb audit start <canale> <bersaglio>`, `agentweb task approve <id>`, `agentweb run list` e `agentweb a2a card <agente>` (scheda di un agente esposto; lo stesso token di `agentweb token create` vale per MCP e A2A).
+
+Server della CLI solo in `https://` (`http://` solo verso questo computer, es. `http://localhost:5294`): password, token e lavori del daemon non viaggiano in chiaro. Il daemon interrompe un runtime che non risponde entro `--timeout` minuti (default 14: il server aspetta al massimo 15) e, se la rete cade mentre invia il risultato, riprova per circa un minuto; poi lo tiene pronto per la riconsegna del server, senza rieseguire il runtime.
+
+Log della CLI e del daemon: JSON in `~/.config/agentweb/logs/agentweb.log` (0600, ruotato a 5 MB × 7), `agentweb log tail [--level warn]`, `-v` o `--log-level debug` per vedere anche le richieste HTTP sul terminale. Mai testi, prompt, token o segreti; email mascherate.
+
+## Audit del codice (orchestratore)
+
+`POST /api/workspace/audits` con `{ channelId, target }` — oppure `agentweb audit start <canale> <bersaglio>`, oppure il tool MCP `start_audit`. Alla prima chiamata crea gli agenti che mancano (`bug-auditor`, `security-auditor`, `performance-auditor`, `audit-lead`, vedi `AuditTeam.cs`) con il modello scelto in configurazione (`Audit__Llm__Kind`, `Audit__Llm__Url`, `Audit__Llm__DefaultModel`, `Audit__Llm__ApiKey`; mai un daemon, mai copiato da un altro agente: senza, il primo audit si rifiuta). Il primo audit lo avvia un admin, salva il flusso `audit-completo` e li aggiunge al canale; poi avvia i quattro passi: i tre revisori lavorano in parallelo, il coordinatore compone il verdetto dai loro risultati. Le chiamate successive riusano agenti e flusso, senza duplicati. Il bersaglio è il codice incollato o un URL pubblico: i revisori non hanno accesso al disco del server né al repository (le regole `Files` valgono solo nella cartella di ogni agente), e quello che non possono aprire lo riportano come `NO ACCESS` invece di inventare finding. Gli agenti già esistenti con quei nomi tengono il loro prompt: per avere queste regole va aggiornato a mano.
+
+- I tre revisori rispondono con blocchi `FINDING n / severity / file / what / why / fix` (`NO FINDINGS` se non trovano nulla): è il formato che il coordinatore sa unire.
+- Serve che il canale sia tuo: gli agenti vanno aggiunti al canale, e questo lo può fare solo chi lo ha creato (`403` altrimenti, senza creare né agenti né flusso).
+- I revisori hanno i gruppi *Collaborare*, *Leggere il canale*, *Memoria* e *Web*; si modificano come qualsiasi agente dalla pagina Agenti (prompt compreso).
+
+## A2A: agenti remoti ed esposti
+
+- **Agenti remoti** (Impostazioni → agenti A2A), da client:
+  - La Agent Card si legge al più ogni 10 minuti. Descrizione e competenze compaiono nell'elenco degli agenti del canale, così chi delega o fa un piano sceglie l'agente giusto.
+  - Ogni conversazione riusa il suo `contextId`, salvato in `A2ASessions`: uno per task, per thread o per canale, uno a parte per le deleghe.
+  - Se l'agente remoto chiede un chiarimento (`input-required`), la richiesta dopo continua lo stesso task A2A. In un task, il task passa a chi l'ha chiesto e la sua risposta nel thread lo restituisce all'agente remoto.
+  - Lavori lunghi: in streaming se la card lo dichiara, altrimenti si controlla lo stato del task finché non finisce. Il tempo massimo del lavoro ferma l'attesa e chiede all'agente remoto di annullare il task.
+- **Agenti esposti** (protocollo A2A, `/a2a/<nome>`):
+  - Ogni richiesta è un task A2A: inviato, in lavorazione, risultato come artifact, completato o fallito. Si può seguire in streaming.
+  - Valgono tempo massimo e budget di token dell'agente, e ogni chiamata compare nello storico dei lavori (tipo `a2a`).
+  - Stesso `contextId` e stesso utente: l'agente vede gli ultimi 10 scambi della conversazione (`A2AExchanges`, al massimo 50 per conversazione). Un `contextId` usato da un altro utente non apre la conversazione di nessuno.
+  - Le *competenze pubbliche* della scheda dell'agente diventano le skill della card.
+  - I task A2A in corso stanno in memoria (`InMemoryTaskStore`): un riavvio interrompe quelli non finiti. Le conversazioni restano nel DB.
+
 ## Training RL di agenti esterni (Lightning)
 
 Gateway compatibile con il server di [Agent Lightning](https://github.com/microsoft/agent-lightning) (Microsoft, MIT), allineato al codice originale al commit `6d7f272` (v1.0.3). È una reimplementazione in ASP.NET Core dal contratto HTTP: nessun codice copiato, nessuna affiliazione con Microsoft.

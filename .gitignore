@@ -22,3 +22,9 @@ agentfiles/
 # Python (tools/lightning-compat)
 __pycache__/
 *.pyc
+
+# log di totale.sh
+.logs/
+
+# Chiavi di Data Protection generate in locale (server di sviluppo): mai nel repo
+AgentWeb.Web/dataprotection-keys/

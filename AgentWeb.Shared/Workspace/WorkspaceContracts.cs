@@ -18,9 +18,11 @@ public sealed record SearchHitDto(MessageDto Message, string ChannelName);
 
 public sealed record MarkReadRequest(long LastId);
 
-// Backlog e Closed in fondo: i valori già salvati nel DB (interi) non cambiano significato.
+// I valori nuovi vanno in fondo (Backlog, Closed, poi Waiting): quelli già salvati nel DB (interi) non cambiano significato.
 // Backlog = parcheggiato (gli agenti non lo prendono); Closed = annullato senza farlo.
-public enum WorkStatus { Todo, InProgress, Done, Failed, Backlog, Closed }
+// Waiting = aspetta da solo: i task da cui dipende, i sotto-task del suo piano (poi riparte per comporre il risultato)
+// o l'approvazione di una persona (NeedsApproval: la si dà spostandolo in "Da fare").
+public enum WorkStatus { Todo, InProgress, Done, Failed, Backlog, Closed, Waiting }
 
 // Pagina Attività: lavori degli agenti in corso e ultimi terminati (Seconds/Error), task aperti.
 public sealed record AgentRunDto(string Agent, int ChannelId, string Channel, string Kind, DateTimeOffset StartedAt, double? Seconds, string? Error);
@@ -31,6 +33,11 @@ public sealed record DayStatDto(DateOnly Day, int Runs, int Errors, long InputTo
 public sealed record AgentStatDto(string Agent, int Runs, int Errors, long InputTokens, long OutputTokens, double AvgSeconds, double MaxSeconds);
 public sealed record ModelStatDto(string Model, int Runs, long InputTokens, long OutputTokens);
 public sealed record StatusCountDto(WorkStatus Status, int Count);
+// Pagina Orchestrazioni → Lavori: un lavoro dell'albero (RootRunId = il lavoro da cui è partito tutto; ParentRunId = chi l'ha avviato).
+public static class RunTreeLimits { public const int MaxPerTree = 100; } // oltre, l'albero si taglia (i primi per ora di partenza)
+public sealed record RunNodeDto(Guid RunId, Guid? ParentRunId, Guid RootRunId, string Agent, int ChannelId, string Channel, string Kind,
+    DateTimeOffset StartedAt, double Seconds, string? Error, long InputTokens, long OutputTokens,
+    bool TreeCut = false); // l'albero aveva più di RunTreeLimits.MaxPerTree lavori: ne mancano alcuni
 public sealed record ActivityDto(List<AgentRunDto> Running, List<AgentRunDto> Recent, List<TaskDto> OpenTasks);
 // Statistiche → Agenti: un agente negli ultimi Days giorni, solo canali visibili, più recenti per primi (max 200 per elenco).
 // Messages: scritti da lui, che lo @menzionano o che gli delegano lavoro ("→ chiedo a <agente>:").
@@ -46,8 +53,10 @@ public sealed record FeedItemDto(int ChannelId, string Channel, bool IsPrivate, 
 
 // MessageId: il messaggio da cui nasce il task (il suo thread è la conversazione del task); Agent: l'agente che ci lavora,
 // anche quando ha passato il task a una persona per una decisione (una risposta nel thread glielo restituisce).
+// ParentTaskId: il task del piano (o del flusso) di cui è un passo; DependsOn: i passi che devono finire prima.
 public sealed record TaskDto(int Id, int ChannelId, string Title, string Description, string? Assignee, bool AssigneeIsAgent,
-    WorkStatus Status, string? Result, string CreatedBy, DateTimeOffset UpdatedAt, long? MessageId = null, string? Agent = null);
+    WorkStatus Status, string? Result, string CreatedBy, DateTimeOffset UpdatedAt, long? MessageId = null, string? Agent = null,
+    int? ParentTaskId = null, List<int>? DependsOn = null, bool NeedsApproval = false);
 
 public sealed record NewTaskRequest(string Title, string Description, string? Assignee)
 {
@@ -112,6 +121,11 @@ public sealed record NewChannelRequest(string Name, bool IsPrivate = false);
 
 // Implementato in-process dal server web e via HTTP + SignalR dall'app MAUI e dal browser (WebAssembly).
 // Visibilità: un canale privato esiste solo per i suoi membri (chi non lo vede riceve 404, non 403).
+public static class ChannelPaging
+{
+    public const int ConversationPage = 5; // la pagina Canali apre sulle ultime 5 conversazioni; "Messaggi precedenti" ne carica altre 5
+}
+
 public interface IWorkspaceClient
 {
     event Action<WorkspaceEvent>? Changed;
@@ -133,6 +147,8 @@ public interface IWorkspaceClient
     Task<List<string>> GetMembersAsync(int channelId);
     Task AddMemberAsync(int channelId, string userName);
     Task<List<MessageDto>> GetMessagesAsync(int channelId);
+    // Pagina Canali: le ultime ConversationPage conversazioni (radici fuori dai thread + risposte), prima di `before` se dato.
+    Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null);
     Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId);
     Task SendMessageAsync(int channelId, string text, long? parentId = null); // parentId: risposta nel thread di quel messaggio
     Task MarkReadAsync(int channelId, long lastId); // il cursore avanza soltanto
@@ -162,6 +178,14 @@ public interface IWorkspaceClient
     // ArgumentException se la risposta non è valida, la card è già risposta o scaduta; UnauthorizedAccessException se non tocca a te.
     Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer);
     Task<List<string>> GetAgentsAsync();
+    // Orchestrazioni: flussi riutilizzabili e albero dei lavori recenti (solo canali visibili).
+    Task<List<FlowDto>> GetFlowsAsync();
+    Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow); // id null = nuovo
+    Task DeleteFlowAsync(int id);
+    Task<TaskDto> RunFlowAsync(int id, RunFlowRequest run);    // il task del flusso
+    // Orchestratore di audit: crea agenti e flusso se mancano e avvia i quattro passi nel canale.
+    Task<AuditRunDto> StartAuditAsync(StartAuditRequest request);
+    Task<List<RunNodeDto>> GetRunTreesAsync(int roots = 30);   // gli ultimi `roots` lavori di partenza con i figli (al più RunTreeLimits.MaxPerTree per albero)
     Task<Dictionary<string, string>> GetAgentIconsAsync(); // nome agente -> SVG quadrato (da mostrare solo come <img>)
 }
 

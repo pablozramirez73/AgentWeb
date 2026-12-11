@@ -13,6 +13,20 @@ public interface IDevicePush
     Task UnsubscribeAsync();
 }
 
+// Testo di stato della pagina Notifiche. Prima il server (servizio di questo tipo attivo?), poi il dispositivo:
+// "browser non supportato" solo se il server è pronto e il browser davvero non ha Web Push.
+public static class PushStatus
+{
+    public static string Key(bool checkedDevice, bool subscribed, PushConfigDto? config, string kind, bool supported) =>
+        !checkedDevice ? "notif.checking"
+        : subscribed ? "notif.on"
+        : config is null ? "notif.configUnavailable"
+        : !config.Kinds.Contains(kind) ? "notif.serverOff"
+        : supported ? "notif.off"
+        : kind == "web" ? "notif.browserUnsupported"
+        : "notif.appUnsupported";
+}
+
 // Browser: Web Push tramite push.js e il service worker push-sw.js.
 public sealed class BrowserPush(IJSRuntime js) : IDevicePush, IAsyncDisposable
 {

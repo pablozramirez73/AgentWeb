@@ -8,12 +8,15 @@
     <base href="/" />
     <script src="_content/AgentWeb.Shared/theme.js"></script>
     <script>
-        // iPhone/iPad: aspetto "nativo" (ios.css). Il markup lo decide il C# (NativeShell); la classe serve subito, prima del primo disegno.
+        // iPhone/iPad e Android: aspetto "nativo" (ios.css, stesso layout su entrambi). Il markup lo decide il C#
+        // (NativeShell.UsesMobileLayout); la classe serve subito, prima del primo disegno.
         (() => {
             const ua = navigator.userAgent;
-            if (!/iPhone|iPad|iPod/.test(ua) && !(/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
+            const android = /Android/.test(ua);
+            if (!android && !/iPhone|iPad|iPod/.test(ua) && !(/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return;
             const root = document.documentElement;
             root.classList.add("ios");
+            if (android) root.classList.add("android");
             // La WebView non si accorcia quando compare la tastiera: la conversazione segue la parte visibile (visualViewport).
             const vv = window.visualViewport;
             if (!vv) return;

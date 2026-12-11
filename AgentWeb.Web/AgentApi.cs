@@ -64,6 +64,9 @@ public static class AgentApi
             return Results.NoContent();
         });
         ws.MapGet("/channels/{id:int}/messages", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetMessagesAsync(id, User(u)));
+        // Pagina Canali: ultime `roots` conversazioni con le risposte (1–50, default 5); before = radice più vecchia già mostrata.
+        ws.MapGet("/channels/{id:int}/conversations", (int id, int? roots, long? before, WorkspaceStore s, ClaimsPrincipal u) =>
+            s.GetConversationsAsync(id, User(u), roots ?? ChannelPaging.ConversationPage, before));
         ws.MapGet("/channels/{id:int}/messages/since/{afterId:long}", (int id, long afterId, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetMessagesSinceAsync(id, User(u), afterId));
         ws.MapPost("/channels/{id:int}/messages", async (int id, NewMessageRequest b, WorkspaceStore s, ClaimsPrincipal u) =>
@@ -85,6 +88,7 @@ public static class AgentApi
         });
         ws.MapGet("/feed", (WorkspaceStore s, ClaimsPrincipal u) => s.GetFeedAsync(User(u)));
         ws.MapGet("/activity", (WorkspaceStore s, AgentActivity a, ClaimsPrincipal u) => s.GetActivityAsync(User(u), a));
+        ws.MapGet("/runs", (int? roots, WorkspaceStore s, ClaimsPrincipal u) => s.GetRunTreesAsync(User(u), roots ?? 30));
         ws.MapGet("/stats", (int? days, WorkspaceStore s, ClaimsPrincipal u) => s.GetStatsAsync(User(u), days ?? 30));
         ws.MapGet("/agents/{agent}/log", (string agent, int? days, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetAgentLogAsync(User(u), agent, days ?? 7));
@@ -106,6 +110,21 @@ public static class AgentApi
             await s.SetStatusByUserAsync(id, b.Status, User(u));
             return Results.NoContent();
         });
+        // Flussi riutilizzabili: elenco, salvataggio, avvio in un canale (crea il task del flusso e i suoi passi).
+        ws.MapGet("/flows", (FlowStore f, CancellationToken ct) => f.ListAsync(ct));
+        ws.MapGet("/flows/{id:int}", (int id, FlowStore f, CancellationToken ct) => f.GetAsync(id, ct));
+        ws.MapPost("/flows", (SaveFlowRequest b, FlowStore f, ClaimsPrincipal u, CancellationToken ct) => f.SaveAsync(null, b, User(u), ct));
+        ws.MapPut("/flows/{id:int}", (int id, SaveFlowRequest b, FlowStore f, ClaimsPrincipal u, CancellationToken ct) => f.SaveAsync(id, b, User(u), ct));
+        ws.MapDelete("/flows/{id:int}", async (int id, FlowStore f, CancellationToken ct) =>
+        {
+            await f.DeleteAsync(id, ct);
+            return Results.NoContent();
+        });
+        ws.MapPost("/flows/{id:int}/run", async (int id, RunFlowRequest b, FlowStore f, WorkspaceStore s, ClaimsPrincipal u, CancellationToken ct) =>
+            await s.StartFlowAsync(b.ChannelId, User(u), await f.GetAsync(id, ct), b.Input));
+        // Orchestratore di audit: crea gli agenti revisori e il flusso se mancano, li mette nel canale e avvia i quattro passi.
+        ws.MapPost("/audits", (StartAuditRequest b, AuditTeam team, ClaimsPrincipal u, CancellationToken ct) =>
+            team.StartAsync(b.ChannelId, User(u), u.IsInRole(AccountEndpoints.AdminRole), b.Target, ct));
         ws.MapGet("/channels/{id:int}/reactions", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetReactionsAsync(id, User(u)));
         ws.MapPost("/channels/{id:int}/messages/{mid:long}/reactions", (int id, long mid, ReactionRequest b, WorkspaceStore s, ClaimsPrincipal u) =>
             s.ToggleReactionAsync(id, mid, User(u), b.Emoji));

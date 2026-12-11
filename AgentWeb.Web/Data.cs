@@ -168,6 +168,45 @@ public sealed class TaskEntity
     public DateTimeOffset UpdatedAt { get; set; }
     public long? MessageId { get; set; } // messaggio da cui nasce: il suo thread è la conversazione del task
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
+    public int? ParentTaskId { get; set; } // passo del piano (o del flusso) di questo task
+    public List<int> DependsOn { get; set; } = []; // passi dello stesso piano che devono finire prima
+    public bool NeedsApproval { get; set; }        // pronto, aspetta l'ok di una persona prima di partire
+}
+
+// Conversazione con un agente A2A remoto: per agente e "dove" (un task, un thread, un canale), il contextId da riusare
+// e, se l'agente remoto aspetta una risposta (input-required), il suo task da continuare.
+public sealed class A2ASessionEntity
+{
+    public long Id { get; set; }
+    public string Agent { get; set; } = "";
+    public string Key { get; set; } = "";
+    public string ContextId { get; set; } = "";
+    public string? TaskId { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
+// Scambi con chi chiama un nostro agente esposto via A2A: la memoria della conversazione (stesso contextId, stesso utente).
+public sealed class A2AExchangeEntity
+{
+    public long Id { get; set; }
+    public string Agent { get; set; } = "";
+    public string Caller { get; set; } = "";
+    public string ContextId { get; set; } = "";
+    public string Question { get; set; } = "";
+    public string Answer { get; set; } = "";
+    public DateTimeOffset At { get; set; }
+}
+
+// Flusso riutilizzabile: i passi (PlanStepDto) in JSON; avviarlo crea un task e i suoi passi come piano.
+public sealed class FlowEntity
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public string NameKey { get; set; } = ""; // Name in minuscolo: unico (un solo flusso "Revisione", comunque scritto)
+    public string Description { get; set; } = "";
+    public string Steps { get; set; } = "[]";
+    public string CreatedBy { get; set; } = "";
+    public DateTimeOffset UpdatedAt { get; set; }
 }
 
 // Action card (domanda strutturata di un agente). Lo stato non è una colonna: risposta = AnsweredBy valorizzato,
@@ -201,10 +240,33 @@ public sealed class ActionCardEntity
     public DateTimeOffset? DeliveredAt { get; set; }
 }
 
+// Coda persistente dei lavori degli agenti (AgentQueue): una riga per job in attesa o in corso, cancellata quando il job
+// finisce (lo storico resta in AgentRuns). Riavvii e deploy non perdono il lavoro: all'avvio i job "in corso" tornano in attesa.
+public sealed class AgentJobEntity
+{
+    public long Id { get; set; }
+    public int ChannelId { get; set; }
+    public string Agent { get; set; } = "";
+    public int? TaskId { get; set; }
+    public int Depth { get; set; }
+    public long? ThreadId { get; set; }   // risponde in quel thread (AgentJob.ParentId)
+    public long? MessageId { get; set; }  // il messaggio che l'ha attivato
+    public Guid? ParentRunId { get; set; } // esecuzione che l'ha messo in coda (un agente al lavoro), null se l'ha chiesto una persona
+    public Guid? RootRunId { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset? StartedAt { get; set; } // null = in attesa
+    public int Attempts { get; set; }      // prese: oltre AgentQueue.MaxAttempts (es. un job che fa cadere il server) si abbandona
+}
+
 // Storico dei lavori degli agenti (pagina Statistiche): durata, esito e token usati. Token a 0 quando il provider non li riporta (es. daemon).
+// Albero: RunId del lavoro, ParentRunId di chi l'ha avviato (delega, menzione o task creati da un agente), RootRunId del primo.
+// Null nelle righe salvate prima dell'albero.
 public sealed class AgentRunEntity
 {
     public long Id { get; set; }
+    public Guid? RunId { get; set; }
+    public Guid? ParentRunId { get; set; }
+    public Guid? RootRunId { get; set; }
     public string Agent { get; set; } = "";
     public int ChannelId { get; set; }
     public string Kind { get; set; } = "";
@@ -245,6 +307,9 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<ChannelEntity> Channels => Set<ChannelEntity>();
     public DbSet<MessageEntity> Messages => Set<MessageEntity>();
     public DbSet<TaskEntity> Tasks => Set<TaskEntity>();
+    public DbSet<FlowEntity> Flows => Set<FlowEntity>();
+    public DbSet<A2ASessionEntity> A2ASessions => Set<A2ASessionEntity>();
+    public DbSet<A2AExchangeEntity> A2AExchanges => Set<A2AExchangeEntity>();
     public DbSet<ChannelMemberEntity> ChannelMembers => Set<ChannelMemberEntity>();
     public DbSet<UserSessionEntity> UserSessions => Set<UserSessionEntity>();
     public DbSet<ChannelAgentEntity> ChannelAgents => Set<ChannelAgentEntity>();
@@ -256,6 +321,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<PushDeviceEntity> PushDevices => Set<PushDeviceEntity>();
     public DbSet<ChannelNotifyEntity> ChannelNotify => Set<ChannelNotifyEntity>();
     public DbSet<AgentRunEntity> AgentRuns => Set<AgentRunEntity>();
+    public DbSet<AgentJobEntity> AgentJobs => Set<AgentJobEntity>();
     public DbSet<ActionCardEntity> ActionCards => Set<ActionCardEntity>();
     public DbSet<ReactionEntity> Reactions => Set<ReactionEntity>();
     public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
@@ -269,6 +335,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<AppUser>().Property(u => u.NotifyPrivate).HasDefaultValue(true);
         b.Entity<AppUser>().Property(u => u.NotifyTasks).HasDefaultValue(true);
         b.Entity<AgentRunEntity>().HasIndex(r => r.StartedAt);
+        b.Entity<AgentRunEntity>().HasIndex(r => r.RootRunId);
+        b.Entity<AgentJobEntity>().HasIndex(j => new { j.StartedAt, j.Id });
         b.Entity<AgentRunEntity>().Property(r => r.Agent).HasMaxLength(100);
         b.Entity<AgentRunEntity>().Property(r => r.Kind).HasMaxLength(20);
         b.Entity<AgentRunEntity>().Property(r => r.Model).HasMaxLength(200);
@@ -297,6 +365,11 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<DaemonMachineEntity>().HasKey(m => m.Sid);
         b.Entity<DaemonMachineEntity>().HasIndex(m => m.Owner);
         b.Entity<TaskEntity>().HasIndex(t => t.ChannelId);
+        b.Entity<TaskEntity>().HasIndex(t => t.ParentTaskId);
+        b.Entity<FlowEntity>().HasIndex(f => f.NameKey).IsUnique();
+        b.Entity<A2ASessionEntity>().HasIndex(s => new { s.Agent, s.Key }).IsUnique();
+        b.Entity<A2AExchangeEntity>().HasIndex(e => new { e.Agent, e.Caller, e.ContextId, e.Id });
+        b.Entity<FlowEntity>().Property(f => f.Steps).HasColumnType("jsonb");
         b.Entity<TaskEntity>().HasIndex(t => t.MessageId).IsUnique().HasFilter("\"MessageId\" IS NOT NULL"); // un messaggio, al massimo un task
         b.Entity<ChannelMemberEntity>().HasKey(m => new { m.ChannelId, m.UserName });
         b.Entity<ChannelAgentEntity>().HasKey(a => new { a.ChannelId, a.AgentName });
