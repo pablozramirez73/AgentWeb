@@ -138,6 +138,26 @@ public sealed class Phase9ToolsAndMemoryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task MemoryContextProvider_AppendsRecallAfterThePrompt_OnlyWithMemoryPermission()
+    {
+        await SetupAsync(
+            new LocalAgentConfig { Name = "Memo", Prompt = "p", Tools = [AgentTools.Memory], Llm = Llm("""tool:remember:{"fact":"Il cliente Bianchi usa Kubernetes in produzione","scope":"canale"}""") },
+            new LocalAgentConfig { Name = "Con", Prompt = "Sei un consulente.", Tools = [AgentTools.Memory], Llm = Llm("con") },
+            new LocalAgentConfig { Name = "Senza", Prompt = "Sei un revisore.", Tools = [], Llm = Llm("senza") });
+        Assert.Contains("Ricordato", (await RunTaskAsync("Memo")).Result);
+
+        // Istruzioni dell'agente prima, poi i ricordi: arrivano al modello come un unico system prompt.
+        await RunTaskAsync("Con", "dove gira il cliente Bianchi", "Kubernetes per Bianchi");
+        var con = llm.SystemSeen["con"];
+        Assert.InRange(con.IndexOf("Sei un consulente.", StringComparison.Ordinal), 0, con.IndexOf("usa Kubernetes", StringComparison.Ordinal) - 1);
+
+        // Senza il permesso Memoria la scheda non riceve ricordi, anche se pertinenti.
+        await RunTaskAsync("Senza", "dove gira il cliente Bianchi", "Kubernetes per Bianchi");
+        Assert.Contains("Sei un revisore.", llm.SystemSeen["senza"]);
+        Assert.DoesNotContain("Kubernetes", llm.SystemSeen["senza"]);
+    }
+
+    [Fact]
     public async Task UploadedDocuments_AreSearchable_AndOnlyForTheChannel()
     {
         await SetupAsync(new LocalAgentConfig { Name = "Ricerca", Prompt = "p", Tools = [AgentTools.Memory], Llm = Llm("""tool:recall:{"query":"penale ritardo consegna"}""") });

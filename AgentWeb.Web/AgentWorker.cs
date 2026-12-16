@@ -1,5 +1,6 @@
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
+using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using static AgentWeb.Shared.Lang;
 
@@ -24,7 +25,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             // Il prompt (con il contesto del canale) esce verso il computer di owner: solo se owner vede quel canale.
             if (call is not null && !await ws.CanAccessAsync(call.ChannelId, owner))
                 throw new InvalidOperationException(T("agent.daemonCannotSee", onDaemon.Name, owner));
-            List<ChatMessage> messages = [new(ChatRole.System, onDaemon.Prompt + await RecallAsync(onDaemon, call, ct)), new(ChatRole.User, prompt)];
+            var recall = await MemoryContextProvider.RecallAsync(memory, onDaemon, call, ct);
+            List<ChatMessage> messages = [new(ChatRole.System, onDaemon.Prompt + (recall is null ? "" : "\n" + recall)), new(ChatRole.User, prompt)];
             return (await llms.For(onDaemon).GetResponseAsync(messages, null, ct)).Text.Trim();
         }
         if (s.FindLocal(agent) is { } local)
@@ -41,18 +43,27 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             }
             try
             {
-                List<ChatMessage> messages = [new(ChatRole.System, local.Prompt + await RecallAsync(local, call, ct)), new(ChatRole.User, prompt)];
-                var llm = llms.For(local);
+                // Agente di Microsoft Agent Framework sopra il client di LlmClients, usato così com'è: function invocation,
+                // limite di parallelismo, conteggio token e telemetria li aggiunge già LlmClients. La memoria entra
+                // nelle istruzioni tramite MemoryContextProvider.
+                var llm = new ChatClientAgent(llms.For(local), new ChatClientAgentOptions
+                {
+                    Name = local.Name,
+                    ChatOptions = new ChatOptions { Instructions = local.Prompt },
+                    AIContextProviders = [new MemoryContextProvider(memory, local, call)],
+                    UseProvidedChatClientAsIs = true,
+                });
+                List<ChatMessage> messages = [new(ChatRole.User, prompt)];
                 try
                 {
-                    var response = await llm.GetResponseAsync(messages, tools.Count > 0 ? new ChatOptions { Tools = tools } : null, ct);
+                    var response = await llm.RunAsync(messages, options: RunOptions(tools.Count > 0 ? tools : null), cancellationToken: ct);
                     return response.Text.Trim();
                 }
                 // Modelli senza function calling (alcuni modelli Ollama piccoli): l'agente risponde lo stesso, senza strumenti.
                 catch (Exception ex) when (tools.Count > 0 && !ct.IsCancellationRequested && ex.GetBaseException().Message.Contains("does not support tools", StringComparison.OrdinalIgnoreCase))
                 {
                     log.LogWarning("Il modello di {Agent} non supporta gli strumenti: risponde senza deleghe né tool MCP", local.Name);
-                    return (await llm.GetResponseAsync(messages, null, ct)).Text.Trim();
+                    return (await llm.RunAsync(messages, options: RunOptions(null), cancellationToken: ct)).Text.Trim();
                 }
             }
             finally
@@ -68,16 +79,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         throw new InvalidOperationException(T("agent.notFound", agent));
     }
 
-    // Fino a 3 ricordi pertinenti (dell'agente e del canale) aggiunti al system prompt: la memoria aiuta anche i modelli
-    // che usano poco gli strumenti. Solo ricordi abbastanza vicini alla richiesta (distanza coseno < 0,55).
-    async Task<string> RecallAsync(LocalAgentConfig agent, AgentCall? call, CancellationToken ct)
-    {
-        if (call?.Focus is not { Length: > 0 } focus || !agent.Can(AgentTools.Memory)) return "";
-        var hits = (await memory.SearchAsync(agent.Name, call.ChannelId, focus, 3, ct)).Where(h => h.Distance < 0.55).ToList();
-        return hits.Count == 0 ? "" :
-            "\n\n" + T("agent.recall") + "\n" +
-            string.Join("\n", hits.Select(h => $"- {(h.Kind == "document" ? $"[{h.Title}] " : "")}{(h.Content.Length > 600 ? h.Content[..600] + "…" : h.Content)}"));
-    }
+    static ChatClientAgentRunOptions RunOptions(List<AITool>? tools) => new() { ChatOptions = tools is null ? null : new ChatOptions { Tools = tools } };
 
     // Elenco "Nome: scopo" degli altri agenti del canale, da mettere nel prompt di chi può delegare.
     public static string Directory(AgentSettings s, string except, IReadOnlyCollection<string> team)
