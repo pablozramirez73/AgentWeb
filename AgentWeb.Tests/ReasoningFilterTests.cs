@@ -3,6 +3,9 @@ using System.Text.Json;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 
 namespace AgentWeb.Tests;
@@ -139,5 +142,59 @@ public sealed class ReasoningInChannelTests : IAsyncLifetime
         Assert.Equal(WorkStatus.Done, done.Status);
         Assert.DoesNotContain("think", done.Result);
         Assert.DoesNotContain("Rispondo in breve", done.Result);
+    }
+}
+
+// Il dibattito (AG-UI /api/chat): il ragionamento che il provider manda separato (Ollama "thinking") diventerebbe un evento
+// REASONING_* e la pagina lo mostrerebbe. Finto Ollama che risponde in streaming NDJSON con "thinking" e poi il testo.
+public sealed class ReasoningInDebateTests : IAsyncLifetime
+{
+    TestApp app = null!;
+    WebApplication ollama = null!;
+
+    public async Task InitializeAsync()
+    {
+        var b = WebApplication.CreateSlimBuilder();
+        b.WebHost.UseUrls("http://127.0.0.1:0");
+        ollama = b.Build();
+        ollama.MapPost("/api/chat", async (HttpContext http) =>
+        {
+            http.Response.ContentType = "application/x-ndjson";
+            string Line(string content, string? thinking, bool done) => JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["model"] = "pensatore", ["created_at"] = "2026-12-16T00:00:00Z", ["done"] = done,
+                ["message"] = new Dictionary<string, object?> { ["role"] = "assistant", ["content"] = content, ["thinking"] = thinking },
+                ["done_reason"] = done ? "stop" : null,
+            }) + "\n";
+            await http.Response.WriteAsync(Line("", "PENSIERO SEGRETO", false));
+            await http.Response.WriteAsync(Line("Risposta pubblica", null, false));
+            await http.Response.WriteAsync(Line("", null, true));
+        });
+        await ollama.StartAsync();
+
+        app = new TestApp();
+        var settings = new AgentSettings
+        {
+            LocalAgents = [new() { Name = "Pensatore", Prompt = "Rispondi.", Llm = new() { Kind = LlmKinds.OllamaRemote, Url = ollama.Urls.First(), DefaultModel = "pensatore" } }],
+        };
+        await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(settings));
+        await app.CreateUserAsync("alice@test.it");
+    }
+
+    public async Task DisposeAsync() { app.Dispose(); await ollama.StopAsync(); await ollama.DisposeAsync(); }
+
+    [Fact]
+    public async Task DebateStream_HasTheAnswer_ButNoReasoningEvents()
+    {
+        using var alice = await app.LoginAsync("alice@test.it");
+        var input = """
+            {"threadId":"t1","runId":"r1","state":{},"messages":[{"id":"m1","role":"user","content":"ciao"}],"tools":[],"context":[],"forwardedProps":{}}
+            """;
+        using var r = await alice.PostAsync("/api/chat", new StringContent(input, System.Text.Encoding.UTF8, "application/json"));
+        r.EnsureSuccessStatusCode();
+        var sse = await r.Content.ReadAsStringAsync();
+        Assert.Contains("Risposta pubblica", sse);
+        Assert.DoesNotContain("PENSIERO SEGRETO", sse);
+        Assert.DoesNotContain("REASONING", sse);
     }
 }
