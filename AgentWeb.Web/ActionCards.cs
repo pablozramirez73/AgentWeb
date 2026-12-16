@@ -68,7 +68,7 @@ public sealed partial class WorkspaceStore
     // Autorità interna: chiamato dallo strumento dell'agente, sempre nel canale in cui lavora.
     // Nei task la domanda è per chi l'ha chiesto, che deve essere una persona (un agente non compila schede).
     public async Task<ActionCardDto> CreateCardAsync(int channelId, string agent, string question, CardKind kind, IEnumerable<string>? options,
-        bool allowOther, int hours, int? taskId, long? threadId)
+        bool allowOther, int hours, int? taskId, long? threadId, string? approvalState = null)
     {
         var (q, opts) = CardRules.ValidateNew(question, options, kind);
         string? audience = null;
@@ -90,7 +90,7 @@ public sealed partial class WorkspaceStore
         {
             ChannelId = channelId, MessageId = message.Id, TaskId = taskId, Author = agent, Question = q, Kind = kind, Options = opts,
             AllowOther = kind != CardKind.Text && allowOther, Audience = audience, CreatedAt = now,
-            ExpiresAt = now.AddHours(Math.Clamp(hours, 1, CardRules.MaxHours)),
+            ExpiresAt = now.AddHours(Math.Clamp(hours, 1, CardRules.MaxHours)), ApprovalState = approvalState,
         };
         await using (var db = await dbf.CreateDbContextAsync())
         {
@@ -161,6 +161,20 @@ public sealed partial class WorkspaceStore
         var card = await db.ActionCards.AsNoTracking().Where(c => c.TaskId == taskId && c.CreatedAt >= since && c.AnsweredBy == null && (c.ExpiresAt == null || c.ExpiresAt > now))
             .OrderByDescending(c => c.Id).FirstOrDefaultAsync();
         return card is null ? null : ToDto(card, now);
+    }
+
+    // Per il worker: la risposta a una card di approvazione del task, consumata una volta sola (lo stato si svuota nella
+    // stessa scrittura condizionata, così due esecuzioni non riprendono la stessa sessione). Approvato = scelta la prima opzione.
+    public async Task<(string State, bool Approved, string By)?> TakeApprovalAsync(int taskId)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var card = await db.ActionCards.AsNoTracking().Where(c => c.TaskId == taskId && c.AnsweredBy != null && c.ApprovalState != null)
+            .OrderByDescending(c => c.Id).FirstOrDefaultAsync();
+        if (card is null) return null;
+        if (await db.ActionCards.Where(c => c.Id == card.Id && c.ApprovalState != null)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.ApprovalState, (string?)null)) == 0) return null;
+        var approved = card.Selected is [var choice] && card.Options is [var approve, ..] && choice == approve;
+        return (card.ApprovalState!, approved, card.AnsweredBy!);
     }
 
     // Per il prompt del task: domande già fatte e risposte ricevute (anche per i task senza thread).
