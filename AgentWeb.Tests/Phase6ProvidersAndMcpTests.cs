@@ -42,6 +42,10 @@ public sealed class FakeLlm : IAsyncDisposable
         {
             using var body = await JsonDocument.ParseAsync(r.Body);
             var model = body.RootElement.GetProperty("model").GetString();
+            // Gli agenti nel canale chiedono la risposta in streaming (SSE), le altre chiamate intera.
+            var stream = body.RootElement.TryGetProperty("stream", out var st) && st.ValueKind == JsonValueKind.True;
+            IResult Completion(string m, string? content, string finish, object? toolCalls) =>
+                stream ? new StreamedCompletion(m, content, finish, toolCalls) : FakeLlm.Completion(m, content, finish, toolCalls);
             lock (self!.Requests) self.Requests.Add($"openai {r.Headers.Authorization} {model}");
             if (model?.StartsWith("lento") == true) await Task.Delay(1500); // per misurare il parallelismo
             var toolResult = body.RootElement.GetProperty("messages").EnumerateArray()
@@ -85,12 +89,47 @@ public sealed class FakeLlm : IAsyncDisposable
     }
 
     // Il modello della risposta è quello richiesto, come fanno i provider veri (le Statistiche lo usano).
-    static IResult Completion(string model, string? content, string finish, object? toolCalls) => Results.Json(new
+    internal static IResult Completion(string model, string? content, string finish, object? toolCalls) => Results.Json(new
     {
         id = "chatcmpl-1", @object = "chat.completion", created = 1, model,
         choices = new[] { new { index = 0, message = new { role = "assistant", content, tool_calls = toolCalls }, finish_reason = finish } },
         usage = new { prompt_tokens = 1, completion_tokens = 1, total_tokens = 2 },
     });
+
+    // La stessa risposta come la manda un server OpenAI in streaming: il testo a pezzi di pochi caratteri (così i tag
+    // del ragionamento arrivano spezzati), le chiamate agli strumenti, la fine e infine i token usati.
+    sealed class StreamedCompletion(string model, string? content, string finish, object? toolCalls) : IResult
+    {
+        public const int ChunkSize = 4;
+
+        public async Task ExecuteAsync(HttpContext http)
+        {
+            http.Response.ContentType = "text/event-stream";
+            async Task Send(object chunk)
+            {
+                await http.Response.WriteAsync("data: " + JsonSerializer.Serialize(chunk) + "\n\n");
+                await http.Response.Body.FlushAsync();
+            }
+            object Chunk(object delta, string? finishReason) => new
+            {
+                id = "chatcmpl-1", @object = "chat.completion.chunk", created = 1, model,
+                choices = new[] { new { index = 0, delta, finish_reason = finishReason } },
+            };
+            await Send(Chunk(new { role = "assistant", content = "" }, null));
+            for (var i = 0; content is not null && i < content.Length; i += ChunkSize)
+                await Send(Chunk(new { content = content.Substring(i, Math.Min(ChunkSize, content.Length - i)) }, null));
+            if (toolCalls is not null)
+            {
+                var calls = JsonSerializer.SerializeToNode(toolCalls)!.AsArray();
+                for (var i = 0; i < calls.Count; i++) calls[i]!["index"] = i;
+                await Send(Chunk(new { tool_calls = calls }, null));
+            }
+            await Send(Chunk(new { }, finish));
+            await Send(new { id = "chatcmpl-1", @object = "chat.completion.chunk", created = 1, model, choices = Array.Empty<object>(),
+                usage = new { prompt_tokens = 1, completion_tokens = 1, total_tokens = 2 } });
+            await http.Response.WriteAsync("data: [DONE]\n\n");
+        }
+    }
 
     public async ValueTask DisposeAsync() { await app.StopAsync(); await app.DisposeAsync(); }
 }

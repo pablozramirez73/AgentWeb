@@ -87,6 +87,8 @@
 .msg-system time { opacity: .7; }
 
 .typing { padding: .5rem .85rem; }
+/* Risposta in arrivo: come un messaggio, con i puntini al posto dell'ora finché l'agente scrive. */
+.msg-streaming .typing-dots { align-self: center; }
 
 /* ---------- Compositore ---------- */
 /* Riquadro unico: il testo sopra a tutta larghezza, sotto la barra degli strumenti (allega, "come task", invia a destra). */
