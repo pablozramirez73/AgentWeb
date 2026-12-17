@@ -572,8 +572,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         try
         {
             var call = new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId);
-            // Fermo su una card di approvazione a cui si è risposto: riprende la stessa sessione dell'agente con la decisione.
-            if (await ws.TakeApprovalAsync(taskId) is { } approval)
+            // Card di approvazione aperta prima dei workflow (task senza checkpoint) a cui si è risposto: riprende la stessa
+            // sessione dell'agente con la decisione. Con il workflow la ripresa passa dal suo RequestPort (sotto).
+            if (!await workflows.HasCheckpointAsync(taskId, ct) && await ws.TakeApprovalAsync(taskId) is { } approval)
             {
                 startedAt = DateTimeOffset.UtcNow;
                 result = (await limits.WithinTimeLimitAsync(job.Agent, token => runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call, token, stream), ct)).Trim();
@@ -608,8 +609,14 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description, context + Subtasks(results),
                             await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
                         return await runtime.AskAsync(job.Agent, prompt, token, call, stream);
-                    }), work), ct)).Trim();
-                runs.Finished(taskId, WorkflowPhases.Succeeded);
+                    },
+                    // Strumenti da approvare: il workflow aspetta la card nel suo RequestPort e riprende con la decisione.
+                    AwaitingApprovalAsync: (since, _) => ws.PendingApprovalForTaskAsync(taskId, since),
+                    DecisionAsync: (cardId, _) => ws.TakeCardApprovalAsync(taskId, cardId),
+                    ResumeAsync: (decision, token) => runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By,
+                        call, token, stream)), work), ct)).Trim();
+                // Checkpoint rimasti = fermo su una card di approvazione: il task aspetta la persona, il workflow non è finito.
+                runs.Finished(taskId, await workflows.HasCheckpointAsync(taskId, ct) ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
             }
         }
         catch (Exception) when (ct.IsCancellationRequested)

@@ -172,6 +172,31 @@ public sealed partial class WorkspaceStore
         return card is null ? null : await ConsumeApprovalAsync(db, card);
     }
 
+    // Per il workflow del task: la card di approvazione che l'agente ha appena aperto (dopo since), con la catena di sessioni
+    // da riprendere. Lo stato resta anche sulla card finché non si risponde (TakeCardApprovalAsync lo svuota).
+    public async Task<ApprovalCard?> PendingApprovalForTaskAsync(int taskId, DateTimeOffset since)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var now = DateTimeOffset.UtcNow;
+        var card = await db.ActionCards.AsNoTracking()
+            .Where(c => c.TaskId == taskId && c.ApprovalState != null && c.AnsweredBy == null && c.CreatedAt >= since && (c.ExpiresAt == null || c.ExpiresAt > now))
+            .OrderByDescending(c => c.Id).Select(c => new { c.Id, c.ApprovalState }).FirstOrDefaultAsync();
+        return card is null ? null : new(card.Id, card.ApprovalState!);
+    }
+
+    // Per il workflow del task: la risposta alla card cardId (null = nessuna risposta ancora). Ripetibile: la catena da
+    // riprendere è nel checkpoint del workflow, quindi la decisione si rilegge dalla card anche dopo un riavvio. Lo stato
+    // sulla card si svuota comunque, così TakeApprovalAsync (task senza workflow) non riprende due volte la stessa sessione.
+    public async Task<ApprovalAnswer?> TakeCardApprovalAsync(int taskId, long cardId)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var card = await db.ActionCards.AsNoTracking().FirstOrDefaultAsync(c => c.Id == cardId && c.TaskId == taskId && c.AnsweredBy != null);
+        if (card is null) return null;
+        if (card.ApprovalState is not null)
+            await db.ActionCards.Where(c => c.Id == cardId).ExecuteUpdateAsync(u => u.SetProperty(c => c.ApprovalState, (string?)null));
+        return new(IsApproved(card), card.AnsweredBy!);
+    }
+
     // Per il worker: la risposta a una card di approvazione chiesta in chat (fuori dai task) da agent nel thread threadRoot,
     // consumata una volta sola come TakeApprovalAsync. AnswerCardAsync rimette l'agente in coda proprio con quel thread.
     public async Task<(string State, bool Approved, string By)?> TakeChatApprovalAsync(int channelId, string agent, long threadRoot)
@@ -198,9 +223,11 @@ public sealed partial class WorkspaceStore
     {
         if (await db.ActionCards.Where(c => c.Id == card.Id && c.ApprovalState != null)
                 .ExecuteUpdateAsync(u => u.SetProperty(c => c.ApprovalState, (string?)null)) == 0) return null;
-        var approved = card.Selected is [var choice] && card.Options is [var approve, ..] && choice == approve;
-        return (card.ApprovalState!, approved, card.AnsweredBy!);
+        return (card.ApprovalState!, IsApproved(card), card.AnsweredBy!);
     }
+
+    // Approvato = scelta la prima opzione (Approva).
+    static bool IsApproved(ActionCardEntity card) => card.Selected is [var choice] && card.Options is [var approve, ..] && choice == approve;
 
     // Per il prompt del task: domande già fatte e risposte ricevute (anche per i task senza thread).
     public async Task<string> CardAnswersForTaskAsync(int taskId)

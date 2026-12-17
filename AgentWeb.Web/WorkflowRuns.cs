@@ -29,7 +29,13 @@ public sealed class WorkflowRuns(TimeProvider time)
 
     public void Started(int taskId, int channelId, string title, string coordinator)
     {
-        lock (gate) running[taskId] = new(taskId, channelId, title, coordinator, time.GetUtcNow());
+        lock (gate)
+        {
+            // Ripreso dopo una card di approvazione: la voce conclusa ("in attesa") lascia il posto a quella nuova.
+            for (var n = finished.First; n is not null; n = n.Next)
+                if (n.Value.TaskId == taskId) { finished.Remove(n); break; }
+            running[taskId] = new(taskId, channelId, title, coordinator, time.GetUtcNow());
+        }
     }
 
     // Il piano è fatto: i sotto-compiti scelti (anche nessuno: allora si passa subito alla composizione).
@@ -62,7 +68,7 @@ public sealed class WorkflowRuns(TimeProvider time)
         e.Phase = WorkflowPhases.Compose;
     });
 
-    // status: WorkflowPhases.Succeeded, Failed o Stopped.
+    // status: WorkflowPhases.Succeeded, Waiting (card di approvazione aperta), Failed o Stopped.
     public void Finished(int taskId, string status, string? error = null)
     {
         lock (gate)

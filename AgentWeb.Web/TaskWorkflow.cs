@@ -11,29 +11,48 @@ public sealed record Subtask(string Agent, string Question);
 public sealed record TaskPlan(List<Subtask> Subtasks);
 public sealed record SubtaskResult(int Slot, Subtask? Subtask, string? Answer); // Subtask null = slot senza lavoro
 public sealed record TaskComposeInput(List<SubtaskResult> Results);
+// L'agente vuole usare strumenti che chiedono approvazione: la card CardId è aperta nel thread del task. State è la catena
+// di sessioni salvate (ToolApprovals) da riprendere con la decisione; Text è ciò che l'agente ha scritto intanto.
+public sealed record ApprovalNeeded(long CardId, string State, string Text);
+// La risposta della persona alla card, consegnata dal RequestPort all'esecutore "resume".
+public sealed record ApprovalDecision(ApprovalNeeded Request, bool Approved, string By);
+public sealed record ApprovalAnswer(bool Approved, string By);
+public sealed record ApprovalCard(long CardId, string State);
 
 [JsonSerializable(typeof(TaskWorkflowStart))]
 [JsonSerializable(typeof(TaskPlan))]
 [JsonSerializable(typeof(SubtaskResult))]
 [JsonSerializable(typeof(TaskComposeInput))]
+[JsonSerializable(typeof(ApprovalNeeded))]
+[JsonSerializable(typeof(ApprovalDecision))]
 internal sealed partial class TaskWorkflowJson : JsonSerializerContext;
 
-// I tre lavori veri del workflow, dall'esterno (AgentWorker): il workflow decide solo ordine, parallelismo e checkpoint.
+// I lavori veri del workflow, dall'esterno (AgentWorker): il workflow decide solo ordine, parallelismo e checkpoint.
 // Plan: i sotto-compiti scelti da chi coordina (vuoto = nessuna divisione); Consult: un sotto-compito affidato a un agente;
 // Compose: chi coordina scrive il risultato del task con le risposte raccolte.
+// Approvazione degli strumenti (facoltativa): AwaitingApproval = la card di approvazione aperta da since (null = nessuna);
+// Decision = la risposta alla card (null = non ancora risposta); Resume = la sessione dell'agente riprende con la decisione.
 public sealed record TaskWorkflowSteps(
     Func<CancellationToken, Task<IReadOnlyList<Subtask>>> PlanAsync,
     Func<Subtask, CancellationToken, Task<string>> ConsultAsync,
-    Func<IReadOnlyList<SubtaskResult>, CancellationToken, Task<string>> ComposeAsync);
+    Func<IReadOnlyList<SubtaskResult>, CancellationToken, Task<string>> ComposeAsync,
+    Func<DateTimeOffset, CancellationToken, Task<ApprovalCard?>>? AwaitingApprovalAsync = null,
+    Func<long, CancellationToken, Task<ApprovalAnswer?>>? DecisionAsync = null,
+    Func<ApprovalDecision, CancellationToken, Task<string>>? ResumeAsync = null);
 
 // Un task come workflow di Microsoft Agent Framework:
 //   plan ──fan-out──▶ subtask-0 … subtask-{MaxSubtasks-1} ──fan-in──▶ gather ──▶ compose ──▶ risultato
+//                                                                                    │  ▲
+//                                                 approvazione strumenti (RequestPort) ▼  │
+//                                                                  approval ──▶ resume ──▶ risultato (o di nuovo approval)
 // I sotto-compiti girano nello stesso superstep, quindi in parallelo. Ogni slot risponde sempre (anche senza lavoro),
 // così la barriera del fan-in si chiude. A ogni superstep MAF salva un checkpoint (WorkflowCheckpointStore, sessione
 // "task-{id}"): dopo un riavvio il task riparte dall'ultimo, senza rifare i passi già conclusi.
 public static class TaskWorkflow
 {
     public const int MaxSubtasks = 4;
+
+    public const string ApprovalPort = "approval";
 
     public static string SessionId(int taskId) => $"task-{taskId}";
 
@@ -64,26 +83,54 @@ public static class TaskWorkflow
             await context.SendMessageAsync(new TaskComposeInput(done), ct);
         }, sentMessageTypes: [typeof(TaskComposeInput)]);
 
-        // L'esecutore dichiara il tipo che produce: MAF scarta un output non dichiarato.
+        // L'esecutore dichiara i tipi che produce e che manda: MAF scarta un output non dichiarato.
+        // Se l'agente ha aperto una card di approvazione, invece del risultato la domanda va al RequestPort: il workflow
+        // si ferma lì (con checkpoint) finché la persona non risponde, anche dopo un riavvio del server.
         ExecutorBinding compose = new FunctionExecutor<TaskComposeInput>("compose",
-            async (input, context, ct) => await context.YieldOutputAsync(await steps.ComposeAsync(input.Results, ct), ct),
-            outputTypes: [typeof(string)]);
+            async (input, context, ct) => await FinishAsync(steps, DateTimeOffset.UtcNow, token => steps.ComposeAsync(input.Results, token), context, ct),
+            sentMessageTypes: [typeof(ApprovalNeeded)], outputTypes: [typeof(string)]);
+
+        ExecutorBinding approval = RequestPort.Create<ApprovalNeeded, ApprovalDecision>(ApprovalPort);
+
+        ExecutorBinding resume = new FunctionExecutor<ApprovalDecision>("resume",
+            async (decision, context, ct) => await FinishAsync(steps, DateTimeOffset.UtcNow,
+                token => steps.ResumeAsync is { } r ? r(decision, token) : throw new InvalidOperationException("Workflow senza ripresa dell'approvazione."), context, ct),
+            sentMessageTypes: [typeof(ApprovalNeeded)], outputTypes: [typeof(string)]);
 
         return new WorkflowBuilder(plan)
             .AddFanOutEdge(plan, slots)
             .AddFanInBarrierEdge(slots, gather)
             .AddEdge(gather, compose)
-            .WithOutputFrom(compose)
+            .AddEdge(compose, approval)
+            .AddEdge(approval, resume)
+            .AddEdge(resume, approval) // la ripresa può chiedere un'altra approvazione
+            .WithOutputFrom(compose, resume)
             .WithName("task")
             .Build();
     }
+
+    // Il testo dell'agente diventa il risultato del workflow, oppure una richiesta di approvazione se intanto ha aperto una card.
+    static async Task FinishAsync(TaskWorkflowSteps steps, DateTimeOffset since, Func<CancellationToken, Task<string>> work, IWorkflowContext context, CancellationToken ct)
+    {
+        var text = await work(ct);
+        if (steps.AwaitingApprovalAsync is { } awaiting && await awaiting(since, ct) is { } card)
+            await context.SendMessageAsync(new ApprovalNeeded(card.CardId, card.State, text), ct);
+        else
+            await context.YieldOutputAsync(text, ct);
+    }
 }
 
-// Esegue il workflow di un task con i checkpoint su Postgres. Se il task ha un checkpoint (server spento a metà) riprende
-// da lì; altrimenti parte da capo. Checkpoint cancellati quando il workflow finisce o fallisce; restano solo se il lavoro
-// viene interrotto (spegnimento del server o pulsante Ferma: in quel caso li cancella AgentWorker con ForgetAsync).
+// Esegue il workflow di un task con i checkpoint su Postgres. Se il task ha un checkpoint (server spento a metà, o in
+// attesa di un'approvazione) riprende da lì; altrimenti parte da capo. Checkpoint cancellati quando il workflow finisce o
+// fallisce; restano se il lavoro viene interrotto (spegnimento del server o pulsante Ferma: lì li cancella AgentWorker con
+// ForgetAsync) o se aspetta la risposta a una card di approvazione.
 public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<TaskWorkflowRunner> log)
 {
+    // Come si è fermato un giro del workflow. Waiting = card di approvazione appena aperta, il task aspetta la persona;
+    // Stale = ripreso fermo su una card a cui nessuno ha risposto (il task è ripartito per altro, es. una risposta a testo).
+    enum Stop { Output, Waiting, Stale, Nothing }
+    sealed record Outcome(Stop Stop, string? Text = null);
+
     public async Task<string> RunAsync(int taskId, TaskWorkflowSteps steps, CancellationToken ct)
     {
         var session = TaskWorkflow.SessionId(taskId);
@@ -91,7 +138,7 @@ public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<Ta
         var manager = store.CreateManager(TaskWorkflowJson.Default.Options);
         try
         {
-            string? output = null;
+            Outcome? outcome = null;
             if (await manager.GetLatestCheckpointAsync(session, ct) is { } latest)
             {
                 log.LogInformation("Task {Task}: riprende il workflow dal checkpoint {Checkpoint}", taskId, latest.CheckpointId);
@@ -102,17 +149,22 @@ public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<Ta
                 {
                     log.LogWarning(ex, "Task {Task}: checkpoint {Checkpoint} non ripristinabile, il workflow riparte da capo", taskId, latest.CheckpointId);
                 }
-                if (resumed is not null) output = await WatchAsync(resumed, ct);
+                if (resumed is not null) outcome = await DriveAsync(taskId, resumed, steps, ct);
+                if (outcome?.Stop == Stop.Stale)
+                    log.LogInformation("Task {Task}: la card di approvazione è ancora senza risposta, il workflow riparte da capo", taskId);
             }
-            if (output is null)
+            if (outcome is null or { Stop: Stop.Stale or Stop.Nothing })
             {
-                // Nessun checkpoint, oppure l'ultimo era già a fine lavoro: esecuzione nuova, senza mescolare i checkpoint vecchi.
+                // Nessun checkpoint, l'ultimo era già a fine lavoro o fermo su una card ignorata: esecuzione nuova, senza
+                // mescolare i checkpoint vecchi.
                 await store.DeleteSessionAsync(session, ct);
-                output = await WatchAsync(await InProcessExecution.RunStreamingAsync(TaskWorkflow.Build(steps), new TaskWorkflowStart(taskId), manager, session, ct), ct)
-                    ?? throw new InvalidOperationException($"Il workflow del task {taskId} si è chiuso senza risultato.");
+                outcome = await DriveAsync(taskId, await InProcessExecution.RunStreamingAsync(TaskWorkflow.Build(steps), new TaskWorkflowStart(taskId), manager, session, ct), steps, ct);
+                if (outcome.Stop is not (Stop.Output or Stop.Waiting))
+                    throw new InvalidOperationException($"Il workflow del task {taskId} si è chiuso senza risultato.");
             }
-            await ForgetAsync(taskId);
-            return output;
+            // In attesa dell'approvazione i checkpoint restano: la risposta alla card fa ripartire il task da lì.
+            if (outcome.Stop == Stop.Output) await ForgetAsync(taskId);
+            return outcome.Text ?? "";
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {
@@ -121,11 +173,23 @@ public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<Ta
         }
     }
 
+    // Il task ha un workflow in corso (checkpoint salvati): per AgentWorker, che altrimenti riprende le card vecchie fuori dal workflow.
+    public Task<bool> HasCheckpointAsync(int taskId, CancellationToken ct) => store.HasSessionAsync(TaskWorkflow.SessionId(taskId), ct);
+
     // Ogni passo vede anche il token del lavoro (server che si spegne, pulsante Ferma), oltre a quello del workflow.
     static TaskWorkflowSteps Linked(TaskWorkflowSteps steps, CancellationToken work) => new(
-        async token => { using var both = CancellationTokenSource.CreateLinkedTokenSource(work, token); return await steps.PlanAsync(both.Token); },
-        async (subtask, token) => { using var both = CancellationTokenSource.CreateLinkedTokenSource(work, token); return await steps.ConsultAsync(subtask, both.Token); },
-        async (results, token) => { using var both = CancellationTokenSource.CreateLinkedTokenSource(work, token); return await steps.ComposeAsync(results, both.Token); });
+        token => WithBoth(work, token, t => steps.PlanAsync(t)),
+        (subtask, token) => WithBoth(work, token, t => steps.ConsultAsync(subtask, t)),
+        (results, token) => WithBoth(work, token, t => steps.ComposeAsync(results, t)),
+        steps.AwaitingApprovalAsync is { } awaiting ? (since, token) => WithBoth(work, token, t => awaiting(since, t)) : null,
+        steps.DecisionAsync,
+        steps.ResumeAsync is { } resume ? (decision, token) => WithBoth(work, token, t => resume(decision, t)) : null);
+
+    static async Task<T> WithBoth<T>(CancellationToken work, CancellationToken token, Func<CancellationToken, Task<T>> step)
+    {
+        using var both = CancellationTokenSource.CreateLinkedTokenSource(work, token);
+        return await step(both.Token);
+    }
 
     // I checkpoint del task non servono più (concluso, fallito o fermato da una persona). Un errore qui non cambia l'esito.
     public async Task ForgetAsync(int taskId)
@@ -134,31 +198,53 @@ public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<Ta
         catch (Exception ex) { log.LogWarning(ex, "Task {Task}: checkpoint del workflow non cancellati", taskId); }
     }
 
-    // L'esito del workflow: il testo prodotto da compose, oppure null se non c'era niente da eseguire. Gli errori degli
-    // esecutori escono come eccezioni originali (il task diventa Fallito con il loro messaggio).
-    static async Task<string?> WatchAsync(StreamingRun run, CancellationToken ct)
+    // Porta avanti un'esecuzione fino al risultato o a una card di approvazione senza risposta. Una richiesta del RequestPort
+    // con la card già risposta riceve subito la decisione (anche dopo un riavvio: la richiesta in sospeso è nel checkpoint e
+    // MAF la ripubblica). Gli errori degli esecutori escono come eccezioni originali (il task diventa Fallito con il loro messaggio).
+    async Task<Outcome> DriveAsync(int taskId, StreamingRun run, TaskWorkflowSteps steps, CancellationToken ct)
     {
         await using var _ = run;
-        string? output = null;
-        await foreach (var evt in run.WatchStreamAsync(blockOnPendingRequest: false, ct))
+        while (true)
         {
-            switch (evt)
+            string? output = null;
+            ExternalRequest? pending = null;
+            var asked = false; // la card l'ha aperta questo giro (compose o resume conclusi qui), non un giro precedente
+            await foreach (var evt in run.WatchStreamAsync(blockOnPendingRequest: false, ct))
             {
-                case WorkflowOutputEvent { Data: string text }:
-                    output = text;
-                    break;
-                case ExecutorFailedEvent { Data: { } ex }:
-                    ExceptionDispatchInfo.Throw(ex);
-                    break;
-                case ExecutorFailedEvent f:
-                    throw new InvalidOperationException($"Passo {f.ExecutorId} del workflow fallito.");
-                case WorkflowErrorEvent { Exception: { } ex }:
-                    ExceptionDispatchInfo.Throw(ex);
-                    break;
+                switch (evt)
+                {
+                    case WorkflowOutputEvent { Data: string text }:
+                        output = text;
+                        break;
+                    case RequestInfoEvent { Request: var request } when request.PortInfo.PortId == TaskWorkflow.ApprovalPort:
+                        pending = request;
+                        break;
+                    case ExecutorCompletedEvent { ExecutorId: "compose" or "resume" }:
+                        asked = true;
+                        break;
+                    case ExecutorFailedEvent { Data: { } ex }:
+                        ExceptionDispatchInfo.Throw(ex);
+                        break;
+                    case ExecutorFailedEvent f:
+                        throw new InvalidOperationException($"Passo {f.ExecutorId} del workflow fallito.");
+                    case WorkflowErrorEvent { Exception: { } ex }:
+                        ExceptionDispatchInfo.Throw(ex);
+                        break;
+                }
             }
+            ct.ThrowIfCancellationRequested();
+            if (output is not null) return new(Stop.Output, output);
+            if (pending is null || !pending.TryGetDataAs<ApprovalNeeded>(out var needed)) return new(Stop.Nothing);
+            if (steps.DecisionAsync is { } decide && await decide(needed.CardId, ct) is { } answer)
+            {
+                log.LogInformation("Task {Task}: card {Card} {Decision}, il workflow riprende", taskId, needed.CardId, answer.Approved ? "approvata" : "rifiutata");
+                await run.SendResponseAsync(pending.CreateResponse(new ApprovalDecision(needed, answer.Approved, answer.By)));
+                continue;
+            }
+            if (!asked) return new(Stop.Stale);
+            log.LogInformation("Task {Task}: workflow fermo sulla card di approvazione {Card}", taskId, needed.CardId);
+            return new(Stop.Waiting, needed.Text);
         }
-        ct.ThrowIfCancellationRequested();
-        return output;
     }
 }
 

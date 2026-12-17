@@ -141,7 +141,7 @@
                     @foreach (var s in r.Subtasks)
                     {
                         <li class="subtask">
-                            <span class="sq @(s.Done ? "st-done" : r.Status == WorkflowPhases.Running ? "st-running" : "st-stopped")" aria-hidden="true"></span>
+                            <span class="sq @(s.Done ? "st-done" : r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting ? "st-running" : "st-stopped")" aria-hidden="true"></span>
                             <div class="subtask-body">
                                 <div><strong>@s.Agent</strong> <span class="muted">@s.Question</span></div>
                                 @if (s.Answer is { } answer)
@@ -159,14 +159,14 @@
 
     static readonly string[] Phases = [WorkflowPhases.Plan, WorkflowPhases.Subtasks, WorkflowPhases.Compose, WorkflowPhases.Done];
 
-    // Fase corrente evidenziata, quelle prima fatte; a workflow fallito o fermato la fase in cui si è fermato è segnata.
+    // Fase corrente evidenziata (anche in attesa di una card), quelle prima fatte; a workflow fallito o fermato la fase in cui si è fermato è segnata.
     static string PhaseClass(WorkflowRunDto r, string phase)
     {
         var at = Array.IndexOf(Phases, r.Phase);
         var i = Array.IndexOf(Phases, phase);
         if (i < at || r.Phase == WorkflowPhases.Done) return "done";
         if (i > at) return "";
-        return r.Status == WorkflowPhases.Running ? "on" : "halted";
+        return r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting ? "on" : "halted";
     }
 
     static string Time(WorkflowRunDto r)

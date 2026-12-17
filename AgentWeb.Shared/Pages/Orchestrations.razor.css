@@ -17,6 +17,7 @@
 /* Pallini degli stati */
 .sq { width: .7rem; height: .7rem; border-radius: var(--pill); flex: 0 0 auto; display: inline-block; }
 .st-running { background: var(--sky); }
+.st-waiting { border: 1.5px dashed var(--peach); }
 .st-done { background: var(--mint); }
 .st-failed { background: var(--danger); }
 .st-stopped { background: color-mix(in srgb, var(--muted) 55%, var(--surface)); }

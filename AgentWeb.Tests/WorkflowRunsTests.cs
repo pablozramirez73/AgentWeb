@@ -67,6 +67,22 @@ public sealed class WorkflowRunsTests
         Assert.Equal(501, r.Error!.Length);
     }
 
+    // Fermo su una card di approvazione: "in attesa"; quando la risposta lo fa ripartire c'è una sola voce, quella nuova.
+    [Fact]
+    public void AWaitingWorkflow_IsReplaced_WhenItStartsAgain()
+    {
+        var runs = new WorkflowRuns(TimeProvider.System);
+        runs.Started(4, 1, "t", "capo");
+        runs.Composing(4);
+        runs.Finished(4, WorkflowPhases.Waiting);
+        Assert.Equal(WorkflowPhases.Waiting, runs.Snapshot(_ => true).Single().Status);
+
+        runs.Started(4, 1, "t", "capo");
+
+        var r = Assert.Single(runs.Snapshot(_ => true));
+        Assert.Equal(WorkflowPhases.Running, r.Status);
+    }
+
     [Fact]
     public void Snapshot_ShowsOnlyVisibleChannels_RunningFirst_AndKeepsTheLastFinished()
     {

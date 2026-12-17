@@ -165,6 +165,7 @@
   "orch.status.failed": "fallito",
   "orch.status.running": "in corso",
   "orch.status.stopped": "fermato",
+  "orch.status.waiting": "in attesa di approvazione",
   "orch.workflows": "Workflow",
   "session.request": "(Richiesta precedente nel canale: «{0}»)",
   "agent.remoteA2A": "agente remoto (A2A)",
