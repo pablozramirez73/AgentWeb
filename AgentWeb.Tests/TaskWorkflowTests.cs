@@ -132,6 +132,113 @@ public sealed class TaskWorkflowTests
     }
 }
 
+// L'approvazione degli strumenti come RequestPort del workflow: la card aperta ferma il workflow (con checkpoint), la risposta
+// lo fa ripartire da lì, anche dopo un riavvio. Passi finti: la card e la ripresa sono simulate.
+public sealed class TaskWorkflowApprovalTests
+{
+    static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    // Passi con una card di approvazione: compose apre la card firstCard; la ripresa ne apre un'altra se again è indicato.
+    sealed class Fake
+    {
+        public int Planned, Composed, Resumed;
+        public long? OpenAfterCompose;
+        public long? OpenAfterResume;
+        public readonly Dictionary<long, ApprovalAnswer> Answers = [];
+        public readonly List<ApprovalDecision> Decisions = [];
+        long? opened;
+
+        public TaskWorkflowSteps Steps => new(
+            _ => { Interlocked.Increment(ref Planned); return Task.FromResult<IReadOnlyList<Subtask>>([]); },
+            (_, _) => Task.FromResult(""),
+            (_, _) => { Interlocked.Increment(ref Composed); opened = OpenAfterCompose; OpenAfterCompose = null; return Task.FromResult("aspetto l'ok"); },
+            (_, _) => { var card = opened; opened = null; return Task.FromResult<ApprovalCard?>(card is { } id ? new ApprovalCard(id, $"stato-{id}") : null); },
+            (cardId, _) => Task.FromResult<ApprovalAnswer?>(Answers.GetValueOrDefault(cardId)),
+            (decision, _) =>
+            {
+                Interlocked.Increment(ref Resumed);
+                Decisions.Add(decision);
+                opened = OpenAfterResume; OpenAfterResume = null;
+                return Task.FromResult($"fatto con {decision.Request.State}: {(decision.Approved ? "sì" : "no")} da {decision.By}");
+            });
+    }
+
+    [Fact]
+    public async Task OpenCard_StopsTheWorkflow_KeepingTheCheckpoints_ThenTheAnswerResumesIt()
+    {
+        const int taskId = 51;
+        using var app = new TestApp();
+        var runner = app.Services.GetRequiredService<TaskWorkflowRunner>();
+        var fake = new Fake { OpenAfterCompose = 9 };
+
+        Assert.Equal("aspetto l'ok", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.True(await runner.HasCheckpointAsync(taskId, CancellationToken.None));
+        Assert.Equal(0, fake.Resumed);
+
+        fake.Answers[9] = new(true, "alice@test.it");
+        var result = await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
+
+        Assert.Equal("fatto con stato-9: sì da alice@test.it", result);
+        Assert.Equal((1, 1, 1), (fake.Planned, fake.Composed, fake.Resumed)); // né piano né composizione rifatti
+        Assert.Equal(9, Assert.Single(fake.Decisions).Request.CardId);
+        Assert.False(await runner.HasCheckpointAsync(taskId, CancellationToken.None));
+    }
+
+    // Server riavviato mentre il task aspetta la card: la richiesta in sospeso è nel checkpoint su Postgres.
+    [Fact]
+    public async Task AfterARestart_TheWaitingRequestIsStillThere_AndARejectionReachesTheAgent()
+    {
+        const int taskId = 52;
+        using var first = new TestApp();
+        Assert.Equal("aspetto l'ok", await first.Services.GetRequiredService<TaskWorkflowRunner>()
+            .RunAsync(taskId, new Fake { OpenAfterCompose = 3 }.Steps, CancellationToken.None).WaitAsync(Timeout));
+
+        using var restarted = new TestApp(sharedDatabase: first.Database);
+        var fake = new Fake();
+        fake.Answers[3] = new(false, "bob@test.it");
+        var result = await restarted.Services.GetRequiredService<TaskWorkflowRunner>().RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
+
+        Assert.Equal("fatto con stato-3: no da bob@test.it", result);
+        Assert.Equal((0, 0, 1), (fake.Planned, fake.Composed, fake.Resumed));
+    }
+
+    // La ripresa chiede un altro strumento: il workflow torna sul RequestPort con la card nuova, poi finisce.
+    [Fact]
+    public async Task Resume_CanAskForAnotherApproval()
+    {
+        const int taskId = 53;
+        using var app = new TestApp();
+        var runner = app.Services.GetRequiredService<TaskWorkflowRunner>();
+        var fake = new Fake { OpenAfterCompose = 1, OpenAfterResume = 2 };
+        await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
+
+        fake.Answers[1] = new(true, "alice@test.it");
+        Assert.Equal("fatto con stato-1: sì da alice@test.it", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.True(await runner.HasCheckpointAsync(taskId, CancellationToken.None)); // ferma sulla card 2
+
+        fake.Answers[2] = new(true, "alice@test.it");
+        Assert.Equal("fatto con stato-2: sì da alice@test.it", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.Equal([1L, 2L], fake.Decisions.Select(d => d.Request.CardId));
+        Assert.False(await runner.HasCheckpointAsync(taskId, CancellationToken.None));
+    }
+
+    // Task ripartito senza risposta alla card (es. una risposta a testo nel thread): come prima dei workflow, si riparte da capo.
+    [Fact]
+    public async Task UnansweredCard_OnAnotherRun_StartsOver()
+    {
+        const int taskId = 54;
+        using var app = new TestApp();
+        var runner = app.Services.GetRequiredService<TaskWorkflowRunner>();
+        var fake = new Fake { OpenAfterCompose = 4 };
+        await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
+
+        Assert.Equal("aspetto l'ok", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+
+        Assert.Equal((2, 2, 0), (fake.Planned, fake.Composed, fake.Resumed));
+        Assert.False(await runner.HasCheckpointAsync(taskId, CancellationToken.None)); // nessuna card nuova: lavoro concluso
+    }
+}
+
 public sealed class TaskPlanParserTests
 {
     static readonly string[] Team = ["Capo", "Esperto", "Grafico", "Revisore", "Traduttore", "Analista"];

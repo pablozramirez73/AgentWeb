@@ -107,12 +107,39 @@ public sealed class ToolApprovalTests : IAsyncLifetime
         Assert.Contains("ciao", card.Question);
         Assert.Equal(["Approva", "Rifiuta"], card.Options);
         Assert.Empty(mcp.Calls); // niente parte prima del sì
+        await WaitingInTheWorkflowAsync(task.Id); // il workflow del task è fermo sul RequestPort, con checkpoint su Postgres
 
         (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Approva"], null))).EnsureSuccessStatusCode();
         var done = await FinishedAsync(task.Id);
         Assert.Equal(WorkStatus.Done, done.Status);
         Assert.Contains("nota salvata: ciao", done.Result);
         Assert.Equal(["ciao"], mcp.Calls.ToArray()); // eseguito una volta, con gli argomenti mostrati nella card
+        Assert.False(await Runner.HasCheckpointAsync(task.Id, CancellationToken.None));
+    }
+
+    TaskWorkflowRunner Runner => app.Services.GetRequiredService<TaskWorkflowRunner>();
+
+    // Il task è passato a chi l'ha chiesto e il suo workflow ha i checkpoint (salvati a fine superstep, dopo la card).
+    Task<TaskDto> WaitingInTheWorkflowAsync(int id) => WaitAsync(async () =>
+        await Runner.HasCheckpointAsync(id, CancellationToken.None)
+            ? (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.FirstOrDefault(t => t.Id == id && t.Status == WorkStatus.Todo && !t.AssigneeIsAgent)
+            : null);
+
+    // Card aperta prima dei workflow (nessun checkpoint del task, solo lo stato sulla card): la risposta la riprende come prima.
+    [Fact]
+    public async Task CardFromBeforeTheWorkflow_StillResumesTheAgentsSession()
+    {
+        await SetupAsync();
+        var task = await NewTaskAsync();
+        var card = await OpenCardAsync();
+        await WaitingInTheWorkflowAsync(task.Id);
+        await Runner.ForgetAsync(task.Id); // come un task fermo su una card della versione precedente
+
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Approva"], null))).EnsureSuccessStatusCode();
+        var done = await FinishedAsync(task.Id);
+        Assert.Equal(WorkStatus.Done, done.Status);
+        Assert.Contains("nota salvata: ciao", done.Result);
+        Assert.Equal(["ciao"], mcp.Calls.ToArray());
     }
 
     [Fact]

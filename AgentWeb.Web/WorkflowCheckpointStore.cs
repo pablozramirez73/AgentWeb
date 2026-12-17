@@ -69,6 +69,13 @@ public sealed class WorkflowCheckpointStore(IDbContextFactory<AppDb> dbf, TimePr
         return await db.WorkflowCheckpoints.Where(c => c.SessionId == sessionId).ExecuteDeleteAsync(ct);
     }
 
+    public async Task<bool> HasSessionAsync(string sessionId, CancellationToken ct)
+    {
+        Validate(sessionId);
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        return await db.WorkflowCheckpoints.AnyAsync(c => c.SessionId == sessionId, ct);
+    }
+
     static void Validate(string sessionId)
     {
         ArgumentException.ThrowIfNullOrEmpty(sessionId);
