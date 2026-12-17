@@ -129,17 +129,76 @@ public sealed class ToolApprovalTests : IAsyncLifetime
         Assert.Empty(mcp.Calls);
     }
 
+    Task<List<MessageDto>> MessagesAsync() => alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages")!;
+
+    // In chat: la card va nel thread della richiesta, solo chi ha menzionato l'agente approva, la risposta arriva nel thread.
+    async Task<(MessageDto Request, ActionCardDto Card)> MentionAndWaitForCardAsync()
+    {
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages", new NewMessageRequest("@Scrivano salva la nota ciao"))).EnsureSuccessStatusCode();
+        var card = await OpenCardAsync();
+        var request = (await MessagesAsync()).Single(m => m.Text == "@Scrivano salva la nota ciao");
+        return (request, card);
+    }
+
     [Fact]
-    public async Task OutsideATask_TheToolDoesNotRun_AndTheAgentSaysToAskForATask()
+    public async Task InChat_TheToolWaitsForTheRequestersApproval_ThenTheReplyComesInTheThread()
     {
         await SetupAsync();
-        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages", new NewMessageRequest("@Scrivano salva la nota ciao"))).EnsureSuccessStatusCode();
+        await app.CreateUserAsync("bob@test.it");
+        using var bob = await app.LoginAsync("bob@test.it");
 
-        var reply = await WaitAsync(async () => (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!
-            .FirstOrDefault(m => m.Author == "Scrivano"));
-        Assert.Contains("chiedimelo come task", reply.Text);
+        var (request, card) = await MentionAndWaitForCardAsync();
+        Assert.Null(card.TaskId);
+        Assert.Equal("alice@test.it", card.Audience); // solo chi ha chiesto
+        Assert.Contains("write_note", card.Question);
+        Assert.Equal(request.Id, (await MessagesAsync()).Single(m => m.Id == card.MessageId).ParentId); // nel thread della richiesta
         Assert.Empty(mcp.Calls);
-        Assert.Empty((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!);
+        Assert.DoesNotContain(await MessagesAsync(), m => m.Author == "Scrivano" && m.Id != card.MessageId); // la card basta
+
+        Assert.Equal(System.Net.HttpStatusCode.Forbidden,
+            (await bob.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Approva"], null))).StatusCode);
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Approva"], null))).EnsureSuccessStatusCode();
+
+        var reply = await WaitAsync(async () => (await MessagesAsync()).FirstOrDefault(m => m.Author == "Scrivano" && m.Text.Contains("nota salvata: ciao")));
+        Assert.Equal(request.Id, reply.ParentId);
+        Assert.Equal(["ciao"], mcp.Calls.ToArray());
+    }
+
+    [Fact]
+    public async Task InChat_Rejected_TheToolDoesNotRun()
+    {
+        await SetupAsync();
+        var (request, card) = await MentionAndWaitForCardAsync();
+
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Rifiuta"], null))).EnsureSuccessStatusCode();
+        var reply = await WaitAsync(async () => (await MessagesAsync()).FirstOrDefault(m => m.Author == "Scrivano" && m.Text.StartsWith("fatto:")));
+        Assert.Equal(request.Id, reply.ParentId);
+        Assert.Contains("alice@test.it", reply.Text); // il motivo del rifiuto arriva al modello
+        Assert.Empty(mcp.Calls);
+    }
+
+    // Punto 2: la sessione dell'agente resta nel canale. Il finto LLM risponde "fatto: <risultato>" appena trova un risultato
+    // di strumento nella conversazione: alla menzione successiva lo vede ancora, quindi non richiama lo strumento.
+    [Fact]
+    public async Task InChat_TheChannelSessionKeepsToolResults_ForTheNextMention()
+    {
+        await SetupAsync();
+        var (_, card) = await MentionAndWaitForCardAsync();
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Approva"], null))).EnsureSuccessStatusCode();
+        await WaitAsync(async () => (await MessagesAsync()).FirstOrDefault(m => m.Author == "Scrivano" && m.Text.Contains("nota salvata: ciao")));
+
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages", new NewMessageRequest("@Scrivano cosa hai salvato?"))).EnsureSuccessStatusCode();
+        var second = await WaitAsync(async () => (await MessagesAsync()).FirstOrDefault(m => m.Author == "Scrivano" && m.ParentId == null));
+        Assert.Contains("nota salvata: ciao", second.Text);
+        Assert.Single(mcp.Calls); // nessuna nuova chiamata
+        Assert.DoesNotContain((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!, c => c.Status == CardStatus.Open);
+
+        using var scope = app.Services.CreateScope();
+        await using var db = await scope.ServiceProvider.GetRequiredService<Microsoft.EntityFrameworkCore.IDbContextFactory<AppDb>>().CreateDbContextAsync();
+        var saved = Assert.Single(db.AgentSessions.Where(x => x.ChannelId == channel));
+        Assert.Equal("Scrivano", saved.Agent);
+        Assert.DoesNotContain("Conversazione recente", saved.State); // il prompt con la trascrizione non resta nella sessione
+        Assert.Contains("cosa hai salvato?", saved.State); // la richiesta resta solo in forma breve
     }
 
     [Fact]

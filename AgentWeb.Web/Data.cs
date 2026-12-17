@@ -204,6 +204,16 @@ public sealed class ActionCardEntity
     public string? ApprovalState { get; set; }
 }
 
+// Sessione di Microsoft Agent Framework di un agente in un canale (SessionHistory): chiamate e risultati degli strumenti
+// restano tra una risposta in chat e la successiva. Una riga per agente e canale, riscritta a ogni risposta.
+public sealed class AgentSessionEntity
+{
+    public int ChannelId { get; set; }
+    public string Agent { get; set; } = "";
+    public string State { get; set; } = ""; // AgentSession serializzata (JSON)
+    public DateTimeOffset UpdatedAt { get; set; }
+}
+
 // Storico dei lavori degli agenti (pagina Statistiche): durata, esito e token usati. Token a 0 quando il provider non li riporta (es. daemon).
 public sealed class AgentRunEntity
 {
@@ -260,6 +270,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<ChannelNotifyEntity> ChannelNotify => Set<ChannelNotifyEntity>();
     public DbSet<AgentRunEntity> AgentRuns => Set<AgentRunEntity>();
     public DbSet<ActionCardEntity> ActionCards => Set<ActionCardEntity>();
+    public DbSet<AgentSessionEntity> AgentSessions => Set<AgentSessionEntity>();
     public DbSet<ReactionEntity> Reactions => Set<ReactionEntity>();
     public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
 
@@ -276,6 +287,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<AgentRunEntity>().Property(r => r.Kind).HasMaxLength(20);
         b.Entity<AgentRunEntity>().Property(r => r.Model).HasMaxLength(200);
         b.Entity<AgentRunEntity>().Property(r => r.Error).HasMaxLength(2000);
+        b.Entity<AgentSessionEntity>().HasKey(s => new { s.ChannelId, s.Agent });
+        b.Entity<AgentSessionEntity>().Property(s => s.Agent).HasMaxLength(100);
         b.Entity<ChannelNotifyEntity>().HasKey(n => new { n.UserName, n.ChannelId });
         b.Entity<ChannelNotifyEntity>().Property(n => n.Level).HasMaxLength(10);
         b.Entity<PushDeviceEntity>().HasIndex(d => d.Token).IsUnique();

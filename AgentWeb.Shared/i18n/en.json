@@ -94,6 +94,7 @@
   "approval.waiting": "Waiting for approval of: {0}.",
   "approval.needsTask": "Using {0} needs a person's approval: ask me as a task and approve it from its thread.",
   "approval.cannotAsk": "Using {0} needs an approval I cannot ask for here: {1}",
+  "session.request": "(Earlier request in the channel: “{0}”)",
   "agent.remoteA2A": "remote agent (A2A)",
   "agent.selfDelegation": "You cannot delegate to yourself.",
   "agent.stuck": "Task #{0} «{1}» stopped: I need a decision an agent cannot make.\n{2}",
