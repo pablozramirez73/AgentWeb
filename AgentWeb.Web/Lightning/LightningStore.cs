@@ -21,7 +21,9 @@ public sealed class LightningStore(IOptions<LightningOptions> options, TimeProvi
     readonly Lock _gate = new();
     readonly Dictionary<string, Entry> _rollouts = []; // l'ordine di inserimento resta quello di creazione
     // Id in ordine di completamento: il cursore di GET /rollouts/terminal è un indice qui dentro.
-    readonly List<string> _terminalOrder = [];
+    // Un rollout cancellato lascia null al suo posto (il cursore non scorre); _terminalIndex dà la posizione per id.
+    readonly List<string?> _terminalOrder = [];
+    readonly Dictionary<string, int> _terminalIndex = [];
     readonly Dictionary<string, Dictionary<string, ModelEndpoint>> _models = []; // [model][endpoint]
 
     double Now() => (time.GetUtcNow() - DateTimeOffset.UnixEpoch).TotalSeconds;
@@ -115,7 +117,11 @@ public sealed class LightningStore(IOptions<LightningOptions> options, TimeProvi
             };
             e.Rollout = updated;
             // Transizione verso un terminale: avviene una sola volta (i terminali sono assorbenti) → append una volta.
-            if (patch.State.IsSet && RolloutLifecycle.IsTerminal(patch.State.Value)) _terminalOrder.Add(id);
+            if (patch.State.IsSet && RolloutLifecycle.IsTerminal(patch.State.Value))
+            {
+                _terminalIndex[id] = _terminalOrder.Count;
+                _terminalOrder.Add(id);
+            }
             return updated;
         }
     }
@@ -123,7 +129,12 @@ public sealed class LightningStore(IOptions<LightningOptions> options, TimeProvi
     // Idempotente: un id inesistente non è un errore.
     public void Delete(string id)
     {
-        lock (_gate) _rollouts.Remove(id); // l'id resta in _terminalOrder: il cursore non scorre, Terminal() lo salta
+        lock (_gate)
+        {
+            // La voce terminale diventa null invece di sparire: gli indici restano stabili e un rollout ricreato con lo
+            // stesso id, se torna terminale, compare una sola volta (nella nuova posizione).
+            if (_rollouts.Remove(id) && _terminalIndex.Remove(id, out var pos)) _terminalOrder[pos] = null;
+        }
     }
 
     // Rollout terminali in ordine di completamento a partire dall'indice "after"; next_after va ripassato come after.
@@ -136,7 +147,7 @@ public sealed class LightningStore(IOptions<LightningOptions> options, TimeProvi
             var total = _terminalOrder.Count;
             var slice = _terminalOrder.Skip(after).Take(limit).ToList();
             var items = slice
-                .Select(rid => _rollouts.GetValueOrDefault(rid)?.Rollout)
+                .Select(rid => rid is null ? null : _rollouts.GetValueOrDefault(rid)?.Rollout)
                 .OfType<Rollout>()
                 .Select(r => new TerminalRolloutItem(r.RolloutId, r.Status.State, DataId(r), r.IsTrain))
                 .ToList();

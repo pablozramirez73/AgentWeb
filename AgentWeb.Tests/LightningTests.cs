@@ -226,6 +226,36 @@ public sealed class LightningTests
         Assert.Equal("d-t3", (string?)item["data_id"]);
     }
 
+    [Fact]
+    public async Task Deleted_and_recreated_rollout_is_listed_once_as_terminal()
+    {
+        await using var h = await StartAsync();
+        h.Store.Enqueue([new RolloutCreate("r"), new RolloutCreate("other")]);
+        h.Store.Patch("r", new RolloutStatusPatch { State = RolloutState.Running });
+        h.Store.Patch("r", new RolloutStatusPatch { State = RolloutState.Failed });
+        Assert.Equal(HttpStatusCode.NoContent, (await h.Http.DeleteAsync("/agl/api/rollouts/r")).StatusCode);
+        (await h.Http.PostAsync("/agl/api/rollouts", Json("""[{"rollout_id":"r"}]"""))).EnsureSuccessStatusCode();
+
+        // Ricreato ma non terminale: la vecchia posizione non lo riporta come terminale.
+        Assert.Empty((await Body(await h.Http.GetAsync("/agl/api/rollouts/terminal?after=0")))["items"]!.AsArray());
+
+        h.Store.Patch("other", new RolloutStatusPatch { State = RolloutState.Running });
+        h.Store.Patch("other", new RolloutStatusPatch { State = RolloutState.Succeeded });
+        h.Store.Patch("r", new RolloutStatusPatch { State = RolloutState.Running });
+        h.Store.Patch("r", new RolloutStatusPatch { State = RolloutState.Failed });
+
+        var seen = new List<string>();
+        var cursor = 0;
+        for (var i = 0; i < 5; i++)
+        {
+            var page = await Body(await h.Http.GetAsync($"/agl/api/rollouts/terminal?after={cursor}&limit=1"));
+            seen.AddRange(page["items"]!.AsArray().Select(r => (string)r!["rollout_id"]!));
+            cursor = (int)page["next_after"]!;
+        }
+        Assert.Equal(["other", "r"], seen); // una volta sola, nell'ordine del nuovo completamento
+        Assert.Equal(3, cursor); // la voce cancellata resta nel cursore: indici stabili per chi pagina
+    }
+
     [Theory]
     [InlineData("queuing", "succeeded")]
     [InlineData("running", "queuing")]
@@ -362,6 +392,24 @@ public sealed class LightningTests
         Assert.All(stripped, e => Assert.Null(e!["data"]!["routed_experts"]));
     }
 
+    [Fact]
+    public async Task Routed_experts_survive_when_prompts_are_unknown()
+    {
+        await using var h = await StartAsync();
+        var store = h.Store;
+        store.Enqueue([new RolloutCreate("a")]);
+        // Upstream che ignora return_token_ids: nessun prompt_token_ids, quindi due prompt non confrontabili.
+        store.AppendEvent("a", "0", "model_request", El("""{"routed_experts":[[1]],"response":{"choices":[{"message":{"content":"x"}}]}}"""));
+        store.AppendEvent("a", "0", "model_request", El("""{"routed_experts":[[2]],"response":{"choices":[{"message":{"content":"y"}}]}}"""));
+        var events = store.Events("a");
+        Assert.Equal("[[1]]", Data(events[0])["routed_experts"]!.ToJsonString());
+        Assert.Equal("[[2]]", Data(events[1])["routed_experts"]!.ToJsonString());
+
+        // Prompt noto dopo uno sconosciuto: nemmeno qui si confronta con il vuoto.
+        store.AppendEvent("a", "0", "model_request", El("""{"routed_experts":[[3]],"response":{"prompt_token_ids":[1,2],"choices":[{"token_ids":[3]}]}}"""));
+        Assert.Equal("[[2]]", Data(store.Events("a")[1])["routed_experts"]!.ToJsonString());
+    }
+
     // ── modelli ──────────────────────────────────────────────────────────────
 
     [Fact]
@@ -474,6 +522,8 @@ public sealed class LightningTests
         Assert.Equal(HttpStatusCode.NotFound, (await h.Http.PostAsync(ProxyUrl("nope"), Json(ChatBody))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await h.Http.PostAsync(ProxyUrl(id), Json("[1]"))).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await h.Http.PostAsync(ProxyUrl(id), Json("""{"messages":[],"stream":true}"""))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await h.Http.PostAsync(ProxyUrl(id), Json("""{"messages":[],"stream":1}"""))).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await h.Http.PostAsync(ProxyUrl(id), Json("""{"messages":[],"stream":"true"}"""))).StatusCode);
         Assert.Empty(h.Upstream.Calls);
         Assert.Empty(h.Store.Events(id));
         Assert.Equal(0, h.Pause.State.Inflight);
@@ -503,6 +553,34 @@ public sealed class LightningTests
         h.Upstream.Respond = (_, _) => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, (await h.Http.PostAsync(ProxyUrl(id), Json(ChatBody))).StatusCode);
         Assert.Equal(10, h.Upstream.Calls.Count);
+    }
+
+    [Fact]
+    public async Task Explicit_non_streaming_requests_are_forwarded()
+    {
+        await using var h = await StartAsync();
+        var id = await RunningRolloutAsync(h);
+        (await h.Http.PostAsync(ProxyUrl(id), Json("""{"messages":[],"stream":false}"""))).EnsureSuccessStatusCode();
+        (await h.Http.PostAsync(ProxyUrl(id), Json("""{"messages":[],"stream":null}"""))).EnsureSuccessStatusCode();
+        Assert.Equal(2, h.Upstream.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData("text/html", "<html>proxy error</html>")]
+    [InlineData("text/event-stream", "data: {}\n\n")]
+    [InlineData("application/json", "[1,2]")]
+    [InlineData("application/json", "{not json")]
+    public async Task Successful_upstream_status_without_a_json_object_is_a_502_and_records_nothing(string mediaType, string body)
+    {
+        await using var h = await StartAsync();
+        var id = await RunningRolloutAsync(h);
+        h.Upstream.Respond = (_, _) => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, mediaType) };
+        var r = await h.Http.PostAsync(ProxyUrl(id), Json(ChatBody));
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Contains("non-JSON", (string?)(await Body(r))["detail"]);
+        Assert.Single(h.Upstream.Calls); // non è un errore transitorio: nessun ritento
+        Assert.Empty(h.Store.Events(id));
+        Assert.Equal(0, h.Pause.State.Inflight);
     }
 
     [Fact]
@@ -547,6 +625,44 @@ public sealed class LightningTests
         var r = await Body(await h.Http.PostAsync(ProxyUrl(id), Json(ChatBody)));
         Assert.Null(r["choices"]![0]!["routed_experts"]);
         Assert.Equal("[1,2]", Data(Assert.Single(h.Store.Events(id)))["routed_experts"]!.ToJsonString());
+    }
+
+    [Fact]
+    public async Task Routed_experts_capture_requires_a_single_choice()
+    {
+        await using var h = await StartAsync(extra: new() { ["Lightning:DefaultProxy:IncludeRoutedExperts"] = "true" });
+        var id = await RunningRolloutAsync(h);
+        var r = await h.Http.PostAsync(ProxyUrl(id), Json("""{"messages":[],"n":2}"""));
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Contains("single choice", (string?)(await Body(r))["detail"]);
+        Assert.Empty(h.Upstream.Calls);
+
+        (await h.Http.PostAsync(ProxyUrl(id), Json("""{"messages":[],"n":1}"""))).EnsureSuccessStatusCode();
+        Assert.True((bool)Assert.Single(h.Upstream.Calls).Body["return_routed_experts"]!);
+        // In val gli esperti non si chiedono: n resta libero.
+        (await h.Http.PostAsync(ProxyUrl(id, "val"), Json("""{"messages":[],"n":2}"""))).EnsureSuccessStatusCode();
+    }
+
+    [Fact]
+    public async Task Routed_experts_are_removed_from_every_choice()
+    {
+        await using var h = await StartAsync();
+        var id = await RunningRolloutAsync(h);
+        h.Upstream.Respond = (_, _) =>
+        {
+            var c = FakeUpstream.Completion();
+            var second = c["choices"]![0]!.DeepClone();
+            second["index"] = 1;
+            c["choices"]!.AsArray().Add(second);
+            c["choices"]![0]!["routed_experts"] = new JsonArray(1, 2);
+            c["choices"]![1]!["routed_experts"] = new JsonArray(3, 4);
+            return FakeUpstream.Ok(c);
+        };
+        var r = await Body(await h.Http.PostAsync(ProxyUrl(id), Json(ChatBody)));
+        Assert.All(r["choices"]!.AsArray(), c => Assert.False(c!.AsObject().ContainsKey("routed_experts")));
+        var data = Data(Assert.Single(h.Store.Events(id)));
+        Assert.Equal("[1,2]", data["routed_experts"]!.ToJsonString()); // quelli della prima choice, allineati a token_ids
+        Assert.All(data["response"]!["choices"]!.AsArray(), c => Assert.False(c!.AsObject().ContainsKey("routed_experts")));
     }
 
     [Fact]

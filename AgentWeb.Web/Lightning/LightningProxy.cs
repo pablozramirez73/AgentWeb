@@ -59,8 +59,8 @@ public sealed class LightningProxy(
         }
         try
         {
-            if (prepared["stream"] is JsonValue s && s.GetValueKind() == JsonValueKind.True)
-                return Problem(400, "Streaming responses are not supported");
+            if (StreamRequested(prepared["stream"]))
+                return Problem(400, "Streaming responses are not supported: stream must be false or omitted");
             return await SendAsync(rolloutId, attemptId, upstreamPath, prepared, server, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -88,11 +88,16 @@ public sealed class LightningProxy(
         if (mode != "train") return prepared;
 
         if (o.IncludeLogProbs) prepared["logprobs"] = true;
-        if (o.IncludeRoutedExperts) prepared["return_routed_experts"] = true;
+        if (o.IncludeRoutedExperts)
+        {
+            // Il formato triplet e l'evento portano gli esperti di una sola choice (la prima, come token_ids e logprobs).
+            if (ChoiceCount(prepared) != 1)
+                throw new ArgumentException("Routed experts capture requires a single choice (n = 1)");
+            prepared["return_routed_experts"] = true;
+        }
         if (o.ScoreCentering.Enabled)
         {
-            var n = prepared["n"] is JsonValue nv && nv.TryGetValue<int>(out var parsed) ? parsed : 1;
-            if (sampling.Temperature <= 0 || n != 1)
+            if (sampling.Temperature <= 0 || ChoiceCount(prepared) != 1)
                 throw new ArgumentException("SC capture requires positive temperature and a single choice");
             prepared["return_score_centering"] = true;
             prepared["logprobs"] = true;
@@ -104,6 +109,12 @@ public sealed class LightningProxy(
         }
         return prepared;
     }
+
+    static int ChoiceCount(JsonObject body) => body["n"] is JsonValue nv && nv.TryGetValue<int>(out var n) ? n : 1;
+
+    // Qualunque valore diverso da assente/null/false chiede lo streaming (1, "true", ... compresi): solo risposte JSON intere.
+    static bool StreamRequested(JsonNode? stream) =>
+        stream is not null && stream.GetValueKind() is not (JsonValueKind.False or JsonValueKind.Null);
 
     async Task<IResult> SendAsync(string rolloutId, string attemptId, string upstreamPath, JsonObject prepared, ModelEndpoint server, CancellationToken ct)
     {
@@ -151,6 +162,17 @@ public sealed class LightningProxy(
 
                 var latencyMs = sw.Elapsed.TotalMilliseconds;
                 var responseBody = await ReadJsonObject(resp, ct);
+                if (responseBody is null)
+                {
+                    // Un 2xx senza oggetto JSON non è un completamento: niente evento "ok" con risposta vuota.
+                    if (status < 400)
+                    {
+                        log.LogWarning("Proxy: l'upstream ha risposto {Status} con un body non JSON ({MediaType}) per {RolloutId}/{AttemptId}",
+                            status, resp.Content.Headers.ContentType?.MediaType ?? "-", rolloutId, attemptId);
+                        return Problem(502, "Upstream model server returned a non-JSON body");
+                    }
+                    responseBody = new JsonObject(); // errore upstream senza body JSON: lo stato passa all'agente, l'evento resta "error"
+                }
                 var routedExperts = PopRoutedExperts(responseBody);
                 Record(rolloutId, attemptId, prepared, responseBody, server, latencyMs, status, attempt, routedExperts);
                 return Results.Json(responseBody, statusCode: status);
@@ -168,26 +190,28 @@ public sealed class LightningProxy(
         await Task.Delay(TimeSpan.FromSeconds(delay), ct);
     }
 
-    // Corpo JSON dell'upstream; {} se il content-type non è JSON o il JSON non è un oggetto (come l'originale).
-    static async Task<JsonObject> ReadJsonObject(HttpResponseMessage resp, CancellationToken ct)
+    // Corpo JSON dell'upstream; null se il content-type non è JSON o il JSON non è un oggetto.
+    static async Task<JsonObject?> ReadJsonObject(HttpResponseMessage resp, CancellationToken ct)
     {
         if (resp.Content.Headers.ContentType?.MediaType?.StartsWith("application/json", StringComparison.OrdinalIgnoreCase) != true)
-            return [];
-        try { return JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct)) as JsonObject ?? []; }
-        catch (JsonException) { return []; }
+            return null;
+        try { return JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct)) as JsonObject; }
+        catch (JsonException) { return null; }
     }
 
-    // routed_experts (MoE) va nell'evento, non all'agente.
+    // routed_experts (MoE) va nell'evento, non all'agente: tolto da tutte le choice, nell'evento quello della prima
+    // che lo porta (con n = 1 imposto da PrepareBody è l'unica).
     static JsonNode? PopRoutedExperts(JsonObject responseBody)
     {
         if (responseBody["choices"] is not JsonArray choices) return null;
+        JsonNode? first = null;
         foreach (var choice in choices)
-            if (choice is JsonObject c && c["routed_experts"] is { } re)
+            if (choice is JsonObject c && c.TryGetPropertyValue("routed_experts", out var re))
             {
                 c.Remove("routed_experts");
-                return re;
+                first ??= re;
             }
-        return null;
+        return first;
     }
 
     void Record(string rolloutId, string attemptId, JsonObject request, JsonObject response, ModelEndpoint server,

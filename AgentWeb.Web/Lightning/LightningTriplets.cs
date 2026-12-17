@@ -142,11 +142,13 @@ public static class LightningTriplets
     {
         if (eventType != ModelRequest || Prop(data, RoutedExperts) is null or { ValueKind: JsonValueKind.Null }) return;
         var prompt = Ints(TrimModelRequest(data)["prompt_token_ids"]);
+        if (prompt.Count == 0) return; // prompt sconosciuto (upstream senza token id): nessun confronto possibile
         for (var i = events.Count - 1; i >= 0; i--)
         {
             if (events[i].EventType != ModelRequest) continue;
             var previous = TrimModelRequest(events[i].Data);
             var prevPrompt = Ints(previous["prompt_token_ids"]);
+            if (prevPrompt.Count == 0) return;
             var context = prevPrompt.Concat(Ints(previous["response_token_ids"])).ToList();
             var samePrompt = prompt.SequenceEqual(prevPrompt);
             var extends = prompt.Take(context.Count).SequenceEqual(context);
