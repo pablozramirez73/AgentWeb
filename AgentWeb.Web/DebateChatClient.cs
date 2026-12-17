@@ -58,6 +58,10 @@ public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, 
                     List<ChatMessage> turn = [new(ChatRole.System, p.Prompt), new(ChatRole.User, request)];
                     await foreach (var update in p.Llm!.GetStreamingResponseAsync(turn, p.Tools is { Count: > 0 } t ? new ChatOptions { Tools = t } : null, cancellationToken))
                     {
+                        // Il ragionamento separato dal provider (Ollama "thinking", Anthropic thinking) diventerebbe un evento
+                        // AG-UI REASONING_* e la pagina del dibattito lo mostrerebbe: non esce dal server.
+                        for (var c = update.Contents.Count - 1; c >= 0; c--)
+                            if (update.Contents[c] is TextReasoningContent) update.Contents.RemoveAt(c);
                         reply.Append(update.Text);
                         update.AuthorName = p.Name;
                         if (update.Role == ChatRole.Assistant) update.MessageId = messageId;
