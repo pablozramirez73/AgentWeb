@@ -1,5 +1,7 @@
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
+using System.Text.Json;
+using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using static AgentWeb.Shared.Lang;
 
@@ -24,42 +26,12 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             // Il prompt (con il contesto del canale) esce verso il computer di owner: solo se owner vede quel canale.
             if (call is not null && !await ws.CanAccessAsync(call.ChannelId, owner))
                 throw new InvalidOperationException(T("agent.daemonCannotSee", onDaemon.Name, owner));
-            List<ChatMessage> messages = [new(ChatRole.System, onDaemon.Prompt + await RecallAsync(onDaemon, call, ct)), new(ChatRole.User, prompt)];
+            var recall = await MemoryContextProvider.RecallAsync(memory, onDaemon, call, ct);
+            List<ChatMessage> messages = [new(ChatRole.System, onDaemon.Prompt + (recall is null ? "" : "\n" + recall)), new(ChatRole.User, prompt)];
             return (await llms.For(onDaemon).GetResponseAsync(messages, null, ct)).Text.Trim();
         }
         if (s.FindLocal(agent) is { } local)
-        {
-            // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente.
-            var (tools, clients, notices) = await AgentConnections.ConnectMcpToolsAsync(
-                s.McpServers.Where(m => local.Can(AgentTools.McpPrefix + m.Name)), store.AllowStdio, ct);
-            foreach (var n in notices) log.LogWarning("{Notice}", n);
-            if (call is not null)
-            {
-                var team = await ws.ChannelAgentNamesAsync(call.ChannelId);
-                if (local.Can(AgentTools.Collaborate)) tools.AddRange(CollaborationTools(s, local.Name, call, team, ct));
-                tools.AddRange(native.For(local, call, team));
-            }
-            try
-            {
-                List<ChatMessage> messages = [new(ChatRole.System, local.Prompt + await RecallAsync(local, call, ct)), new(ChatRole.User, prompt)];
-                var llm = llms.For(local);
-                try
-                {
-                    var response = await llm.GetResponseAsync(messages, tools.Count > 0 ? new ChatOptions { Tools = tools } : null, ct);
-                    return response.Text.Trim();
-                }
-                // Modelli senza function calling (alcuni modelli Ollama piccoli): l'agente risponde lo stesso, senza strumenti.
-                catch (Exception ex) when (tools.Count > 0 && !ct.IsCancellationRequested && ex.GetBaseException().Message.Contains("does not support tools", StringComparison.OrdinalIgnoreCase))
-                {
-                    log.LogWarning("Il modello di {Agent} non supporta gli strumenti: risponde senza deleghe né tool MCP", local.Name);
-                    return (await llm.GetResponseAsync(messages, null, ct)).Text.Trim();
-                }
-            }
-            finally
-            {
-                foreach (var c in clients) await c.DisposeAsync();
-            }
-        }
+            return await RunLocalAsync(s, local, call, [new(ChatRole.User, prompt)], null, ct);
         if (s.A2AAgents.FirstOrDefault(a => a.Enabled && a.Name.Equals(agent, StringComparison.OrdinalIgnoreCase)) is { } remote)
         {
             var (_, client) = await AgentConnections.ConnectA2AAsync(remote, ct);
@@ -68,16 +40,87 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         throw new InvalidOperationException(T("agent.notFound", agent));
     }
 
-    // Fino a 3 ricordi pertinenti (dell'agente e del canale) aggiunti al system prompt: la memoria aiuta anche i modelli
-    // che usano poco gli strumenti. Solo ricordi abbastanza vicini alla richiesta (distanza coseno < 0,55).
-    async Task<string> RecallAsync(LocalAgentConfig agent, AgentCall? call, CancellationToken ct)
+    // Riprende un task fermo su una card di approvazione: stessa sessione dell'agente, più la decisione della persona.
+    // Approvato: il FunctionInvokingChatClient esegue le chiamate in sospeso; rifiutato: il modello riceve il rifiuto e prosegue.
+    public async Task<string> ResumeApprovalAsync(string agent, string state, bool approved, string by, AgentCall call, CancellationToken ct)
     {
-        if (call?.Focus is not { Length: > 0 } focus || !agent.Can(AgentTools.Memory)) return "";
-        var hits = (await memory.SearchAsync(agent.Name, call.ChannelId, focus, 3, ct)).Where(h => h.Distance < 0.55).ToList();
-        return hits.Count == 0 ? "" :
-            "\n\n" + T("agent.recall") + "\n" +
-            string.Join("\n", hits.Select(h => $"- {(h.Kind == "document" ? $"[{h.Title}] " : "")}{(h.Content.Length > 600 ? h.Content[..600] + "…" : h.Content)}"));
+        var s = store.Get();
+        if (s.FindLocal(agent) is not { DaemonOwner: null } local) throw new InvalidOperationException(T("agent.notFound", agent));
+        var (session, requests) = ToolApprovals.Parse(state);
+        var reason = approved ? null : T("approval.rejectedBy", by);
+        List<ChatMessage> messages = [new(ChatRole.User, [.. requests.Select(r => (AIContent)r.CreateResponse(approved, reason))])];
+        return await RunLocalAsync(s, local, call, messages, session, ct);
     }
+
+    // Agente locale: LLM del suo provider + tool MCP e strumenti nativi consentiti dalla scheda, come ChatClientAgent di MAF.
+    async Task<string> RunLocalAsync(AgentSettings s, LocalAgentConfig local, AgentCall? call, List<ChatMessage> messages, JsonElement? savedSession, CancellationToken ct)
+    {
+        // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente; ogni tool MCP passa dalla card di approvazione.
+        var (byServer, clients, notices) = await AgentConnections.ConnectMcpByServerAsync(
+            s.McpServers.Where(m => local.Can(AgentTools.McpPrefix + m.Name)), store.AllowStdio, ct);
+        foreach (var n in notices) log.LogWarning("{Notice}", n);
+        var tools = ToolApprovals.Tools(byServer);
+        if (call is not null)
+        {
+            var team = await ws.ChannelAgentNamesAsync(call.ChannelId);
+            if (local.Can(AgentTools.Collaborate)) tools.AddRange(CollaborationTools(s, local.Name, call, team, ct));
+            tools.AddRange(native.For(local, call, team));
+        }
+        try
+        {
+            // Agente di Microsoft Agent Framework sopra il client di LlmClients, usato così com'è: function invocation,
+            // limite di parallelismo, conteggio token e telemetria li aggiunge già LlmClients. La memoria entra
+            // nelle istruzioni tramite MemoryContextProvider.
+            var llm = new ChatClientAgent(llms.For(local), new ChatClientAgentOptions
+            {
+                Name = local.Name,
+                ChatOptions = new ChatOptions { Instructions = local.Prompt },
+                AIContextProviders = [new MemoryContextProvider(memory, local, call)],
+                UseProvidedChatClientAsIs = true,
+            });
+            var session = savedSession is { } saved
+                ? await llm.DeserializeSessionAsync(saved, cancellationToken: ct)
+                : await llm.CreateSessionAsync(ct);
+            AgentResponse response;
+            try
+            {
+                response = await llm.RunAsync(messages, session, RunOptions(tools.Count > 0 ? tools : null), ct);
+            }
+            // Modelli senza function calling (alcuni modelli Ollama piccoli): l'agente risponde lo stesso, senza strumenti.
+            catch (Exception ex) when (tools.Count > 0 && !ct.IsCancellationRequested && ex.GetBaseException().Message.Contains("does not support tools", StringComparison.OrdinalIgnoreCase))
+            {
+                log.LogWarning("Il modello di {Agent} non supporta gli strumenti: risponde senza deleghe né tool MCP", local.Name);
+                response = await llm.RunAsync(messages, await llm.CreateSessionAsync(ct), RunOptions(null), ct);
+            }
+            var requests = ToolApprovals.Requests(response.Messages);
+            return requests.Count == 0 ? response.Text.Trim() : await AskApprovalAsync(llm, session, requests, local, call, response.Text.Trim(), ct);
+        }
+        finally
+        {
+            foreach (var c in clients) await c.DisposeAsync();
+        }
+    }
+
+    // L'agente vuole usare strumenti MCP, che chiedono sempre approvazione. Solo un task (non delegato) può fermarsi ad aspettare:
+    // la card Approva/Rifiuta va nel suo thread con la sessione salvata, e RunTaskAsync vede la card aperta e mette il task in attesa.
+    // In chat o in una delega lo strumento non parte e l'agente lo dice.
+    async Task<string> AskApprovalAsync(ChatClientAgent llm, AgentSession session, List<ToolApprovalRequestContent> requests,
+        LocalAgentConfig local, AgentCall? call, string text, CancellationToken ct)
+    {
+        var names = ToolApprovals.Names(requests);
+        if (call is not { TaskId: { } taskId, Depth: 0 }) return T("approval.needsTask", names);
+        var state = ToolApprovals.Serialize(await llm.SerializeSessionAsync(session, cancellationToken: ct), requests);
+        try
+        {
+            await ws.CreateCardAsync(call.ChannelId, local.Name, ToolApprovals.Question(requests), CardKind.Single,
+                [T("approval.approve"), T("approval.reject")], allowOther: false, CardRules.DefaultHours, taskId, call.ThreadId, state);
+        }
+        catch (ArgumentException ex) { return T("approval.cannotAsk", names, ex.Message); } // es. task chiesto da un agente
+        log.LogInformation("Agente {Agent}: task {Task} in attesa di approvazione per {Tools}", local.Name, taskId, names);
+        return text.Length > 0 ? text : T("approval.waiting", names);
+    }
+
+    static ChatClientAgentRunOptions RunOptions(List<AITool>? tools) => new() { ChatOptions = tools is null ? null : new ChatOptions { Tools = tools } };
 
     // Elenco "Nome: scopo" degli altri agenti del canale, da mettere nel prompt di chi può delegare.
     public static string Directory(AgentSettings s, string except, IReadOnlyCollection<string> team)
@@ -236,15 +279,24 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         var startedAt = DateTimeOffset.UtcNow;
         try
         {
-            // Task nato da un messaggio: il thread della richiesta è la sua conversazione (risultato, domande, correzioni).
-            var thread = task.MessageId is { } root ? await ws.ThreadTranscriptAsync(root) : null;
-            var answers = await ws.CardAnswersForTaskAsync(taskId);
-            var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description,
-                (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)),
-                await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
-            startedAt = DateTimeOffset.UtcNow;
-            result = (await runtime.AskAsync(job.Agent, prompt, ct,
-                new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId))).Trim();
+            var call = new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId);
+            // Fermo su una card di approvazione a cui si è risposto: riprende la stessa sessione dell'agente con la decisione.
+            if (await ws.TakeApprovalAsync(taskId) is { } approval)
+            {
+                startedAt = DateTimeOffset.UtcNow;
+                result = (await runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call, ct)).Trim();
+            }
+            else
+            {
+                // Task nato da un messaggio: il thread della richiesta è la sua conversazione (risultato, domande, correzioni).
+                var thread = task.MessageId is { } root ? await ws.ThreadTranscriptAsync(root) : null;
+                var answers = await ws.CardAnswersForTaskAsync(taskId);
+                var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description,
+                    (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)),
+                    await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
+                startedAt = DateTimeOffset.UtcNow;
+                result = (await runtime.AskAsync(job.Agent, prompt, ct, call)).Trim();
+            }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {

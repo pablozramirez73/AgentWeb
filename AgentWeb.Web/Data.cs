@@ -199,6 +199,9 @@ public sealed class ActionCardEntity
     public string? KeyY { get; set; }
     public string? Sealed { get; set; }
     public DateTimeOffset? DeliveredAt { get; set; }
+    // Solo card di approvazione dei tool: sessione dell'agente (Microsoft Agent Framework) e richieste in attesa, in JSON.
+    // Si svuota quando il task riprende (TakeApprovalAsync): una risposta riprende il lavoro una volta sola.
+    public string? ApprovalState { get; set; }
 }
 
 // Storico dei lavori degli agenti (pagina Statistiche): durata, esito e token usati. Token a 0 quando il provider non li riporta (es. daemon).

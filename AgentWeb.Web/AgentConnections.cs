@@ -43,17 +43,9 @@ public static class AgentConnections
         return McpClient.CreateAsync(transport, cancellationToken: ct);
     }
 
-    // Connette tutti i server MCP abilitati; quelli irraggiungibili finiscono in Notices invece di bloccare l'agente.
-    // Il chiamante deve chiudere i Clients quando ha finito di usare i tool.
+    // Connette i server MCP abilitati, con gli strumenti divisi per server; quelli irraggiungibili finiscono in Notices
+    // invece di bloccare l'agente. Il chiamante deve chiudere i Clients quando ha finito di usare i tool.
     // servers: quelli che l'agente può usare (permessi "mcp:<nome>" nella sua scheda).
-    public static async Task<(List<AITool> Tools, List<McpClient> Clients, List<string> Notices)> ConnectMcpToolsAsync(
-        IEnumerable<McpServerConfig> servers, bool allowStdio, CancellationToken ct)
-    {
-        var (byServer, clients, notices) = await ConnectMcpByServerAsync(servers, allowStdio, ct);
-        return (byServer.Values.SelectMany(t => t).ToList(), clients, notices);
-    }
-
-    // Come sopra, ma con gli strumenti divisi per server (nel dibattito ogni partecipante riceve solo i suoi).
     // Tutti i server in parallelo: il tempo di avvio è quello del più lento, non la somma.
     public static async Task<(Dictionary<string, List<AITool>> ByServer, List<McpClient> Clients, List<string> Notices)> ConnectMcpByServerAsync(
         IEnumerable<McpServerConfig> servers, bool allowStdio, CancellationToken ct)

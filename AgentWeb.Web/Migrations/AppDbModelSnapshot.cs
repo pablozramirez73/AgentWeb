@@ -47,6 +47,9 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
 
+                b.Property<string>("ApprovalState")
+                    .HasColumnType("text");
+
                 b.Property<string>("Audience")
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
