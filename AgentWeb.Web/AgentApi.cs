@@ -162,7 +162,8 @@ public static class AgentApi
         app.MapPost("/api/chat", async (RunAgentInput input, IChatClient chat, IAGUIEventStreamFormatter formatter,
             IOptions<JsonOptions> json, HttpContext http, CancellationToken ct) =>
         {
-            var ctx = input.ToChatRequestContext(json.Value.SerializerOptions);
+            // Stato condiviso e UI generativa: i contenuti di stato del dibattito diventano STATE_* e ACTIVITY_SNAPSHOT.
+            var ctx = input.ToChatRequestContext(json.Value.SerializerOptions, AgUiState.StreamOptions());
             var events = chat.GetStreamingResponseAsync(ctx.Messages, ctx.ChatOptions, ct).AsAGUIEventStreamAsync(ctx, ct);
             http.Response.ContentType = formatter.MediaType;
             http.Response.Headers.CacheControl = "no-cache";

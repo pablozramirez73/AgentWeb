@@ -2,6 +2,7 @@
 @rendermode InteractiveWebAssembly
 @using Microsoft.AspNetCore.Components.AI
 @using Microsoft.Extensions.AI
+@using AgentWeb.Shared.Debate
 @implements IDisposable
 @inject IChatClient ChatClient
 
@@ -12,6 +13,12 @@
     <p>@T("debate.intro")</p>
 </div>
 
+@* Stato condiviso AG-UI (STATE_SNAPSHOT/STATE_DELTA dal server): compare dal primo run. *@
+@if (agent.State.Value is { Participants.Count: > 0 } state)
+{
+    <DebateStatePanel State="state" />
+}
+
 <AgentBoundary Agent="agent">
     <MessageList>
         <BlockRenderer TBlock="RichContentBlock" Context="block">
@@ -20,14 +27,27 @@
                 <div style="white-space: pre-wrap">@block.RawText</div>
             </div>
         </BlockRenderer>
+        @* UI generativa: l'attività AG-UI del riepilogo diventa un componente nella conversazione. *@
+        <BlockRenderer TBlock="DebateSummaryBlock" Context="block">
+            <DebateSummaryCard Summary="block.Summary" />
+        </BlockRenderer>
     </MessageList>
     <MessageInput Placeholder="@T("debate.placeholder")" />
 </AgentBoundary>
 
 @code {
-    private UIAgent agent = default!;
+    private UIAgent<DebateState> agent = default!;
+    private IDisposable? stateChanged;
 
-    protected override void OnInitialized() => agent = new UIAgent(ChatClient);
+    protected override void OnInitialized()
+    {
+        agent = DebateAgent.Create(ChatClient);
+        stateChanged = agent.State.OnChanged(() => _ = InvokeAsync(StateHasChanged));
+    }
 
-    public void Dispose() => agent.Dispose();
+    public void Dispose()
+    {
+        stateChanged?.Dispose();
+        agent.Dispose();
+    }
 }

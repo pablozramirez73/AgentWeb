@@ -19,6 +19,9 @@ public sealed record DebateParticipant(string Name, string? Prompt, IChatClient?
 // Il GroupChatHost di MAF tiene la conversazione e la inoltra a tutti; ogni agente la vede nella sua sessione.
 public static class DebateWorkflow
 {
+    // Indice del partecipante (int) nelle AdditionalProperties di ogni update: lo usa DebateStateTracker.
+    public const string ParticipantKey = "agentweb.debate.participant";
+
     public static Workflow Build(IReadOnlyList<DebateParticipant> participants, int rounds)
     {
         if (participants.Count == 0) throw new ArgumentException("Il dibattito richiede almeno un partecipante.", nameof(participants));
@@ -55,7 +58,10 @@ public static class DebateWorkflow
             switch (evt)
             {
                 case AgentResponseUpdateEvent e:
-                    yield return e.Update.AsChatResponseUpdate();
+                    var update = e.Update.AsChatResponseUpdate();
+                    if (ParticipantIndex(e.Update.AgentId ?? e.ExecutorId, participants.Count) is { } index)
+                        (update.AdditionalProperties ??= [])[ParticipantKey] = index;
+                    yield return update;
                     break;
                 case ExecutorFailedEvent { Data: { } ex }:
                     ExceptionDispatchInfo.Throw(ex);
@@ -69,6 +75,15 @@ public static class DebateWorkflow
         }
         // WatchStreamAsync termina senza eccezione quando il token viene annullato.
         cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    // Gli agenti hanno id "p{indice}" (Build); l'executor del group chat può aggiungere un suffisso ("p0_..."): si legge il prefisso.
+    static int? ParticipantIndex(string? id, int count)
+    {
+        if (id is not { Length: > 1 } || id[0] != 'p') return null;
+        var end = 1;
+        while (end < id.Length && char.IsAsciiDigit(id[end])) end++;
+        return end > 1 && int.TryParse(id.AsSpan(1, end - 1), out var i) && i < count ? i : null;
     }
 }
 
