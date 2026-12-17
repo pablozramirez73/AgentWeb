@@ -132,7 +132,7 @@ public sealed class WorkflowCheckpointStoreTests
         List<string> outputs = [];
         await foreach (var evt in resumed.WatchStreamAsync(blockOnPendingRequest: false, timeout.Token))
         {
-            Assert.IsNotType<WorkflowErrorEvent>(evt);
+            if (evt is WorkflowErrorEvent error) Assert.Fail($"Workflow in errore: {error.Exception}");
             if (evt is WorkflowOutputEvent { Data: string text }) outputs.Add(text);
         }
         Assert.Equal(["eseguito dopo: approvato"], outputs);
@@ -142,9 +142,9 @@ public sealed class WorkflowCheckpointStoreTests
     static Workflow ApprovalWorkflow()
     {
         var approval = RequestPort.Create<string, string>("approval");
-        Func<string, IWorkflowContext, CancellationToken, ValueTask> finish =
-            (reply, context, ct) => context.YieldOutputAsync($"eseguito dopo: {reply}", ct);
-        var done = finish.BindAsExecutor("finish");
+        // L'esecutore dichiara il tipo che produce: MAF scarta (WorkflowErrorEvent) un output non dichiarato.
+        ExecutorBinding done = new FunctionExecutor<string>("finish",
+            (reply, context, ct) => context.YieldOutputAsync($"eseguito dopo: {reply}", ct), outputTypes: [typeof(string)]);
         return new WorkflowBuilder(approval).AddEdge(approval, done).WithOutputFrom(done).Build();
     }
 }
