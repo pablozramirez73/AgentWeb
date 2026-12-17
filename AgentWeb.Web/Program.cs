@@ -129,6 +129,7 @@ builder.Services.AddSingleton<AgentQueue>();
 builder.Services.AddSingleton<AgentActivity>();
 builder.Services.AddSingleton<WorkspaceStore>();
 builder.Services.AddSingleton<AgentSessionStore>(); // sessione degli agenti per canale (SessionHistory)
+builder.Services.AddSingleton<WorkflowCheckpointStore>(); // checkpoint dei workflow MAF su Postgres (ripresa dopo un riavvio)
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddHostedService<AgentWorker>();
 builder.Services.AddSingleton<PushSender>();

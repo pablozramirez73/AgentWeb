@@ -214,6 +214,18 @@ public sealed class AgentSessionEntity
     public DateTimeOffset UpdatedAt { get; set; }
 }
 
+// Checkpoint di un workflow di Microsoft Agent Framework (WorkflowCheckpointStore): uno per superstep, nell'ordine di commit (Id).
+// SessionId raggruppa i checkpoint di un'esecuzione (es. "task-42"); Value è il checkpoint JSON così come MAF lo produce.
+public sealed class WorkflowCheckpointEntity
+{
+    public long Id { get; set; }
+    public string SessionId { get; set; } = "";
+    public string CheckpointId { get; set; } = "";
+    public string? ParentId { get; set; } // checkpoint da cui discende (null = primo dell'esecuzione)
+    public string Value { get; set; } = "";
+    public DateTimeOffset CreatedAt { get; set; }
+}
+
 // Storico dei lavori degli agenti (pagina Statistiche): durata, esito e token usati. Token a 0 quando il provider non li riporta (es. daemon).
 public sealed class AgentRunEntity
 {
@@ -273,6 +285,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<AgentSessionEntity> AgentSessions => Set<AgentSessionEntity>();
     public DbSet<ReactionEntity> Reactions => Set<ReactionEntity>();
     public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
+    public DbSet<WorkflowCheckpointEntity> WorkflowCheckpoints => Set<WorkflowCheckpointEntity>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -348,6 +361,11 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<AttachmentEntity>().Property(a => a.UploadedBy).HasMaxLength(256);
         b.Entity<AttachmentEntity>().Property(a => a.FileName).HasMaxLength(MessageMedia.MaxFileName);
         b.Entity<AttachmentEntity>().Property(a => a.ContentType).HasMaxLength(20);
+        b.Entity<WorkflowCheckpointEntity>().Property(c => c.SessionId).HasMaxLength(WorkflowCheckpointStore.MaxSessionId);
+        b.Entity<WorkflowCheckpointEntity>().Property(c => c.CheckpointId).HasMaxLength(32);
+        b.Entity<WorkflowCheckpointEntity>().Property(c => c.ParentId).HasMaxLength(32);
+        b.Entity<WorkflowCheckpointEntity>().HasIndex(c => new { c.SessionId, c.CheckpointId }).IsUnique();
+        b.Entity<WorkflowCheckpointEntity>().HasIndex(c => new { c.SessionId, c.Id }); // indice della sessione in ordine di commit
         b.HasPostgresExtension("vector");
     }
 }
