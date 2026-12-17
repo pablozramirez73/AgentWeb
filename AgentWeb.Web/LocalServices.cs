@@ -14,7 +14,7 @@ namespace AgentWeb.Web;
 
 // Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender e InteractiveServer).
 // Gli eventi passano dallo stesso filtro dell'hub: canale osservato + ChannelVisibility.
-public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity) : IWorkspaceClient, IDisposable
+public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, AgentStops stops) : IWorkspaceClient, IDisposable
 {
     bool started;
     int? watched;
@@ -53,6 +53,7 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
         if (await store.CanAccessAsync(channelId, user)) bus.Publish(new("typing", channelId, Agent: user, Typing: typing, Human: true));
     }
 
+    public async Task<bool> StopAgentAsync(int channelId, string agent) => await stops.StopAsync(channelId, agent, await UserAsync());
     public async Task<ChannelAgentsDto> GetChannelAgentsAsync(int channelId) => await store.GetChannelAgentsAsync(channelId, await UserAsync());
     public async Task AddChannelAgentAsync(int channelId, string agent) => await store.AddChannelAgentAsync(channelId, await UserAsync(), agent);
     public async Task RemoveChannelAgentAsync(int channelId, string agent) => await store.RemoveChannelAgentAsync(channelId, await UserAsync(), agent);
@@ -235,7 +236,7 @@ public sealed class LocalUserAdminService(AuthenticationStateProvider auth, User
 //   "ch:{id}"     -> task/typing/agenti del canale, solo dopo Watch con ChannelVisibility
 // I messaggi vanno a tutti quelli che vedono il canale (anche senza guardarlo: badge dei non letti), una volta sola.
 [Authorize]
-public sealed class WorkspaceHub(WorkspaceStore store, SessionConnections connections) : Hub
+public sealed class WorkspaceHub(WorkspaceStore store, SessionConnections connections, AgentStops stops) : Hub
 {
     public static string UserGroup(string user) => "u:" + user;
     public static string ChannelGroup(int id) => "ch:" + id;
@@ -278,6 +279,14 @@ public sealed class WorkspaceHub(WorkspaceStore store, SessionConnections connec
     {
         if (!await store.CanAccessAsync(channelId, User)) return;
         await Clients.OthersInGroup(ChannelGroup(channelId)).SendAsync("event", new WorkspaceEvent("typing", channelId, Agent: User, Typing: typing, Human: true));
+    }
+
+    // Pulsante "Ferma": interrompe la risposta (o il task) che agent sta scrivendo nel canale. false = niente da fermare
+    // o canale non visibile (chi non lo vede non deve sapere se c'è un lavoro in corso).
+    public async Task<bool> StopAgent(int channelId, string agent)
+    {
+        try { return await stops.StopAsync(channelId, agent, User); }
+        catch (KeyNotFoundException) { return false; }
     }
 
     // Un canale osservato per connessione: cambiare canale esce dal gruppo precedente.

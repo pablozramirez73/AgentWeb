@@ -89,6 +89,9 @@
 .typing { padding: .5rem .85rem; }
 /* Risposta in arrivo: come un messaggio, con i puntini al posto dell'ora finché l'agente scrive. */
 .msg-streaming .typing-dots { align-self: center; }
+/* "Ferma" accanto a un agente al lavoro: piccolo, in fondo alla riga. */
+.stop-agent { --bs-btn-padding-y: .1rem; --bs-btn-padding-x: .65rem; --bs-btn-font-size: .75rem; margin-left: auto; align-self: center; }
+.typing .stop-agent { margin-left: .35rem; }
 
 /* ---------- Compositore ---------- */
 /* Riquadro unico: il testo sopra a tutta larghezza, sotto la barra degli strumenti (allega, "come task", invia a destra). */

@@ -63,6 +63,9 @@ public static class AgentApi
             await s.RemoveChannelAgentAsync(id, User(u), agent);
             return Results.NoContent();
         });
+        // Pulsante "Ferma" senza connessione realtime: 204 fermato, 409 niente in corso, 404 canale non visibile.
+        ws.MapPost("/channels/{id:int}/agents/{agent}/stop", async (int id, string agent, AgentStops stops, ClaimsPrincipal u) =>
+            await stops.StopAsync(id, agent, User(u)) ? Results.NoContent() : Results.Problem(T("agent.nothingToStop", agent), statusCode: 409));
         ws.MapGet("/channels/{id:int}/messages", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetMessagesAsync(id, User(u)));
         ws.MapGet("/channels/{id:int}/messages/since/{afterId:long}", (int id, long afterId, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetMessagesSinceAsync(id, User(u), afterId));
