@@ -18,7 +18,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 {
     public const int MaxDelegationDepth = 2; // A chiede a B, B può chiedere a C; C non delega oltre (niente catene infinite)
 
-    public async Task<string> AskAsync(string agent, string prompt, CancellationToken ct, AgentCall? call = null)
+    // stream: se c'è, la risposta di un agente locale arriva a pezzi nel canale mentre la scrive (daemon e A2A restano interi).
+    public async Task<string> AskAsync(string agent, string prompt, CancellationToken ct, AgentCall? call = null, AgentStream? stream = null)
     {
         var s = store.Get();
         if (s.FindLocal(agent) is { DaemonOwner: { } owner } onDaemon)
@@ -31,7 +32,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             return (await llms.For(onDaemon).GetResponseAsync(messages, null, ct)).Text.Trim();
         }
         if (s.FindLocal(agent) is { } local)
-            return await RunLocalAsync(s, local, call, [new(ChatRole.User, prompt)], null, ct);
+            return await RunLocalAsync(s, local, call, [new(ChatRole.User, prompt)], null, stream, ct);
         if (s.A2AAgents.FirstOrDefault(a => a.Enabled && a.Name.Equals(agent, StringComparison.OrdinalIgnoreCase)) is { } remote)
         {
             var (_, client) = await AgentConnections.ConnectA2AAsync(remote, ct);
@@ -42,18 +43,19 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 
     // Riprende un task fermo su una card di approvazione: stessa sessione dell'agente, più la decisione della persona.
     // Approvato: il FunctionInvokingChatClient esegue le chiamate in sospeso; rifiutato: il modello riceve il rifiuto e prosegue.
-    public async Task<string> ResumeApprovalAsync(string agent, string state, bool approved, string by, AgentCall call, CancellationToken ct)
+    public async Task<string> ResumeApprovalAsync(string agent, string state, bool approved, string by, AgentCall call, CancellationToken ct, AgentStream? stream = null)
     {
         var s = store.Get();
         if (s.FindLocal(agent) is not { DaemonOwner: null } local) throw new InvalidOperationException(T("agent.notFound", agent));
         var (session, requests) = ToolApprovals.Parse(state);
         var reason = approved ? null : T("approval.rejectedBy", by);
         List<ChatMessage> messages = [new(ChatRole.User, [.. requests.Select(r => (AIContent)r.CreateResponse(approved, reason))])];
-        return await RunLocalAsync(s, local, call, messages, session, ct);
+        return await RunLocalAsync(s, local, call, messages, session, stream, ct);
     }
 
     // Agente locale: LLM del suo provider + tool MCP e strumenti nativi consentiti dalla scheda, come ChatClientAgent di MAF.
-    async Task<string> RunLocalAsync(AgentSettings s, LocalAgentConfig local, AgentCall? call, List<ChatMessage> messages, JsonElement? savedSession, CancellationToken ct)
+    async Task<string> RunLocalAsync(AgentSettings s, LocalAgentConfig local, AgentCall? call, List<ChatMessage> messages, JsonElement? savedSession,
+        AgentStream? stream, CancellationToken ct)
     {
         // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente; ogni tool MCP passa dalla card di approvazione.
         var (byServer, clients, notices) = await AgentConnections.ConnectMcpByServerAsync(
@@ -84,13 +86,14 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             AgentResponse response;
             try
             {
-                response = await llm.RunAsync(messages, session, RunOptions(tools.Count > 0 ? tools : null), ct);
+                response = await RunAsync(llm, messages, session, RunOptions(tools.Count > 0 ? tools : null), stream, ct);
             }
             // Modelli senza function calling (alcuni modelli Ollama piccoli): l'agente risponde lo stesso, senza strumenti.
             catch (Exception ex) when (tools.Count > 0 && !ct.IsCancellationRequested && ex.GetBaseException().Message.Contains("does not support tools", StringComparison.OrdinalIgnoreCase))
             {
                 log.LogWarning("Il modello di {Agent} non supporta gli strumenti: risponde senza deleghe né tool MCP", local.Name);
-                response = await llm.RunAsync(messages, await llm.CreateSessionAsync(ct), RunOptions(null), ct);
+                stream?.Reset();
+                response = await RunAsync(llm, messages, await llm.CreateSessionAsync(ct), RunOptions(null), stream, ct);
             }
             var requests = ToolApprovals.Requests(response.Messages);
             return requests.Count == 0 ? response.Text.Trim() : await AskApprovalAsync(llm, session, requests, local, call, response.Text.Trim(), ct);
@@ -118,6 +121,23 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         catch (ArgumentException ex) { return T("approval.cannotAsk", names, ex.Message); } // es. task chiesto da un agente
         log.LogInformation("Agente {Agent}: task {Task} in attesa di approvazione per {Tools}", local.Name, taskId, names);
         return text.Length > 0 ? text : T("approval.waiting", names);
+    }
+
+    // Con uno stream la risposta arriva con RunStreamingAsync di MAF: ogni testo va all'anteprima del canale, il resto
+    // (chiamate e risultati degli strumenti, richieste di approvazione, token) finisce nella risposta ricomposta come con RunAsync.
+    static async Task<AgentResponse> RunAsync(ChatClientAgent llm, List<ChatMessage> messages, AgentSession session, ChatClientAgentRunOptions options,
+        AgentStream? stream, CancellationToken ct)
+    {
+        if (stream is null) return await llm.RunAsync(messages, session, options, ct);
+        List<AgentResponseUpdate> updates = [];
+        await foreach (var update in llm.RunStreamingAsync(messages, session, options, ct))
+        {
+            updates.Add(update);
+            var text = string.Concat(update.Contents.OfType<TextContent>().Select(t => t.Text));
+            if (text.Length > 0) stream.Push(text);
+            else stream.Flush(); // strumento in arrivo o in esecuzione: esce il testo trattenuto
+        }
+        return updates.ToAgentResponse();
     }
 
     static ChatClientAgentRunOptions RunOptions(List<AITool>? tools) => new() { ChatOptions = tools is null ? null : new ChatOptions { Tools = tools } };
@@ -179,7 +199,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 // Parallelo: fino a Agents:MaxParallel job insieme (default: numero di core). Due job dello stesso agente nello stesso canale
 // restano in ordine (la seconda risposta vede la prima); agenti diversi, o canali diversi, lavorano contemporaneamente.
 public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntime runtime, AgentSettingsStore settings, WorkspaceBus bus,
-    MemoryStore memory, LlmClients llms, AgentActivity activity, IConfiguration config, ILogger<AgentWorker> log) : BackgroundService
+    MemoryStore memory, LlmClients llms, AgentActivity activity, TimeProvider time, IConfiguration config, ILogger<AgentWorker> log) : BackgroundService
 {
     readonly int parallelism = Math.Max(1, config.GetValue("Agents:MaxParallel", Environment.ProcessorCount));
     readonly KeyedLocks conversations = new();
@@ -235,13 +255,24 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogWarning(ex, "Riassunto del canale {Channel} non riuscito", job.ChannelId); }
     }
 
+    // Anteprima della risposta nel canale (nel thread parentId) mentre l'agente la scrive; i marcatori non escono mai come testo.
+    AgentStream StreamFor(AgentJob job, long? parentId) =>
+        new(bus.Publish, time, job.ChannelId, job.Agent, parentId, [TakeMarker, HandMarker, SecretRules.Marker]);
+
     async Task ReplyAsync(AgentJob job, CancellationToken ct)
+    {
+        var stream = StreamFor(job, job.ParentId);
+        try { await ReplyAsync(job, stream, ct); }
+        finally { stream.End(); }
+    }
+
+    async Task ReplyAsync(AgentJob job, AgentStream stream, CancellationToken ct)
     {
         var prompt = T("agent.prompt.reply", job.Agent, await ws.TranscriptAsync(job.ChannelId), TakeMarker, await TeamAsync(job.Agent, job.ChannelId)) + SecretHint(job.Agent);
         var request = job.MessageId is { } id ? await ws.MessageAsync(job.ChannelId, id)
             : (await ws.LatestMessagesAsync(job.ChannelId, 5)).LastOrDefault(m => m.Text.Contains('@' + job.Agent, StringComparison.OrdinalIgnoreCase));
         var focus = request?.Text;
-        var reply = await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, focus, ThreadId: job.ParentId));
+        var reply = await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, focus, ThreadId: job.ParentId), stream);
         // Agente daemon che chiede un segreto: scheda cifrata per il suo computer; risponde chi l'ha menzionato.
         if (IsDaemon(job.Agent) && SecretRules.ParseMarker(reply) is { } asked)
         {
@@ -275,6 +306,14 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     async Task RunTaskAsync(AgentJob job, int taskId, CancellationToken ct)
     {
         if (await ws.StartTaskAsync(taskId) is not { } task) return; // già preso o chiuso
+        var stream = StreamFor(job, task.MessageId);
+        try { await RunTaskAsync(job, task, stream, ct); }
+        finally { stream.End(); }
+    }
+
+    async Task RunTaskAsync(AgentJob job, TaskDto task, AgentStream stream, CancellationToken ct)
+    {
+        var taskId = task.Id;
         string result;
         var startedAt = DateTimeOffset.UtcNow;
         try
@@ -284,7 +323,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             if (await ws.TakeApprovalAsync(taskId) is { } approval)
             {
                 startedAt = DateTimeOffset.UtcNow;
-                result = (await runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call, ct)).Trim();
+                result = (await runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call, ct, stream)).Trim();
             }
             else
             {
@@ -295,7 +334,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)),
                     await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
                 startedAt = DateTimeOffset.UtcNow;
-                result = (await runtime.AskAsync(job.Agent, prompt, ct, call)).Trim();
+                result = (await runtime.AskAsync(job.Agent, prompt, ct, call, stream)).Trim();
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

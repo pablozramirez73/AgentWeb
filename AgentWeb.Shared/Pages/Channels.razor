@@ -276,9 +276,28 @@
                                 </div>
                             }
                         }
-                        @foreach (var a in typing)
+                        @foreach (var a in typing.Union(streams.Keys).ToList())
                         {
-                            <div class="typing fade-in">@AgentAvatar(a, "1.5rem")@T("ch.working", a) <span class="typing-dots"><i></i><i></i><i></i></span></div>
+                            @if (streams.TryGetValue(a, out var live) && live is { Lost: false, Text.Length: > 0 })
+                            {
+                                @* La risposta mentre l'agente la scrive: il messaggio salvato la sostituisce a fine lavoro. *@
+                                <article class="msg msg-streaming fade-in" aria-busy="true">
+                                    @AgentAvatar(a, "2rem")
+                                    <div class="msg-body">
+                                        <div class="msg-head">
+                                            <strong>@a</strong>
+                                            <span class="tag">@T("log.agentTag")</span>
+                                            @if (live.ParentId is not null) { <span class="tag">@T("log.inThread")</span> }
+                                            <span class="typing-dots" role="status" aria-label="@T("ch.working", a)"><i></i><i></i><i></i></span>
+                                        </div>
+                                        <MessageText Text="@live.Text" Class="msg-text" />
+                                    </div>
+                                </article>
+                            }
+                            else if (typing.Contains(a))
+                            {
+                                <div class="typing fade-in">@AgentAvatar(a, "1.5rem")@T("ch.working", a) <span class="typing-dots"><i></i><i></i><i></i></span></div>
+                            }
                         }
                         @foreach (var p in peopleTyping.Keys)
                         {
@@ -519,6 +538,9 @@
     bool sendingImage;
     List<string> members = [];
     readonly HashSet<string> typing = [];
+    // Risposte in arrivo (evento "stream"), per agente. Lost: perso un pezzo, si aspetta il messaggio salvato.
+    sealed record LiveReply(string Text, long? ParentId, bool Lost);
+    readonly Dictionary<string, LiveReply> streams = [];
     ChannelDto? current;
     string tab = "msg", newChannel = "", draft = "", newTitle = "", newDescription = "", newAssignee = "", newMember = "";
     bool newPrivate;
@@ -821,7 +843,7 @@
         loadedChannel = ChannelId;
         current = ChannelList?.FirstOrDefault(c => c.Id == ChannelId);
         _ = LoadIconsAsync(); // a ogni cambio di canale: le icone appena disegnate sostituiscono quelle provvisorie
-        typing.Clear(); peopleTyping.Clear(); tab = "msg"; memoryItems = null; replyTo = null; lastMarked = 0; searchResults = null;
+        typing.Clear(); streams.Clear(); peopleTyping.Clear(); tab = "msg"; memoryItems = null; replyTo = null; lastMarked = 0; searchResults = null;
         menuOpen = detailsOpen = searchOpen = false; memoryStatus = null;
         await Run(async () =>
         {
@@ -928,7 +950,11 @@
                 if (e.Typing) { peopleTyping[a] = DateTimeOffset.UtcNow.AddSeconds(6); StartTypingSweep(); } else peopleTyping.Remove(a);
                 break;
             case "typing" when e.ChannelId == ChannelId && e.Agent is { } a:
-                if (e.Typing) typing.Add(a); else typing.Remove(a);
+                if (e.Typing) typing.Add(a); else { typing.Remove(a); streams.Remove(a); }
+                break;
+            case "stream" when e.ChannelId == ChannelId && e.Agent is { } a:
+                if (!e.Typing) streams.Remove(a);
+                else streams[a] = NextLive(streams.GetValueOrDefault(a), e);
                 break;
             case "agents" when e.ChannelId == ChannelId:
                 channelAgents = await Ws.GetChannelAgentsAsync(e.ChannelId);
@@ -1037,6 +1063,14 @@
     }
 
     // Se lo "stop" non arriva (scheda chiusa, rete persa), l'indicatore sparisce da solo.
+    // Un pezzo va dopo i primi Offset caratteri: se non combacia con quanto già ricevuto, l'anteprima è incompleta.
+    static LiveReply NextLive(LiveReply? prev, WorkspaceEvent e)
+    {
+        var text = e.Text ?? "";
+        if (e.Offset is null or 0) return new(text, e.ParentId, false);
+        return prev is { Lost: false } p && p.Text.Length == e.Offset ? p with { Text = p.Text + text } : new(prev?.Text ?? "", e.ParentId, true);
+    }
+
     void StartTypingSweep() => typingSweep ??= new System.Threading.Timer(_ => InvokeAsync(() =>
     {
         var now = DateTimeOffset.UtcNow;
