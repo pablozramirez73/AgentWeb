@@ -26,7 +26,8 @@ if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOIN
         .ConfigureResource(r => r.AddService(builder.Configuration["OTEL_SERVICE_NAME"] ?? "agentweb"))
         .WithTracing(t =>
         {
-            t.AddSource(AgentWeb.Web.AgentActivity.Name, "Npgsql")
+            // AGUI.Server: uno span agui.run per ogni richiesta a /api/chat (dibattito), con sotto gli span dei modelli.
+            t.AddSource(AgentWeb.Web.AgentActivity.Name, AGUI.Server.AGUIServerInstrumentation.ActivitySourceName, "Npgsql")
                 .AddAspNetCoreInstrumentation(o => o.Filter = ctx => !ctx.Request.Path.StartsWithSegments("/healthz"))
                 .AddHttpClientInstrumentation();
             // Span profiles: ogni span porta il suo profilo CPU, in Grafana Tempo → "Profiles for this span".
