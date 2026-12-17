@@ -99,8 +99,8 @@ public sealed class AgUiChatEndpointTests : IAsyncLifetime
 
     public async Task DisposeAsync() { app.Dispose(); await ollama.StopAsync(); await ollama.DisposeAsync(); }
 
-    static StringContent Input(string threadId, string runId) => new($$"""
-        {"threadId":"{{threadId}}","runId":"{{runId}}","state":{},"messages":[{"id":"m1","role":"user","content":"ciao"}],"tools":[],"context":[],"forwardedProps":{}}
+    static StringContent Input(string threadId, string runId) => new($$$"""
+        {"threadId":"{{{threadId}}}","runId":"{{{runId}}}","state":{},"messages":[{"id":"m1","role":"user","content":"ciao"}],"tools":[],"context":[],"forwardedProps":{}}
         """, Encoding.UTF8, "application/json");
 
     // Eventi SSE ("data: {json}") nell'ordine in cui sono arrivati.
