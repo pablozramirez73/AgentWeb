@@ -184,6 +184,27 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.ToTable("AgentRuns");
             });
 
+        modelBuilder.Entity("AgentWeb.Web.AgentSessionEntity", b =>
+            {
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Agent")
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("State")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("ChannelId", "Agent");
+
+                b.ToTable("AgentSessions");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.AppUser", b =>
             {
                 b.Property<string>("Id")

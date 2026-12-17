@@ -94,6 +94,7 @@
   "approval.waiting": "Aspetto l'approvazione per: {0}.",
   "approval.needsTask": "Per usare {0} serve l'approvazione di una persona: chiedimelo come task e lo approverai dal suo thread.",
   "approval.cannotAsk": "Per usare {0} serve un'approvazione che qui non posso chiedere: {1}",
+  "session.request": "(Richiesta precedente nel canale: «{0}»)",
   "agent.remoteA2A": "agente remoto (A2A)",
   "agent.selfDelegation": "Non puoi delegare a te stesso.",
   "agent.stuck": "Task #{0} «{1}» fermo: mi serve una decisione che un agente non può prendere.\n{2}",

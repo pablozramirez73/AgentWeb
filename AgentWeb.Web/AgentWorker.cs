@@ -10,11 +10,18 @@ namespace AgentWeb.Web;
 // Dove si svolge una conversazione tra agenti: il canale (per mostrare le deleghe) e quanto è profonda la catena.
 // Focus: la richiesta su cui l'agente lavora (testo della menzione o del task): serve a richiamare i ricordi pertinenti.
 // TaskId: il task che sta svolgendo (null = risposta di chat); ThreadId: il thread in cui risponde (dove compaiono le sue domande).
-public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null, int? TaskId = null, long? ThreadId = null);
+// Requester e RequestId: in chat, la persona che ha menzionato l'agente e il suo messaggio (lì va la card di approvazione dei tool).
+public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null, int? TaskId = null, long? ThreadId = null,
+    string? Requester = null, long? RequestId = null)
+{
+    // Risposta in chat di primo livello (non task, non delega): ha una sessione per canale e può chiedere approvazioni.
+    public bool InChat => TaskId is null && Depth == 0;
+}
 
 // Esegue un agente (LLM del suo provider + tool MCP + strumenti per collaborare, oppure remoto via A2A).
 // Collaborazione: un agente chiama ask_agent per consultare un altro agente; domanda e risposta compaiono nel canale.
-public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, WorkspaceStore ws, WorkspaceBus bus, NativeTools native, MemoryStore memory, AgentActivity activity, ILogger<AgentRuntime> log)
+public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, WorkspaceStore ws, WorkspaceBus bus, NativeTools native, MemoryStore memory,
+    AgentActivity activity, AgentSessionStore sessions, ILogger<AgentRuntime> log)
 {
     public const int MaxDelegationDepth = 2; // A chiede a B, B può chiedere a C; C non delega oltre (niente catene infinite)
 
@@ -32,7 +39,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             return (await llms.For(onDaemon).GetResponseAsync(messages, null, ct)).Text.Trim();
         }
         if (s.FindLocal(agent) is { } local)
-            return await RunLocalAsync(s, local, call, [new(ChatRole.User, prompt)], null, stream, ct);
+            return await RunLocalAsync(s, local, call, [call is { InChat: true } ? SessionHistory.Request(prompt, call.Focus) : new(ChatRole.User, prompt)], null, stream, ct);
         if (s.A2AAgents.FirstOrDefault(a => a.Enabled && a.Name.Equals(agent, StringComparison.OrdinalIgnoreCase)) is { } remote)
         {
             var (_, client) = await AgentConnections.ConnectA2AAsync(remote, ct);
@@ -80,8 +87,9 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
                 AIContextProviders = [new MemoryContextProvider(memory, local, call)],
                 UseProvidedChatClientAsIs = true,
             });
-            var session = savedSession is { } saved
-                ? await llm.DeserializeSessionAsync(saved, cancellationToken: ct)
+            // In chat la sessione del canale continua (SessionHistory); un task o una delega parte da zero, una ripresa dalla card.
+            var session = savedSession is { } saved ? await llm.DeserializeSessionAsync(saved, cancellationToken: ct)
+                : call is { InChat: true } ? await ChannelSessionAsync(llm, local.Name, call.ChannelId, ct)
                 : await llm.CreateSessionAsync(ct);
             AgentResponse response;
             try
@@ -93,10 +101,13 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             {
                 log.LogWarning("Il modello di {Agent} non supporta gli strumenti: risponde senza deleghe né tool MCP", local.Name);
                 stream?.Reset();
-                response = await RunAsync(llm, messages, await llm.CreateSessionAsync(ct), RunOptions(null), stream, ct);
+                session = await llm.CreateSessionAsync(ct);
+                response = await RunAsync(llm, messages, session, RunOptions(null), stream, ct);
             }
             var requests = ToolApprovals.Requests(response.Messages);
-            return requests.Count == 0 ? response.Text.Trim() : await AskApprovalAsync(llm, session, requests, local, call, response.Text.Trim(), ct);
+            if (requests.Count > 0) return await AskApprovalAsync(llm, session, requests, local, call, response.Text.Trim(), ct);
+            if (call is { InChat: true }) await KeepChannelSessionAsync(llm, session, local.Name, call.ChannelId, ct);
+            return response.Text.Trim();
         }
         finally
         {
@@ -104,23 +115,57 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         }
     }
 
-    // L'agente vuole usare strumenti MCP, che chiedono sempre approvazione. Solo un task (non delegato) può fermarsi ad aspettare:
-    // la card Approva/Rifiuta va nel suo thread con la sessione salvata, e RunTaskAsync vede la card aperta e mette il task in attesa.
-    // In chat o in una delega lo strumento non parte e l'agente lo dice.
+    // L'agente vuole usare strumenti MCP, che chiedono sempre approvazione. La card Approva/Rifiuta porta la sessione salvata:
+    // in un task va nel suo thread (RunTaskAsync vede la card aperta e mette il task in attesa); in chat va nel thread della
+    // richiesta e può rispondere solo chi ha menzionato l'agente (AnswerCardAsync rimette l'agente in coda in quel thread).
+    // In una delega, o in chat quando a chiedere è un agente, lo strumento non parte e l'agente lo dice.
     async Task<string> AskApprovalAsync(ChatClientAgent llm, AgentSession session, List<ToolApprovalRequestContent> requests,
         LocalAgentConfig local, AgentCall? call, string text, CancellationToken ct)
     {
         var names = ToolApprovals.Names(requests);
-        if (call is not { TaskId: { } taskId, Depth: 0 }) return T("approval.needsTask", names);
+        if (call is not { Depth: 0 } || call.TaskId is null && call.Requester is null) return T("approval.needsTask", names);
         var state = ToolApprovals.Serialize(await llm.SerializeSessionAsync(session, cancellationToken: ct), requests);
         try
         {
             await ws.CreateCardAsync(call.ChannelId, local.Name, ToolApprovals.Question(requests), CardKind.Single,
-                [T("approval.approve"), T("approval.reject")], allowOther: false, CardRules.DefaultHours, taskId, call.ThreadId, state);
+                [T("approval.approve"), T("approval.reject")], allowOther: false, CardRules.DefaultHours, call.TaskId,
+                call.TaskId is null ? call.ThreadId ?? call.RequestId : call.ThreadId, state, audience: call.TaskId is null ? call.Requester : null);
         }
         catch (ArgumentException ex) { return T("approval.cannotAsk", names, ex.Message); } // es. task chiesto da un agente
-        log.LogInformation("Agente {Agent}: task {Task} in attesa di approvazione per {Tools}", local.Name, taskId, names);
-        return text.Length > 0 ? text : T("approval.waiting", names);
+        log.LogInformation("Agente {Agent}: {Where} in attesa di approvazione per {Tools}", local.Name,
+            call.TaskId is { } taskId ? $"task {taskId}" : $"canale {call.ChannelId}", names);
+        // In chat la card basta: senza testo dell'agente non si pubblica nient'altro (ReplyAsync).
+        return text.Length > 0 || call.InChat ? text : T("approval.waiting", names);
+    }
+
+    // La sessione dell'agente in questo canale, se ce n'è una recente e leggibile; altrimenti una nuova.
+    async Task<AgentSession> ChannelSessionAsync(ChatClientAgent llm, string agent, int channelId, CancellationToken ct)
+    {
+        if (await sessions.LoadAsync(channelId, agent, ct) is { } kept)
+        {
+            try { return await llm.DeserializeSessionAsync(kept, cancellationToken: ct); }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or NotSupportedException)
+            {
+                log.LogWarning(ex, "Sessione di {Agent} nel canale {Channel} non ripristinabile: riparte da zero", agent, channelId);
+            }
+        }
+        return await llm.CreateSessionAsync(ct);
+    }
+
+    // Salva la sessione del canale ridotta da SessionHistory. Un errore qui non deve far perdere la risposta già pronta.
+    async Task KeepChannelSessionAsync(ChatClientAgent llm, AgentSession session, string agent, int channelId, CancellationToken ct)
+    {
+        // Storia gestita dal servizio del modello (conversation id): niente da conservare qui.
+        if (llm.ChatHistoryProvider is not InMemoryChatHistoryProvider history) return;
+        try
+        {
+            history.SetMessages(session, SessionHistory.Compact(history.GetMessages(session)));
+            await sessions.SaveAsync(channelId, agent, await llm.SerializeSessionAsync(session, cancellationToken: ct), ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Sessione di {Agent} nel canale {Channel} non salvata", agent, channelId);
+        }
     }
 
     // Con uno stream la risposta arriva con RunStreamingAsync di MAF: ogni testo va all'anteprima del canale, il resto
@@ -268,11 +313,22 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
 
     async Task ReplyAsync(AgentJob job, AgentStream stream, CancellationToken ct)
     {
-        var prompt = T("agent.prompt.reply", job.Agent, await ws.TranscriptAsync(job.ChannelId), TakeMarker, await TeamAsync(job.Agent, job.ChannelId)) + SecretHint(job.Agent);
         var request = job.MessageId is { } id ? await ws.MessageAsync(job.ChannelId, id)
             : (await ws.LatestMessagesAsync(job.ChannelId, 5)).LastOrDefault(m => m.Text.Contains('@' + job.Agent, StringComparison.OrdinalIgnoreCase));
-        var focus = request?.Text;
-        var reply = await runtime.AskAsync(job.Agent, prompt, ct, new AgentCall(job.ChannelId, 0, focus, ThreadId: job.ParentId), stream);
+        var call = new AgentCall(job.ChannelId, 0, request?.Text, ThreadId: job.ParentId,
+            Requester: request is { Kind: AuthorKind.User } asker ? asker.Author : null, RequestId: request?.Id);
+        var startedAt = DateTimeOffset.UtcNow;
+        string reply;
+        // Risposta a una card di approvazione chiesta in chat: riprende la sessione salvata sulla card con la decisione.
+        if (job.ParentId is { } root && await ws.TakeChatApprovalAsync(job.ChannelId, job.Agent, root) is { } approval)
+            reply = (await runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call with { Requester = approval.By }, ct, stream)).Trim();
+        else
+        {
+            var prompt = T("agent.prompt.reply", job.Agent, await ws.TranscriptAsync(job.ChannelId), TakeMarker, await TeamAsync(job.Agent, job.ChannelId)) + SecretHint(job.Agent);
+            reply = await runtime.AskAsync(job.Agent, prompt, ct, call, stream);
+        }
+        // Fermo su una card di approvazione appena chiesta: la domanda è già nel thread, nessun altro messaggio.
+        if (reply.Length == 0 && await ws.AwaitsChatApprovalAsync(job.ChannelId, job.Agent, startedAt)) return;
         // Agente daemon che chiede un segreto: scheda cifrata per il suo computer; risponde chi l'ha menzionato.
         if (IsDaemon(job.Agent) && SecretRules.ParseMarker(reply) is { } asked)
         {

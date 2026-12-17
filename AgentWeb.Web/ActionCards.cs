@@ -68,10 +68,9 @@ public sealed partial class WorkspaceStore
     // Autorità interna: chiamato dallo strumento dell'agente, sempre nel canale in cui lavora.
     // Nei task la domanda è per chi l'ha chiesto, che deve essere una persona (un agente non compila schede).
     public async Task<ActionCardDto> CreateCardAsync(int channelId, string agent, string question, CardKind kind, IEnumerable<string>? options,
-        bool allowOther, int hours, int? taskId, long? threadId, string? approvalState = null)
+        bool allowOther, int hours, int? taskId, long? threadId, string? approvalState = null, string? audience = null)
     {
         var (q, opts) = CardRules.ValidateNew(question, options, kind);
-        string? audience = null;
         if (taskId is { } id)
         {
             await using var db = await dbf.CreateDbContextAsync();
@@ -170,7 +169,33 @@ public sealed partial class WorkspaceStore
         await using var db = await dbf.CreateDbContextAsync();
         var card = await db.ActionCards.AsNoTracking().Where(c => c.TaskId == taskId && c.AnsweredBy != null && c.ApprovalState != null)
             .OrderByDescending(c => c.Id).FirstOrDefaultAsync();
-        if (card is null) return null;
+        return card is null ? null : await ConsumeApprovalAsync(db, card);
+    }
+
+    // Per il worker: la risposta a una card di approvazione chiesta in chat (fuori dai task) da agent nel thread threadRoot,
+    // consumata una volta sola come TakeApprovalAsync. AnswerCardAsync rimette l'agente in coda proprio con quel thread.
+    public async Task<(string State, bool Approved, string By)?> TakeChatApprovalAsync(int channelId, string agent, long threadRoot)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var name = agent.ToLower();
+        var card = await db.ActionCards.AsNoTracking()
+            .Where(c => c.ChannelId == channelId && c.TaskId == null && c.AnsweredBy != null && c.ApprovalState != null && c.Author.ToLower() == name)
+            .Where(c => db.Messages.Any(m => m.Id == c.MessageId && (m.ParentId == threadRoot || m.Id == threadRoot)))
+            .OrderByDescending(c => c.Id).FirstOrDefaultAsync();
+        return card is null ? null : await ConsumeApprovalAsync(db, card);
+    }
+
+    // Per il worker: l'agente ha appena chiesto in chat un'approvazione ancora aperta (dopo since).
+    public async Task<bool> AwaitsChatApprovalAsync(int channelId, string agent, DateTimeOffset since)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var name = agent.ToLower();
+        return await db.ActionCards.AnyAsync(c => c.ChannelId == channelId && c.TaskId == null && c.ApprovalState != null && c.AnsweredBy == null
+            && c.CreatedAt >= since && c.Author.ToLower() == name);
+    }
+
+    static async Task<(string State, bool Approved, string By)?> ConsumeApprovalAsync(AppDb db, ActionCardEntity card)
+    {
         if (await db.ActionCards.Where(c => c.Id == card.Id && c.ApprovalState != null)
                 .ExecuteUpdateAsync(u => u.SetProperty(c => c.ApprovalState, (string?)null)) == 0) return null;
         var approved = card.Selected is [var choice] && card.Options is [var approve, ..] && choice == approve;
