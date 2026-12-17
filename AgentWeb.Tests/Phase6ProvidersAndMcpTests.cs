@@ -19,7 +19,8 @@ namespace AgentWeb.Tests;
 
 // Finto LLM su una porta locale: parla OpenAI (/v1/chat/completions, /v1/models), Anthropic (/v1/messages) e Ollama (/api/tags).
 // Per OpenAI la risposta dipende dal modello richiesto:
-//   "capo"    -> al primo giro chiama lo strumento ask_agent verso Esperto, al secondo compone "sintesi: <risposta>"
+//   "capo"    -> al primo giro chiama lo strumento ask_agent verso Esperto, al secondo compone "sintesi: <risposta>";
+//                senza strumenti offerti (es. il piano di un task) risponde subito "sintesi: ", come farebbe un modello vero
 //   altrimenti -> il testo fisso passato a StartAsync
 public sealed class FakeLlm : IAsyncDisposable
 {
@@ -62,7 +63,7 @@ public sealed class FakeLlm : IAsyncDisposable
                     return Completion(model, null, "tool_calls", new[] { new { id = "call_t", type = "function", function = new { name = parts[1], arguments = parts[2].Replace("{URL}", self.Url) } } });
                 return Completion(model, $"fatto: {toolResult}", "stop", null);
             }
-            if (model == "capo" && toolResult is null)
+            if (model == "capo" && toolResult is null && self.ToolsSeen[model].Contains("ask_agent"))
                 return Completion(model, content: null, finish: "tool_calls", toolCalls: new[]
                 {
                     new { id = "call_1", type = "function", function = new { name = "ask_agent", arguments = """{"agent":"Esperto","question":"dammi un parere"}""" } },
@@ -288,7 +289,8 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Contains(llm.Requests, r => r.EndsWith(" esperto")); // Esperto ha usato il suo LLM
 
         // Statistiche: la delega è un lavoro di Esperto, con il suo modello e i suoi token; Capo conta solo le sue chiamate
-        // (2: chiede lo strumento, poi la sintesi), Esperto la sua (1). Il FakeLlm riporta 1 token in e 1 out per chiamata.
+        // (3: il piano del workflow del task, che qui non divide il lavoro, poi chiede lo strumento, poi la sintesi),
+        // Esperto la sua (1). Il FakeLlm riporta 1 token in e 1 out per chiamata.
         StatsDto? stats = null;
         for (var i = 0; i < 50 && stats?.Agents.Count != 2; i++)
         {
@@ -296,9 +298,9 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
             stats = await alice.GetFromJsonAsync<StatsDto>("/api/workspace/stats?days=1");
         }
         var byAgent = stats!.Agents.ToDictionary(a => a.Agent, a => (a.Runs, a.InputTokens, a.OutputTokens));
-        Assert.Equal((1, 2L, 2L), byAgent["Capo"]);
+        Assert.Equal((1, 3L, 3L), byAgent["Capo"]);
         Assert.Equal((1, 1L, 1L), byAgent["Esperto"]);
-        Assert.Equal(new Dictionary<string, long> { ["capo"] = 4, ["esperto"] = 2 },
+        Assert.Equal(new Dictionary<string, long> { ["capo"] = 6, ["esperto"] = 2 },
             stats.Models.ToDictionary(m => m.Model, m => m.InputTokens + m.OutputTokens));
     }
 
