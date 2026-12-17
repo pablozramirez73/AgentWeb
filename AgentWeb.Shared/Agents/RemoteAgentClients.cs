@@ -47,6 +47,13 @@ public sealed class RemoteAgentSettingsService(HttpClient http) : IAgentSettings
     {
         if (r.IsSuccessStatusCode) return;
         var text = await r.Content.ReadAsStringAsync(ct);
-        throw new InvalidOperationException(text.Length > 0 ? text : $"Server: HTTP {(int)r.StatusCode}");
+        throw new InvalidOperationException(text.Length > 0 ? text : EmptyErrorMessage(r));
     }
+
+    // Risposta d'errore senza corpo (tipicamente rotta inesistente: server non aggiornato o proxy): metodo e percorso
+    // dicono quale chiamata è fallita. Solo il percorso, mai la query string (può contenere testo dell'utente).
+    public static string EmptyErrorMessage(HttpResponseMessage r) =>
+        r.RequestMessage?.RequestUri is { } uri
+            ? $"Server: HTTP {(int)r.StatusCode} ({r.RequestMessage.Method} {(uri.IsAbsoluteUri ? uri.AbsolutePath : uri.OriginalString.Split('?')[0])})"
+            : $"Server: HTTP {(int)r.StatusCode}";
 }

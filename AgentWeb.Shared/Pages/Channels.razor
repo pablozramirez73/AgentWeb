@@ -65,10 +65,8 @@
     </aside>
 
     <section class="channel">
-        @if (error is not null)
-        {
-            <div class="alert alert-danger py-2 fade-in" role="alert">@error</div>
-        }
+        @* iPhone: l'errore va sotto la testata (che rispetta la safe area), non sotto la status bar. *@
+        @if (!Ios) { <ErrorBanner Text="@error" /> }
 
         @if (searchResults is not null)
         {
@@ -76,6 +74,7 @@
                 <div class="channel-title"><h1 class="h3">@T("ch.searchFor", searchedFor)</h1><p class="channel-meta">@T("ch.results", searchResults.Count)</p></div>
                 <button class="btn btn-outline-secondary btn-sm" @onclick="CloseSearch">@T("app.close")</button>
             </header>
+            @if (Ios) { <ErrorBanner Text="@error" /> }
             <ul class="search-results">
                 @foreach (var h in searchResults)
                 {
@@ -140,6 +139,7 @@
                         </div>
                     }
                 </header>
+                <ErrorBanner Text="@error" />
                 @if (searchOpen)
                 {
                     <form class="ios-search" role="search" @onsubmit="SearchAsync">

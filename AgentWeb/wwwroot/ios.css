@@ -188,6 +188,8 @@ html.ios .ios-room .channels { display: none; }
 html.ios .ios-room .channel { flex: 1; min-height: 0; width: 100%; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
 html.ios .ios-room .channel > :not(.ios-head, .ios-search, .ios-details, .feed, .composer) { margin-left: .85rem; margin-right: .85rem; }
 html.ios .ios-room .channel > .channel-head:first-child { margin-top: calc(env(safe-area-inset-top, 0px) + .75rem); }
+/* Errore della pagina: sotto la testata (che ha già la safe area), mai sotto la status bar. */
+html.ios .ios-room .channel > .alert { flex: none; margin-top: .6rem; margin-bottom: 0; }
 
 .ios-head {
     position: sticky; top: 0; z-index: 5; flex: none;
