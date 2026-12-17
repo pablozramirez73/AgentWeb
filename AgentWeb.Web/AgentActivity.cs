@@ -7,7 +7,9 @@ using Microsoft.Extensions.AI;
 namespace AgentWeb.Web;
 
 // Cosa stanno facendo gli agenti: lavori in corso e ultimi completati (pagina Attività), più la telemetria
-// OpenTelemetry dello stesso punto: uno span per lavoro, contatore ed istogramma della durata, numero in corso.
+// OpenTelemetry dello stesso punto: uno span per lavoro, contatore ed istogramma della durata, token per agente, numero in corso.
+// Lo span segue le convenzioni GenAI (invoke_agent): gli span "chat" del modello (UseOpenTelemetry in LlmClients) e quelli
+// HTTP/DB ci finiscono sotto, così in Tempo ogni lavoro mostra agente, modello e token in un solo albero.
 // shortcut: "in corso" e "recenti" sono in memoria e per replica (con più repliche ognuna mostra i suoi); lo storico per le
 // Statistiche (durata, esito, token) va invece nel DB, tabella AgentRuns.
 public sealed class AgentActivity
@@ -17,6 +19,19 @@ public sealed class AgentActivity
     static readonly Meter Meter = new(Name);
     static readonly Counter<long> Runs = Meter.CreateCounter<long>("agentweb.agent.runs", description: "Lavori degli agenti terminati (risposte e task)");
     static readonly Histogram<double> Duration = Meter.CreateHistogram<double>("agentweb.agent.duration", "s", "Durata di un lavoro di un agente");
+    static readonly Counter<long> Tokens = Meter.CreateCounter<long>("agentweb.agent.tokens", "{token}", "Token usati dagli agenti, per agente e tipo (input/output)");
+
+    // Nomi degli attributi (OpenTelemetry GenAI semantic conventions) e operazione dello span di un lavoro.
+    public const string InvokeAgent = "invoke_agent";
+    public static class Tags
+    {
+        public const string Operation = "gen_ai.operation.name";
+        public const string AgentName = "gen_ai.agent.name";
+        public const string ResponseModel = "gen_ai.response.model";
+        public const string InputTokens = "gen_ai.usage.input_tokens";
+        public const string OutputTokens = "gen_ai.usage.output_tokens";
+        public const string ErrorType = "error.type";
+    }
 
     public sealed record Run(Guid Id, string Agent, int ChannelId, string Kind, DateTimeOffset StartedAt, double? Seconds = null, string? Error = null);
 
@@ -57,8 +72,11 @@ public sealed class AgentActivity
     {
         kind ??= job.TaskId is null ? "risposta" : "task";
         var run = new Run(Guid.NewGuid(), job.Agent, job.ChannelId, kind, DateTimeOffset.UtcNow);
-        using var span = Source.StartActivity($"agent {kind}");
-        span?.SetTag("agentweb.agent", job.Agent);
+        using var span = Source.StartActivity($"{InvokeAgent} {job.Agent}");
+        span?.SetTag(Tags.Operation, InvokeAgent);
+        span?.SetTag(Tags.AgentName, job.Agent);
+        span?.SetTag("agentweb.agent", job.Agent); // nome storico, per le query già salvate
+        span?.SetTag("agentweb.kind", kind);
         span?.SetTag("agentweb.channel", job.ChannelId);
         if (job.TaskId is { } t) span?.SetTag("agentweb.task", t);
         running[run.Id] = run;
@@ -72,6 +90,7 @@ public sealed class AgentActivity
         {
             error = ex.GetBaseException().Message;
             span?.SetStatus(ActivityStatusCode.Error, error);
+            span?.SetTag(Tags.ErrorType, ex.GetBaseException().GetType().FullName);
             throw;
         }
         finally
@@ -84,10 +103,26 @@ public sealed class AgentActivity
                 recent.Enqueue(run with { Seconds = seconds, Error = error });
                 while (recent.Count > Keep) recent.TryDequeue(out _);
             }
-            KeyValuePair<string, object?>[] tags = [new("agent", job.Agent), new("kind", kind), new("outcome", cancelled ? "cancelled" : error is null ? "ok" : "error")];
+            var outcome = cancelled ? "cancelled" : error is null ? "ok" : "error";
+            KeyValuePair<string, object?>[] tags = [new("agent", job.Agent), new("kind", kind), new("outcome", outcome)];
             Runs.Add(1, tags);
             Duration.Record(seconds, tags);
+            RecordUsage(span, job.Agent, kind, outcome, usage);
         }
+    }
+
+    // Token e modello del lavoro sullo span e nel contatore per agente. Niente contenuti (prompt, risposte): solo numeri e nomi.
+    static void RecordUsage(Activity? span, string agent, string kind, string outcome, Usage usage)
+    {
+        span?.SetTag("agentweb.outcome", outcome);
+        if (usage.Model is { } model) span?.SetTag(Tags.ResponseModel, model);
+        if (usage.Input == 0 && usage.Output == 0) return;
+        span?.SetTag(Tags.InputTokens, usage.Input);
+        span?.SetTag(Tags.OutputTokens, usage.Output);
+        KeyValuePair<string, object?>[] input = [new("agent", agent), new("kind", kind), new("type", "input")];
+        KeyValuePair<string, object?>[] output = [new("agent", agent), new("kind", kind), new("type", "output")];
+        Tokens.Add(usage.Input, input);
+        Tokens.Add(usage.Output, output);
     }
 
     // Lo storico non deve mai far fallire il lavoro: un errore di salvataggio finisce nel log.

@@ -6,7 +6,9 @@
 #     -e LD_PRELOAD=/pyroscope/Pyroscope.Linux.ApiWrapper.x64.so
 #     -e PYROSCOPE_SERVER_ADDRESS=http://host.docker.internal:4040 ... → Grafana → Drilldown → Profiles, servizio "agentweb".
 # Metriche di AgentWeb: agentweb_agent_runs_total, agentweb_agent_duration_seconds, agentweb_agent_running,
-# gen_ai_client_token_usage (token per modello), http_server_request_duration_seconds, più runtime .NET e Npgsql.
+# agentweb_agent_tokens_total (token per agente), gen_ai_client_token_usage (token per modello),
+# http_server_request_duration_seconds, più runtime .NET e Npgsql.
+# Tracce: "invoke_agent <agente>" per ogni lavoro di un agente e "agui.run" per /api/chat, con sotto gli span "chat <modello>".
 services:
   lgtm:
     image: grafana/otel-lgtm:0.11.0

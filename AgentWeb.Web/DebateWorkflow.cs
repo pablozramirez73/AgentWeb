@@ -22,7 +22,10 @@ public static class DebateWorkflow
     public static Workflow Build(IReadOnlyList<DebateParticipant> participants, int rounds)
     {
         if (participants.Count == 0) throw new ArgumentException("Il dibattito richiede almeno un partecipante.", nameof(participants));
-        var agents = participants.Select((p, i) => new DebateParticipantAgent($"p{i}", p)).ToList();
+        // Ogni partecipante dentro OpenTelemetryAgent di MAF: un intervento è uno span "invoke_agent <nome>(pN)" (convenzioni
+        // GenAI) sotto agui.run, con sotto lo span "chat <modello>" di LlmClients. Contenuti esclusi (EnableSensitiveData spento).
+        var agents = participants.Select((p, i) => new DebateParticipantAgent($"p{i}", p).AsBuilder()
+            .UseOpenTelemetry(sourceName: AgentActivity.Name).Build()).ToList();
         return AgentWorkflowBuilder
             .CreateGroupChatBuilderWith(a => new RoundRobinGroupChatManager(a) { MaximumIterationCount = Math.Max(1, rounds) * a.Count })
             .AddParticipants(agents)
