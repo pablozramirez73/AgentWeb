@@ -349,6 +349,16 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
     public Task SetTypingAsync(int channelId, bool typing) =>
         Connected ? hub!.SendAsync("Typing", channelId, typing) : Task.CompletedTask;
 
+    // Sull'hub se connesso (false anche per un canale non visibile); altrimenti HTTP, dove 409 = niente da fermare.
+    public async Task<bool> StopAgentAsync(int channelId, string agent)
+    {
+        if (Connected) return await hub!.InvokeAsync<bool>("StopAgent", channelId, agent);
+        using var r = await http.PostAsync($"api/workspace/channels/{channelId}/agents/{Uri.EscapeDataString(agent)}/stop", null);
+        if (r.StatusCode == System.Net.HttpStatusCode.Conflict) return false;
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+        return true;
+    }
+
     public Task<List<MemoryDto>> GetChannelMemoryAsync(int channelId) => GetAsync<List<MemoryDto>>($"api/workspace/channels/{channelId}/memory");
     public Task UploadDocumentAsync(int channelId, string fileName, string text) =>
         PostAsync<object?>($"api/workspace/channels/{channelId}/documents", new { fileName, text });

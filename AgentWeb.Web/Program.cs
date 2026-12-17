@@ -127,6 +127,7 @@ builder.Services.AddScoped<IChatClient>(sp => new DebateChatClient(sp.GetRequire
 builder.Services.AddSingleton<WorkspaceBus>();
 builder.Services.AddSingleton<AgentQueue>();
 builder.Services.AddSingleton<AgentActivity>();
+builder.Services.AddSingleton<AgentStops>(); // pulsante "Ferma" dei lavori in corso
 builder.Services.AddSingleton<WorkspaceStore>();
 builder.Services.AddSingleton<AgentSessionStore>(); // sessione degli agenti per canale (SessionHistory)
 builder.Services.AddSingleton<AgentRuntime>();
