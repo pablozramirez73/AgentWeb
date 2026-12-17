@@ -549,8 +549,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         try
         {
             var call = new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId);
-            // Fermo su una card di approvazione a cui si è risposto: riprende la stessa sessione dell'agente con la decisione.
-            if (await ws.TakeApprovalAsync(taskId) is { } approval)
+            // Card di approvazione aperta prima dei workflow (task senza checkpoint) a cui si è risposto: riprende la stessa
+            // sessione dell'agente con la decisione. Con il workflow la ripresa passa dal suo RequestPort (sotto).
+            if (!await workflows.HasCheckpointAsync(taskId, ct) && await ws.TakeApprovalAsync(taskId) is { } approval)
             {
                 startedAt = DateTimeOffset.UtcNow;
                 result = (await runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call, ct, stream)).Trim();
@@ -571,7 +572,12 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description, context + Subtasks(results),
                             await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
                         return await runtime.AskAsync(job.Agent, prompt, token, call, stream);
-                    }), ct)).Trim();
+                    },
+                    // Strumenti da approvare: il workflow aspetta la card nel suo RequestPort e riprende con la decisione.
+                    AwaitingApprovalAsync: (since, _) => ws.PendingApprovalForTaskAsync(taskId, since),
+                    DecisionAsync: (cardId, _) => ws.TakeCardApprovalAsync(taskId, cardId),
+                    ResumeAsync: (decision, token) => runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By,
+                        call, token, stream)), ct)).Trim();
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
