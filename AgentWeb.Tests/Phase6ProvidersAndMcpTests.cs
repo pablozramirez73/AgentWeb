@@ -30,6 +30,8 @@ public sealed class FakeLlm : IAsyncDisposable
     // Per modello: gli strumenti offerti nell'ultima richiesta e il system prompt ricevuto.
     public System.Collections.Concurrent.ConcurrentDictionary<string, List<string>> ToolsSeen { get; } = new();
     public System.Collections.Concurrent.ConcurrentDictionary<string, string> SystemSeen { get; } = new();
+    // Per modello: il testo dei messaggi utente di ogni richiesta, nell'ordine di arrivo.
+    public System.Collections.Concurrent.ConcurrentDictionary<string, System.Collections.Concurrent.ConcurrentQueue<string>> PromptsSeen { get; } = new();
 
     FakeLlm(WebApplication app, string url) { this.app = app; Url = url; }
 
@@ -55,6 +57,9 @@ public sealed class FakeLlm : IAsyncDisposable
                 ? tools.EnumerateArray().Select(t => t.GetProperty("function").GetProperty("name").GetString()!).ToList() : [];
             self.SystemSeen[model!] = body.RootElement.GetProperty("messages").EnumerateArray()
                 .Where(m => m.GetProperty("role").GetString() == "system").Select(m => m.GetProperty("content").ToString()).FirstOrDefault() ?? "";
+            var userText = string.Join("\n", body.RootElement.GetProperty("messages").EnumerateArray()
+                .Where(m => m.GetProperty("role").GetString() == "user").Select(m => m.GetProperty("content").ToString()));
+            self.PromptsSeen.GetOrAdd(model!, _ => new()).Enqueue(userText);
             // "tool:<nome>:<argomenti JSON>": al primo giro chiama lo strumento, al secondo risponde "fatto: <risultato>".
             if (model!.StartsWith("tool:"))
             {
