@@ -251,7 +251,7 @@ public static class DaemonEndpoints
 public sealed class DaemonChatClient(DaemonBroker daemons, string owner, string runtime, string? agent = null) : IChatClient
 {
     public async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
-        new(new ChatMessage(ChatRole.Assistant, await daemons.AskAsync(owner, runtime, Prompt(messages), cancellationToken, agent)));
+        new(new ChatMessage(ChatRole.Assistant, ReasoningFilter.Strip(await daemons.AskAsync(owner, runtime, Prompt(messages), cancellationToken, agent))));
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)

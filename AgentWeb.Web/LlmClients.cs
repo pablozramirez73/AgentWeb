@@ -104,7 +104,10 @@ public sealed class LlmClients(IConfiguration config, DaemonBroker daemons)
         return T("llm.answers", p.DefaultModel, text.Length > 80 ? text[..80] + "…" : text.Length == 0 ? T("llm.empty") : text);
     }
 
-    static IChatClient Create(LlmProviderConfig p, string model)
+    // Ogni client esce già filtrato: il ragionamento scritto nel testo (<think>…) non arriva mai a chi lo usa.
+    static IChatClient Create(LlmProviderConfig p, string model) => new ReasoningFilterChatClient(CreateRaw(p, model));
+
+    static IChatClient CreateRaw(LlmProviderConfig p, string model)
     {
         var url = p.Url.Trim().TrimEnd('/');
         var key = string.IsNullOrWhiteSpace(p.ApiKey) ? null : p.ApiKey.Trim();

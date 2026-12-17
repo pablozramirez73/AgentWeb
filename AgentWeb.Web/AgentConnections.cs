@@ -115,6 +115,7 @@ public static class AgentConnections
         };
     }
 
+    // Anche un agente remoto può rimandare il ragionamento nel testo: si toglie come per i modelli locali.
     static string TextOf(IEnumerable<Part>? parts) =>
-        string.Join("", (parts ?? []).Select(p => p.Text).Where(t => !string.IsNullOrEmpty(t)));
+        ReasoningFilter.Strip(string.Join("", (parts ?? []).Select(p => p.Text).Where(t => !string.IsNullOrEmpty(t))));
 }
