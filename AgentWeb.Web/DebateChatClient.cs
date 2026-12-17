@@ -1,32 +1,30 @@
 using System.Runtime.CompilerServices;
-using System.Text;
-using A2A;
 using Microsoft.Extensions.AI;
-
-using AgentWeb.Shared.Agents;
 
 using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Web;
 
-// Orchestra il dibattito in un unico stream: ogni intervento è un messaggio con MessageId e AuthorName propri,
-// così UIAgent lo rende come blocco separato attribuito all'agente giusto.
+// Il dibattito per AG-UI (/api/chat): un unico stream in cui ogni intervento è un messaggio con MessageId e AuthorName propri,
+// così UIAgent lo rende come blocco separato attribuito all'agente giusto. I turni li orchestra DebateWorkflow (group chat MAF).
 // Partecipanti: gli agenti locali abilitati (ognuno col suo provider LLM) + gli agenti A2A remoti abilitati.
 // Niente tool MCP: chiedono sempre l'approvazione di una persona (ToolApprovals) e il dibattito non si ferma ad aspettarla.
 public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, int rounds = 2) : IChatClient
 {
-    sealed record Participant(string Name, string? Prompt, IA2AClient? Remote, IChatClient? Llm = null);
-
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var settings = store.Get();
         var notices = new List<string>();
-        var participants = settings.LocalAgents.Where(a => a.Enabled).Select(a => new Participant(a.Name, a.Prompt, null, llms.For(a))).ToList();
+        var participants = settings.LocalAgents.Where(a => a.Enabled).Select(a => new DebateParticipant(a.Name, a.Prompt, llms.For(a))).ToList();
         foreach (var a in settings.A2AAgents.Where(a => a.Enabled))
         {
-            try { participants.Add(new Participant(a.Name, null, (await AgentConnections.ConnectA2AAsync(a, cancellationToken)).Client)); }
+            try
+            {
+                var remote = (await AgentConnections.ConnectA2AAsync(a, cancellationToken)).Client;
+                participants.Add(new DebateParticipant(a.Name, null, null, (request, ct) => AgentConnections.AskA2AAsync(remote, request, ct)));
+            }
             catch (Exception ex) when (ex is not OperationCanceledException) { notices.Add(T("debate.a2aUnavailable", a.Name, ex.Message)); }
         }
 
@@ -36,44 +34,8 @@ public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, 
             yield return new ChatResponseUpdate { Role = ChatRole.Assistant, AuthorName = "Sistema", FinishReason = ChatFinishReason.Stop };
         }
 
-        var transcript = new StringBuilder();
-        foreach (var m in messages)
-            transcript.AppendLine($"[{m.AuthorName ?? T(m.Role == ChatRole.User ? "field.user" : "field.agent")}]: {m.Text}");
-
-        for (int i = 0; i < rounds * participants.Count; i++)
-        {
-            var p = participants[i % participants.Count];
-            var messageId = Guid.NewGuid().ToString("N");
-            var request = T("debate.prompt", transcript, p.Name);
-            var reply = new StringBuilder();
-
-            if (p.Remote is null)
-            {
-                List<ChatMessage> turn = [new(ChatRole.System, p.Prompt), new(ChatRole.User, request)];
-                await foreach (var update in p.Llm!.GetStreamingResponseAsync(turn, null, cancellationToken))
-                {
-                    // Il ragionamento separato dal provider (Ollama "thinking", Anthropic thinking) diventerebbe un evento
-                    // AG-UI REASONING_* e la pagina del dibattito lo mostrerebbe: non esce dal server.
-                    for (var c = update.Contents.Count - 1; c >= 0; c--)
-                        if (update.Contents[c] is TextReasoningContent) update.Contents.RemoveAt(c);
-                    reply.Append(update.Text);
-                    update.AuthorName = p.Name;
-                    if (update.Role == ChatRole.Assistant) update.MessageId = messageId;
-                    yield return update;
-                }
-            }
-            else
-            {
-                string text;
-                try { text = await AgentConnections.AskA2AAsync(p.Remote, request, cancellationToken); }
-                catch (Exception ex) when (ex is not OperationCanceledException) { text = T("debate.a2aError", ex.Message); }
-                reply.Append(text);
-                yield return Say(p.Name, messageId, text);
-            }
-            // UIAgent (preview) unisce testi consecutivi anche con MessageId diversi: FinishReason chiude il blocco.
-            yield return new ChatResponseUpdate { Role = ChatRole.Assistant, AuthorName = p.Name, MessageId = messageId, FinishReason = ChatFinishReason.Stop };
-            transcript.AppendLine($"[{p.Name}]: {reply}");
-        }
+        await foreach (var update in DebateWorkflow.RunAsync(participants, messages, rounds, cancellationToken))
+            yield return update;
     }
 
     static ChatResponseUpdate Say(string author, string messageId, string text) =>
