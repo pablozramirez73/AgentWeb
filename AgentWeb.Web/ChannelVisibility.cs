@@ -12,6 +12,9 @@ public static class ChannelVisibility
     public static IQueryable<ChannelEntity> Visible(AppDb db, string userName) =>
         db.Channels.Where(c => !c.IsPrivate || db.ChannelMembers.Any(m => m.ChannelId == c.Id && m.UserName == userName));
 
+    // La stessa regola su un canale già letto (ChannelCache): deve restare identica a Visible.
+    public static bool Allows(ChannelInfo channel, string userName) => !channel.IsPrivate || channel.Members.Contains(userName);
+
     public static Task<bool> CanAccessAsync(AppDb db, int channelId, string userName) =>
         Visible(db, userName).AnyAsync(c => c.Id == channelId);
 

@@ -29,6 +29,78 @@ partial class AppDbModelSnapshot : ModelSnapshot
         NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
         NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+        modelBuilder.Entity("AgentWeb.Web.A2AExchangeEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Answer")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("timestamp with time zone");
+
+                b.Property<string>("Caller")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ContextId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Question")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Agent", "Caller", "ContextId", "Id");
+
+                b.ToTable("A2AExchanges");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.A2ASessionEntity", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("ContextId")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("Key")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.Property<string>("TaskId")
+                    .HasColumnType("text");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.HasIndex("Agent", "Key")
+                    .IsUnique();
+
+                b.ToTable("A2ASessions");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.ActionCardEntity", b =>
             {
                 var id = b.Property<long>("Id")

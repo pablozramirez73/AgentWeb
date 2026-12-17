@@ -1,7 +1,8 @@
 /* ==========================================================================
    AgentWeb su iPhone/iPad: aspetto da app di messaggistica nativa.
-   Attivo solo con <html class="ios"> (script in index.html) e, per il markup, con NativeShell.IsIos (AppRoot).
-   Android e sito restano con il sistema "Pastel Pop" di AgentWeb.Shared/wwwroot/app.css.
+   Usato dall'app MAUI su iPhone/iPad e Android: attivo con <html class="ios"> (script in index.html, che su Android
+   aggiunge anche "android") e, per il markup, con NativeShell.UsesMobileLayout (AppRoot).
+   Solo il sito resta su app.css, con il guscio "Carbone" di AgentWeb.Shared/wwwroot/web.css.
    - Tavolozza neutra e calda: carbone caldo nel tema scuro, bianco nel chiaro; testo e icone chiari, niente viola.
    - Elenco canali a tutto schermo con tab bar in basso; la conversazione copre tutto lo schermo,
      con barra in alto (indietro · nome · task · "…") e compositore ancorato sopra la tastiera.

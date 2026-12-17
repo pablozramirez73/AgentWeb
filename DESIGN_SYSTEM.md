@@ -1,4 +1,21 @@
-# AgentWeb — Design System "Pastel Pop & Bubbly Bento"
+# AgentWeb — Design System
+
+Tre aspetti, stessi componenti:
+- **Sito web**: guscio "Carbone" (sotto), in `AgentWeb.Shared/wwwroot/web.css`.
+- **App MAUI (iPhone e Android)**: layout da telefono, in `AgentWeb/wwwroot/ios.css` (sezione in fondo).
+- **Base comune** "Pastel Pop & Bubbly Bento": token e primitivi in `app.css`, descritti qui sotto. Il sito e l'app ne ridefiniscono i token.
+
+## Sito web: guscio "Carbone"
+Cornice quasi nera, superfici grafite, **giallo limone** come accento, dettagli in **monospace** (stato, handle, conteggi, orari). Raggi stretti: riquadri, non pillole (`--pill: 6px` sul sito). Tema scuro e chiaro, dal sistema o da Impostazioni → Aspetto.
+- **Token** (scuro / chiaro): `--chrome` `#141414`/`#F5F4F0` (barra in alto e binario), `--sidebar` `#191919`/`#FAF9F6`, `--bg` `#1E1E1E`/`#FFFFFF`, `--highlight` `#F5C84B`/`#F2C230` con testo `--on-highlight` scuro, `--accent-2` azzurro per i non letti, `--link` per i link (nel chiaro il giallo è solo riempimento).
+- **Barra in alto**: area di lavoro (quadrato giallo + nome), avanti/indietro, ricerca globale ⌘K al centro, attività (campanella), utente.
+- **Binario**: sole icone (nome come `title` e testo per i lettori di schermo); voce attiva = tessera gialla con bordo scuro; impostazioni in fondo.
+- **Elenco** (`.channels`): sezioni Canali e Messaggi diretti con titolo comprimibile, conteggio in monospace, "+" per un nuovo canale; voce attiva gialla.
+- **Conversazione**: intestazione con glifo/avatar a riquadro, nome, meta in monospace e azioni a icone (Task, Memoria e file, Dettagli, tutta larghezza); stato vuoto "Ancora nessun messaggio"; compositore a riquadro (`.composer-box`) con il testo sopra e gli strumenti sotto (immagine, documento, "Come task", invia giallo quando attivo).
+- **Pannello di dettaglio** (`.details`): intestazione con nome e handle, schede Dettagli · Task · Memoria (attiva gialla), card piatte (Notifiche, Agenti, Membri). Aperto in automatico da 1280px (`panel-auto`), con le icone si apre o chiude (`panel-open`/`panel-closed`); tra 768 e 1100px scorre sopra la conversazione, su telefono è un foglio a tutto schermo. `focus-mode` nasconde elenco e pannello.
+- Regole del sito scritte in `web.css` con il prefisso `.shell` (vincono sul CSS isolato dei componenti); l'app MAUI non carica `web.css`.
+
+## Base comune "Pastel Pop & Bubbly Bento"
 
 Interfaccia luminosa, morbida e tutta arrotondata. Le fonti sono:
 - **`AgentWeb.Shared/wwwroot/app.css`**: token e primitivi;
@@ -97,9 +114,9 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 - [ ] Focus visibile (l'anello globale basta, se non lo togli).
 - [ ] A 390px di larghezza nessuno scroll orizzontale.
 
-## App per iPhone (layout "nativo")
-Su iPhone/iPad l'app MAUI ha l'aspetto di un'app di messaggistica nativa; Android e sito restano come sopra.
-- **Quando**: `AppRoot` passa a cascata `NativeShell` (`AgentWeb.Shared/Services/NativeShell.cs`); con `IsIos` le pagine condivise disegnano il markup iOS. Lo script in `AgentWeb/wwwroot/index.html` mette `class="ios"` su `<html>` prima del primo disegno.
+## App per iPhone e Android (layout "nativo")
+Su iPhone/iPad e Android l'app MAUI ha l'aspetto di un'app di messaggistica nativa; il sito usa il guscio "Carbone".
+- **Quando**: `AppRoot` passa a cascata `NativeShell` (`AgentWeb.Shared/Services/NativeShell.cs`); con `UsesMobileLayout` (iOS o Android) le pagine condivise disegnano il markup da telefono. Lo script in `AgentWeb/wwwroot/index.html` mette `class="ios"` (e su Android anche `android`) su `<html>` prima del primo disegno.
 - **Stile**: tutto in `AgentWeb/wwwroot/ios.css`, solo sotto `html.ios`. Ridefinisce i token: carbone caldo (`#231C16`) nel tema scuro, bianco nel chiaro, primario neutro (niente viola), badge corallo.
 - **Struttura**: tab bar in basso (Canali, Messaggi, Attività, Task, Dibattito, Altro); elenco canali a tutto schermo; la conversazione copre lo schermo con barra in alto (indietro · nome · task · menu "…" con Cerca, Memoria e file, Dettagli e impostazioni), messaggi piatti con avatar squircle e compositore in basso (galleria, fotocamera, documento, "Come task", invia).
 - **Task**: testata pesca a tutta larghezza (`--ios-band`) con titolo, conteggio e "+"; barra Miei/Tutti · cerca · "…" (ordinamento); filtri a pillola scorrevoli che si aprono come foglio in basso; elenco a sezioni "Assegnati a te", "Creati da te" (e "Altri" con Tutti) con righe `#id titolo` e sotto canale · assegnatario · stato · quando. Il dettaglio si apre come foglio dal basso. Niente board su iPhone.

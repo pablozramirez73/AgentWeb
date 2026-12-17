@@ -1,4 +1,3 @@
-using Microsoft.AspNetCore.Components; // AddAutoPause (pacchetto Microsoft.AspNetCore.Components.Server.AutoPause)
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Services;
 using AgentWeb.Shared.Workspace;
@@ -42,9 +41,9 @@ if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOIN
         .WithLogging()
         .UseOtlpExporter();
 
+// Interattività solo WebAssembly (AgentWeb.Web.Client): il server fa prerender e risponde a /api e /hubs, niente circuiti.
 builder.Services.AddRazorComponents()
-    .AddInteractiveServerComponents()
-    .AddInteractiveWebAssemblyComponents(); // pagine nel browser (AgentWeb.Web.Client), es. il dibattito
+    .AddInteractiveWebAssemblyComponents();
 // SignalR: JSON (browser WebAssembly) e MessagePack binario, più compatto, per i client .NET nativi (app iOS/Android).
 var signalR = builder.Services.AddSignalR().AddMessagePackProtocol();
 // Più repliche dietro un load balancer: con "Redis" configurato gli eventi SignalR arrivano ai client di ogni replica.
@@ -92,7 +91,8 @@ builder.Services.AddA2AExposure(); // agenti con protocollo A2A su /a2a/<nome>
 builder.Services.ConfigureApplicationCookie(SessionValidation.ForCookie);
 builder.Services.Configure<Microsoft.AspNetCore.Authentication.BearerToken.BearerTokenOptions>(IdentityConstants.BearerScheme, SessionValidation.ForBearer);
 builder.Services.Configure<SecurityStampValidatorOptions>(SessionEndpoints.KeepSessionClaimOnCookieRefresh);
-builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider, SessionRevalidatingAuthStateProvider>();
+// Utente del prerender (servizi Local*). Le sessioni revocate le chiudono cookie (ogni richiesta /api) e SessionConnections (SignalR).
+builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider, Microsoft.AspNetCore.Components.Server.ServerAuthenticationStateProvider>();
 
 // Rate limit su login, refresh e registrazione, per IP (oltre al lockout per account di Identity).
 var authPerMinute = builder.Configuration.GetValue("Auth:RateLimitPerMinute", 10);
@@ -126,12 +126,17 @@ builder.Services.AddScoped<IChatClient>(sp => new DebateChatClient(sp.GetRequire
 // Workspace: canali, messaggi, task, eventi in tempo reale e worker degli agenti.
 builder.Services.AddSingleton<WorkspaceBus>();
 builder.Services.AddSingleton<AgentQueue>();
+builder.Services.AddSingleton<AgentLimits>(); // tempo massimo e budget di token di ogni lavoro (scheda dell'agente o Agents:*)
 builder.Services.AddSingleton<AgentActivity>();
 builder.Services.AddSingleton<AgentStops>(); // pulsante "Ferma" dei lavori in corso
+builder.Services.AddSingleton<ChannelCache>(); // canali, membri, agenti e ultimi messaggi in memoria (vedi ChannelCache)
 builder.Services.AddSingleton<WorkspaceStore>();
 builder.Services.AddSingleton<AgentSessionStore>(); // sessione degli agenti per canale (SessionHistory)
 builder.Services.AddSingleton<WorkflowCheckpointStore>(); // checkpoint dei workflow MAF su Postgres (ripresa dopo un riavvio)
 builder.Services.AddSingleton<TaskWorkflowRunner>(); // i task degli agenti come workflow MAF (piano, sotto-compiti in parallelo, composizione)
+builder.Services.AddSingleton<A2APeers>(); // agenti A2A remoti: card, conversazioni, task da continuare
+builder.Services.AddSingleton<WorkflowRuns>(); // stato dei workflow dei task per la pagina Orchestrazioni (in memoria, per replica)
+builder.Services.AddSingleton<AuditTeam>(); // audit del codice: tre revisori in parallelo e un coordinatore, come workflow di un task
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddHostedService<AgentWorker>();
 builder.Services.AddSingleton<PushSender>();
@@ -202,10 +207,6 @@ app.MapGet("/language", () => AgentWeb.Shared.Lang.Code).AllowAnonymous(); // br
 app.MapGet("/healthz", async (AppDb db, CancellationToken ct) => await db.Database.CanConnectAsync(ct) ? Results.Ok("ok") : Results.StatusCode(503)).AllowAnonymous();
 
 app.MapRazorComponents<App>()
-    .AddInteractiveServerRenderMode()
-    // Pagine Blazor Server (es. Agenti): con la scheda nascosta da 60 s il circuito va in pausa e libera connessione e memoria;
-    // tornando sulla scheda riprende dallo stato salvato nel browser.
-    .WithBrowserOptions(o => o.AddAutoPause(p => p.HiddenDelay = TimeSpan.FromSeconds(60)))
     .AddInteractiveWebAssemblyRenderMode()
     .AddAdditionalAssemblies(typeof(AgentWeb.Shared._Imports).Assembly, typeof(AgentWeb.Web.Client._Imports).Assembly)
     .RequireAuthorization(new AuthorizeAttribute { AuthenticationSchemes = IdentityConstants.ApplicationScheme }); // senza login -> /login

@@ -115,6 +115,11 @@ public sealed record NewChannelRequest(string Name, bool IsPrivate = false);
 
 // Implementato in-process dal server web e via HTTP + SignalR dall'app MAUI e dal browser (WebAssembly).
 // Visibilità: un canale privato esiste solo per i suoi membri (chi non lo vede riceve 404, non 403).
+public static class ChannelPaging
+{
+    public const int ConversationPage = 5; // la pagina Canali apre sulle ultime 5 conversazioni; "Messaggi precedenti" ne carica altre 5
+}
+
 public interface IWorkspaceClient
 {
     event Action<WorkspaceEvent>? Changed;
@@ -139,12 +144,16 @@ public interface IWorkspaceClient
     Task<List<string>> GetMembersAsync(int channelId);
     Task AddMemberAsync(int channelId, string userName);
     Task<List<MessageDto>> GetMessagesAsync(int channelId);
+    // Pagina Canali: le ultime ConversationPage conversazioni (radici fuori dai thread + risposte), prima di `before` se dato.
+    Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null);
     Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId);
     Task SendMessageAsync(int channelId, string text, long? parentId = null); // parentId: risposta nel thread di quel messaggio
     Task MarkReadAsync(int channelId, long lastId); // il cursore avanza soltanto
     Task<List<SearchHitDto>> SearchAsync(string query);
     Task<string> WhoAmIAsync(); // utente corrente (per riconoscere le proprie @menzioni)
     Task<ActivityDto> GetActivityAsync(); // cosa stanno facendo gli agenti, solo nei canali visibili
+    Task<List<WorkflowRunDto>> GetWorkflowsAsync(); // workflow MAF dei task in corso e recenti, solo nei canali visibili
+    Task<AuditRunDto> StartAuditAsync(StartAuditRequest request); // crea se mancano i revisori e avvia l'audit come task
     Task<StatsDto> GetStatsAsync(int days); // token, errori e lavori degli ultimi giorni, solo nei canali visibili
     Task<AgentLogDto> GetAgentLogAsync(string agent, int days); // lavori e messaggi di un agente, solo nei canali visibili
     Task<List<FeedItemDto>> GetFeedAsync(); // inbox della pagina Attività, più recenti per primi

@@ -1,5 +1,5 @@
 @page "/settings"
-@rendermode InteractiveServer
+@rendermode InteractiveWebAssembly
 @inject IAgentSettingsService Store
 @inject IUserAdminService Admin
 
@@ -31,11 +31,38 @@ else
                     <div class="form-text">@T("agents.name.help")</div></div>
                 <div class="col-md-8"><label class="form-label">@T("agents.purpose")</label>
                     <textarea class="form-control" rows="3" @bind="l.Prompt" placeholder="@T("agents.purpose.placeholder")"></textarea></div>
+                @if (l.Protocol == AgentProtocols.A2A)
+                {
+                    <div class="col-md-8"><label class="form-label">@T("agents.publicDescription")</label>
+                        <textarea class="form-control" rows="2" @bind="l.PublicDescription" placeholder="@T("agents.publicDescription.placeholder")"></textarea>
+                        <div class="form-text">@T("agents.publicDescription.help")</div></div>
+                    <div class="col-md-8"><label class="form-label">@T("agents.publicSkills")</label>
+                        <input class="form-control" value="@string.Join(", ", l.PublicSkills)" placeholder="@T("agents.publicSkills.placeholder")"
+                               @onchange="e => SetSkills(l, e.Value)" />
+                        <div class="form-text">@T("agents.publicSkills.help")</div></div>
+                }
                 <div class="col-md-4"><label class="form-label">@T("agents.protocol")</label>
                     <select class="form-select" @bind="l.Protocol">
                         @foreach (var p in AgentProtocols.All) { <option value="@p.Value">@p.Label</option> }
                     </select>
                     <div class="form-text">@AgentProtocols.All.First(p => p.Value == l.Protocol).Help</div></div>
+            </div>
+
+            <h6 class="mt-3 mb-1">@T("agents.limits")</h6>
+            <div class="form-text mb-2">@T("agents.limits.help")</div>
+            <div class="row g-2">
+                <div class="col-sm-6 col-md-3"><label class="form-label">@T("agents.timeoutMinutes")</label>
+                    <input type="number" class="form-control" min="0" max="@AgentSettings.MaxTimeoutMinutes" step="1" @bind="l.TimeoutMinutes" /></div>
+                <div class="col-sm-6 col-md-3"><label class="form-label">@T("agents.tokenBudget")</label>
+                    @if (l.DaemonOwner is null)
+                    {
+                        <input type="number" class="form-control" min="0" step="1000" @bind="l.TokenBudget" />
+                    }
+                    else
+                    {
+                        <input type="text" class="form-control" value="—" disabled title="@T("agents.tokenBudget.daemon")" />
+                        <div class="form-text">@T("agents.tokenBudget.daemon")</div>
+                    }</div>
             </div>
 
             <h6 class="mt-3 mb-2">@T("agents.tools")</h6>
@@ -185,6 +212,10 @@ else
 </SettingsShell>
 
 @code {
+    // Competenze pubbliche scritte separate da virgole.
+    static void SetSkills(LocalAgentConfig agent, object? value) =>
+        agent.PublicSkills = ((string?)value ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).ToList();
+
     private AgentSettings settings = new();
     private readonly Dictionary<object, (bool Ok, string Text)> results = [];
     private List<string> errors = [];

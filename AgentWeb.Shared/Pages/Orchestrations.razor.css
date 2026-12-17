@@ -1,0 +1,57 @@
+/* Orchestrazioni: workflow MAF dei task e avvio di lavori orchestrati e audit. Solo token (DESIGN_SYSTEM.md). */
+.orch-page { display: flex; flex-direction: column; gap: .9rem; }
+.orch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
+.orch-head h2 { font-family: var(--font-display); font-size: 1.35rem; font-weight: 700; margin: 0; }
+.seg { display: inline-flex; padding: 4px; gap: 2px; border-radius: var(--pill); background: var(--surface-2); }
+.seg button { border: 0; background: transparent; color: var(--muted); font-weight: 600; padding: .38rem .9rem; border-radius: var(--pill);
+    transition: transform .35s var(--spring); }
+.seg button:active { transform: scale(.95); }
+.seg button.on { background: var(--ink); color: var(--ink-contrast); }
+
+.muted { color: var(--muted); }
+.mono { font-family: var(--mono); font-size: .8rem; }
+
+.orch-empty { padding: 2rem 1.25rem; text-align: center; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-xl); }
+.orch-empty p { margin: 0 0 .35rem; }
+
+/* Pallini degli stati */
+.sq { width: .7rem; height: .7rem; border-radius: var(--pill); flex: 0 0 auto; display: inline-block; }
+.st-running { background: var(--sky); }
+.st-waiting { border: 1.5px dashed var(--peach); }
+.st-done { background: var(--mint); }
+.st-failed { background: var(--danger); }
+.st-stopped { background: color-mix(in srgb, var(--muted) 55%, var(--surface)); }
+
+/* Workflow */
+.wf-list { display: flex; flex-direction: column; gap: .8rem; }
+.wf { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); padding: 1rem 1.1rem; min-width: 0;
+    display: flex; flex-direction: column; gap: .55rem; }
+.wf-head { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.wf-title { font-weight: 700; overflow-wrap: anywhere; }
+.phases { list-style: none; margin: 0; padding: 0; display: flex; gap: 3px; }
+.phase { flex: 1; text-align: center; font-size: .78rem; font-weight: 600; padding: .25rem .3rem; border-radius: var(--pill);
+    background: var(--surface-3); color: var(--muted); }
+.phase.done { background: var(--mint); color: var(--ink); }
+.phase.on { background: var(--sky); color: var(--ink); }
+.phase.halted { background: var(--danger); color: var(--ink-contrast); }
+.subtasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.subtask { display: flex; align-items: flex-start; gap: .6rem; padding: .5rem 0; border-top: 1px solid var(--border); }
+.subtask:first-child { border-top: 0; }
+.subtask > .sq { margin-top: .45rem; }
+.subtask-body { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: .92rem; }
+.subtask-answer summary { cursor: pointer; color: var(--muted); font-size: .82rem; }
+.answer-text { margin: .3rem 0 0; white-space: pre-wrap; font-size: .88rem; }
+.wf-error { margin: 0; color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Avvio */
+.start-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: .8rem; }
+.start-card { display: flex; flex-direction: column; gap: .4rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    box-shadow: var(--shadow); padding: 1rem 1.1rem; min-width: 0; }
+.start-card h3 { font-size: 1.05rem; font-weight: 750; letter-spacing: -.02em; margin: 0; }
+.start-card p { margin: 0 0 .3rem; }
+.start-card .form-label { margin: .3rem 0 0; font-size: .85rem; font-weight: 600; }
+.start-foot { margin-top: .5rem; display: flex; justify-content: flex-end; }
+
+@media (max-width: 600px) {
+    .phase { font-size: .7rem; padding: .2rem; }
+}

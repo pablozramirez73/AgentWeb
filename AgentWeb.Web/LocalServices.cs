@@ -12,9 +12,10 @@ using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Web;
 
-// Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender e InteractiveServer).
+// Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender delle pagine WebAssembly).
 // Gli eventi passano dallo stesso filtro dell'hub: canale osservato + ChannelVisibility.
-public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, AgentStops stops) : IWorkspaceClient, IDisposable
+public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, AgentStops stops,
+    WorkflowRuns workflows, AuditTeam audits) : IWorkspaceClient, IDisposable
 {
     bool started;
     int? watched;
@@ -70,12 +71,17 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public async Task<List<string>> GetMembersAsync(int channelId) => await store.GetMembersAsync(channelId, await UserAsync());
     public async Task AddMemberAsync(int channelId, string userName) => await store.AddMemberAsync(channelId, await UserAsync(), userName);
     public async Task<List<MessageDto>> GetMessagesAsync(int channelId) => await store.GetMessagesAsync(channelId, await UserAsync());
+    public async Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null) =>
+        await store.GetConversationsAsync(channelId, await UserAsync(), ChannelPaging.ConversationPage, before);
     public async Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId) => await store.GetMessagesSinceAsync(channelId, await UserAsync(), afterId);
     public async Task SendMessageAsync(int channelId, string text, long? parentId = null) => await store.PostUserMessageAsync(channelId, await UserAsync(), text, parentId: parentId);
     public async Task MarkReadAsync(int channelId, long lastId) => await store.MarkReadAsync(channelId, await UserAsync(), lastId);
     public async Task<List<SearchHitDto>> SearchAsync(string query) => await store.SearchAsync(await UserAsync(), query);
     public Task<string> WhoAmIAsync() => UserAsync();
     public async Task<ActivityDto> GetActivityAsync() => await store.GetActivityAsync(await UserAsync(), activity);
+    public async Task<List<WorkflowRunDto>> GetWorkflowsAsync() => await store.GetWorkflowsAsync(await UserAsync(), workflows);
+    public async Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) =>
+        await audits.StartAsync(request.ChannelId, await UserAsync(), (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole), request.Target);
     public async Task<StatsDto> GetStatsAsync(int days) => await store.GetStatsAsync(await UserAsync(), days);
     public async Task<AgentLogDto> GetAgentLogAsync(string agent, int days) => await store.GetAgentLogAsync(await UserAsync(), agent, days);
     public async Task<List<FeedItemDto>> GetFeedAsync() => await store.GetFeedAsync(await UserAsync());

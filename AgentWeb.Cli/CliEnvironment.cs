@@ -15,7 +15,13 @@ public sealed class CliEnvironment
     public string? DefaultServer { get; init; }
     public CancellationToken Cancel { get; init; } // Ctrl+C / SIGTERM: ferma il daemon e i suoi processi
     public TimeSpan DaemonHeartbeat { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan DaemonTimeout { get; init; } = Daemon.DefaultTimeout; // durata massima di un runtime; --timeout la cambia
+    public TimeSpan DaemonRetry { get; init; } = TimeSpan.FromSeconds(2); // prima attesa prima di ritentare l'invio di un risultato (poi raddoppia)
     public string ExecutablePath { get; init; } = Environment.ProcessPath ?? "agentweb";
+    // Impostato da CliApp.RunAsync con le opzioni --log-*; nei test, se non serve, resta muto.
+    public CliLog Log { get; set; } = CliLog.Null;
+    // Variabili d'ambiente lette dal log (nei test si sostituiscono): AGENTWEB_LOG_LEVEL, AGENTWEB_LOG_FILE, AGENTWEB_LOG_FORMAT.
+    public Func<string, string?> GetEnv { get; init; } = Environment.GetEnvironmentVariable;
 
     public static CliEnvironment FromConsole() => new()
     {

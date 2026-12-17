@@ -39,6 +39,7 @@ dotnet build AgentWeb/AgentWeb.csproj -f net11.0-ios -c Release \
 - `AgentWebServer` (default `http://localhost:5294/`) è compilato nell'app come `AssemblyMetadata`.
 - Opzionali: `-p:ApnsPush=true` (richiede account Apple a pagamento), `-p:CoreClr=true` (CoreCLR al posto di Mono, sperimentale).
 - Simulatore e device si comportano diversamente (push, camera, permessi): verifica sul device quando conta.
+- Script e skill: `iphone_build.sh` (skill `ios-build`), `android_build.sh` (skill `android-build`).
 
 ## Server MCP
 

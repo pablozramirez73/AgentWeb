@@ -1,0 +1,270 @@
+@page "/orchestrations"
+@rendermode InteractiveWebAssembly
+@implements IDisposable
+@inject IWorkspaceClient Ws
+
+<PageTitle>@T("nav.orchestrations") · AgentWeb</PageTitle>
+
+@* Orchestrazioni: i task degli agenti come workflow MAF (piano → sotto-compiti in parallelo → composizione), in corso e recenti,
+   e l'avvio di un lavoro orchestrato o di un audit del codice. Solo i canali che vedi. *@
+<div class="orch-page">
+    <header class="orch-head">
+        <h2>@T("nav.orchestrations")</h2>
+        <div class="seg" role="tablist" aria-label="@T("nav.orchestrations")">
+            @foreach (var (id, key) in Tabs)
+            {
+                <button role="tab" aria-selected="@(tab == id ? "true" : "false")" class="@(tab == id ? "on" : "")" @onclick="() => SelectAsync(id)">@T(key)</button>
+            }
+        </div>
+    </header>
+
+    @if ((error ?? loadError) is { } shownError) { <div class="alert alert-danger py-2" role="alert">@shownError</div> }
+    @if (notice is not null) { <div class="alert alert-success py-2" role="status">@notice</div> }
+
+    @if (loading) { <p class="text-muted">@T("common.loading")</p> }
+    else if (tab == "workflows") { @Workflows() }
+    else { @Start() }
+</div>
+
+@code {
+    static readonly (string Id, string Key)[] Tabs = [("workflows", "orch.workflows"), ("start", "orch.start")];
+    const int MaxDescription = 4000; // come la descrizione di un task
+
+    string tab = "workflows";
+    bool loading = true, busy;
+    string? error, loadError, notice; // error: dell'ultima azione; loadError: dell'ultimo caricamento
+    List<WorkflowRunDto> runs = [];
+    List<ChannelDto> channels = [];
+    List<string> channelAgents = [];
+    readonly CancellationTokenSource stop = new();
+
+    // Lavoro orchestrato: un task assegnato a un agente che coordina (il workflow sceglie i sotto-compiti).
+    int jobChannel;
+    string jobAgent = "", jobTitle = "", jobDescription = "";
+    // Audit del codice: canale e bersaglio.
+    int auditChannel;
+    string auditTarget = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        loading = false;
+        if (!OperatingSystem.IsBrowser() && !OperatingSystem.IsIOS() && !OperatingSystem.IsAndroid()) return; // prerender: niente timer
+        _ = RefreshLoopAsync();
+    }
+
+    // Lo stato dei workflow non arriva come evento: si rilegge ogni 5 s finché la scheda è aperta (non mentre si compila l'avvio).
+    async Task RefreshLoopAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stop.Token))
+            {
+                if (tab != "workflows" || busy) continue;
+                await LoadAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    async Task SelectAsync(string id)
+    {
+        tab = id;
+        notice = error = null;
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        try
+        {
+            if (tab == "workflows") runs = await Ws.GetWorkflowsAsync();
+            else
+            {
+                channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
+                if (jobChannel == 0) jobChannel = channels.FirstOrDefault()?.Id ?? 0;
+                if (auditChannel == 0) auditChannel = channels.FirstOrDefault()?.Id ?? 0;
+                await LoadAgentsAsync();
+            }
+            loadError = null;
+        }
+        catch (Exception ex) { loadError = ex.GetBaseException().Message; }
+    }
+
+    async Task LoadAgentsAsync()
+    {
+        channelAgents = jobChannel == 0 ? [] : (await Ws.GetChannelAgentsAsync(jobChannel)).Agents;
+        if (!channelAgents.Contains(jobAgent)) jobAgent = channelAgents.FirstOrDefault() ?? "";
+    }
+
+    async Task JobChannelChangedAsync(ChangeEventArgs e)
+    {
+        jobChannel = int.TryParse(e.Value?.ToString(), out var id) ? id : 0;
+        try { await LoadAgentsAsync(); error = null; }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+    }
+
+    // ---------- Workflow ----------
+
+    RenderFragment Workflows() => __builder =>
+    {
+        if (runs.Count == 0)
+        {
+            <div class="orch-empty"><p>@T("orch.noWorkflows")</p><p class="text-muted">@T("orch.noWorkflows.help")</p></div>
+            return;
+        }
+        <div class="wf-list">
+            @foreach (var r in runs) { @WorkflowCard(r) }
+        </div>
+    };
+
+    RenderFragment WorkflowCard(WorkflowRunDto r) =>
+        @<article class="wf" @key="r.TaskId">
+            <header class="wf-head">
+                <span class="sq st-@r.Status" aria-hidden="true"></span>
+                <strong class="wf-title">@r.Title</strong>
+                <span class="mono muted">#@r.TaskId · #@r.ChannelName · @r.Coordinator · @T("orch.status." + r.Status)</span>
+                <a class="btn btn-outline-secondary btn-sm ms-auto" href="channels/@r.ChannelId">@T("tasks.openChannel")</a>
+            </header>
+            <ol class="phases" aria-label="@T("orch.phases")">
+                @foreach (var p in Phases)
+                {
+                    <li class="phase @PhaseClass(r, p)">@T("orch.phase." + p)</li>
+                }
+            </ol>
+            @if (r.Resumed) { <p class="muted small mb-1">@T("orch.resumed")</p> }
+            @if (r.Subtasks.Count > 0)
+            {
+                <ul class="subtasks">
+                    @foreach (var s in r.Subtasks)
+                    {
+                        <li class="subtask">
+                            <span class="sq @(s.Done ? "st-done" : r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting ? "st-running" : "st-stopped")" aria-hidden="true"></span>
+                            <div class="subtask-body">
+                                <div><strong>@s.Agent</strong> <span class="muted">@s.Question</span></div>
+                                @if (s.Answer is { } answer)
+                                {
+                                    <details class="subtask-answer"><summary>@T("orch.answer")</summary><p class="answer-text">@answer</p></details>
+                                }
+                            </div>
+                        </li>
+                    }
+                </ul>
+            }
+            @if (r.Error is { } err) { <p class="wf-error">@err</p> }
+            <p class="mono muted mb-0">@Time(r)</p>
+        </article>;
+
+    static readonly string[] Phases = [WorkflowPhases.Plan, WorkflowPhases.Subtasks, WorkflowPhases.Compose, WorkflowPhases.Done];
+
+    // Fase corrente evidenziata (anche in attesa di una card), quelle prima fatte; a workflow fallito o fermato la fase in cui si è fermato è segnata.
+    static string PhaseClass(WorkflowRunDto r, string phase)
+    {
+        var at = Array.IndexOf(Phases, r.Phase);
+        var i = Array.IndexOf(Phases, phase);
+        if (i < at || r.Phase == WorkflowPhases.Done) return "done";
+        if (i > at) return "";
+        return r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting ? "on" : "halted";
+    }
+
+    static string Time(WorkflowRunDto r)
+    {
+        var start = r.StartedAt.ToLocalTime().ToString("dd/MM HH:mm");
+        if (r.FinishedAt is not { } end) return start;
+        var seconds = (int)Math.Max(0, (end - r.StartedAt).TotalSeconds);
+        return $"{start} · {seconds / 60}m {seconds % 60:00}s";
+    }
+
+    // ---------- Avvio ----------
+
+    RenderFragment Start() => __builder =>
+    {
+        if (channels.Count == 0)
+        {
+            <div class="orch-empty"><p>@T("orch.noChannels")</p></div>
+            return;
+        }
+        <div class="start-grid">
+            <article class="start-card">
+                <h3>@T("orch.job.title")</h3>
+                <p class="muted">@T("orch.job.help")</p>
+                <label class="form-label" for="job-channel">@T("audit.channel")</label>
+                <select id="job-channel" class="form-select" value="@jobChannel" @onchange="JobChannelChangedAsync">
+                    @foreach (var c in channels) { <option value="@c.Id">#@c.Name</option> }
+                </select>
+                <label class="form-label" for="job-agent">@T("orch.job.agent")</label>
+                @if (channelAgents.Count == 0) { <p class="muted small mb-0">@T("orch.job.noAgents")</p> }
+                else
+                {
+                    <select id="job-agent" class="form-select" @bind="jobAgent">
+                        @foreach (var a in channelAgents) { <option value="@a">@a</option> }
+                    </select>
+                }
+                <label class="form-label" for="job-title">@T("field.title")</label>
+                <input id="job-title" class="form-control" maxlength="200" @bind="jobTitle" />
+                <label class="form-label" for="job-description">@T("field.description")</label>
+                <textarea id="job-description" class="form-control" rows="4" maxlength="@MaxDescription" @bind="jobDescription"></textarea>
+                <div class="start-foot">
+                    <button class="btn btn-primary btn-sm" disabled="@(busy || channelAgents.Count == 0)" @onclick="StartJobAsync">@T("orch.job.start")</button>
+                </div>
+            </article>
+
+            <article class="start-card">
+                <h3>@T("audit.title")</h3>
+                <p class="muted">@T("audit.help")</p>
+                <label class="form-label" for="audit-channel">@T("audit.channel")</label>
+                <select id="audit-channel" class="form-select" @bind="auditChannel">
+                    @foreach (var c in channels) { <option value="@c.Id">#@c.Name</option> }
+                </select>
+                <label class="form-label" for="audit-target">@T("audit.target")</label>
+                <textarea id="audit-target" class="form-control" rows="4" maxlength="3800" @bind="auditTarget" placeholder="@T("audit.target.placeholder")"></textarea>
+                <div class="start-foot">
+                    <button class="btn btn-primary btn-sm" disabled="@busy" @onclick="StartAuditAsync">@T("audit.start")</button>
+                </div>
+            </article>
+        </div>
+    };
+
+    async Task StartJobAsync()
+    {
+        notice = error = null;
+        if (jobTitle.Trim().Length == 0) { error = T("orch.job.titleRequired"); return; }
+        busy = true;
+        try
+        {
+            var task = await Ws.CreateTaskAsync(jobChannel, new NewTaskRequest(jobTitle.Trim(), jobDescription.Trim(), jobAgent));
+            notice = T("orch.job.started", task.Id, jobAgent);
+            jobTitle = jobDescription = "";
+            await SelectAsync("workflows");
+            notice = T("orch.job.started", task.Id, jobAgent);
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    // Avvia l'audit: il server crea (se mancano) i tre revisori e il coordinatore e crea il task del coordinatore.
+    async Task StartAuditAsync()
+    {
+        notice = error = null;
+        if (auditChannel == 0) { error = T("audit.channelRequired"); return; }
+        if (auditTarget.Trim().Length == 0) { error = T("audit.targetRequired"); return; }
+        busy = true;
+        try
+        {
+            var run = await Ws.StartAuditAsync(new StartAuditRequest(auditChannel, auditTarget.Trim()));
+            auditTarget = "";
+            await SelectAsync("workflows");
+            notice = T("audit.started", run.TaskId, string.Join(", ", run.Agents));
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+
+    public void Dispose()
+    {
+        stop.Cancel();
+        stop.Dispose();
+    }
+}

@@ -67,6 +67,9 @@ public static class AgentApi
         ws.MapPost("/channels/{id:int}/agents/{agent}/stop", async (int id, string agent, AgentStops stops, ClaimsPrincipal u) =>
             await stops.StopAsync(id, agent, User(u)) ? Results.NoContent() : Results.Problem(T("agent.nothingToStop", agent), statusCode: 409));
         ws.MapGet("/channels/{id:int}/messages", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetMessagesAsync(id, User(u)));
+        // Pagina Canali: ultime `roots` conversazioni con le risposte (1–50, default 5); before = radice più vecchia già mostrata.
+        ws.MapGet("/channels/{id:int}/conversations", (int id, int? roots, long? before, WorkspaceStore s, ClaimsPrincipal u) =>
+            s.GetConversationsAsync(id, User(u), roots ?? ChannelPaging.ConversationPage, before));
         ws.MapGet("/channels/{id:int}/messages/since/{afterId:long}", (int id, long afterId, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetMessagesSinceAsync(id, User(u), afterId));
         ws.MapPost("/channels/{id:int}/messages", async (int id, NewMessageRequest b, WorkspaceStore s, ClaimsPrincipal u) =>
@@ -88,6 +91,10 @@ public static class AgentApi
         });
         ws.MapGet("/feed", (WorkspaceStore s, ClaimsPrincipal u) => s.GetFeedAsync(User(u)));
         ws.MapGet("/activity", (WorkspaceStore s, AgentActivity a, ClaimsPrincipal u) => s.GetActivityAsync(User(u), a));
+        ws.MapGet("/workflows", (WorkspaceStore s, WorkflowRuns r, ClaimsPrincipal u) => s.GetWorkflowsAsync(User(u), r));
+        // Audit: crea gli agenti revisori se mancano (solo un admin), li mette nel canale e crea il task del coordinatore.
+        ws.MapPost("/audits", (StartAuditRequest b, AuditTeam team, ClaimsPrincipal u, CancellationToken ct) =>
+            team.StartAsync(b.ChannelId, User(u), u.IsInRole(AccountEndpoints.AdminRole), b.Target, ct));
         ws.MapGet("/stats", (int? days, WorkspaceStore s, ClaimsPrincipal u) => s.GetStatsAsync(User(u), days ?? 30));
         ws.MapGet("/agents/{agent}/log", (string agent, int? days, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetAgentLogAsync(User(u), agent, days ?? 7));

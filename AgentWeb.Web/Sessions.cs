@@ -5,7 +5,6 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.BearerToken;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Components.Authorization;
-using Microsoft.AspNetCore.Components.Server;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Identity.Data;
 using Microsoft.AspNetCore.SignalR;
@@ -197,20 +196,6 @@ public sealed class SessionConnections
         lock (gate)
             if (!bySession.Remove(sid, out set)) return;
         foreach (var ctx in set.Values) ctx.Abort();
-    }
-}
-
-// Circuiti Blazor Server (pagine InteractiveServer): ricontrolla la sessione ogni 10 s e li sgancia se revocata.
-public sealed class SessionRevalidatingAuthStateProvider(ILoggerFactory logger, IServiceScopeFactory scopes)
-    : RevalidatingServerAuthenticationStateProvider(logger)
-{
-    protected override TimeSpan RevalidationInterval => TimeSpan.FromSeconds(10);
-
-    protected override async Task<bool> ValidateAuthenticationStateAsync(AuthenticationState state, CancellationToken ct)
-    {
-        await using var scope = scopes.CreateAsyncScope();
-        var user = state.User;
-        return await scope.ServiceProvider.GetRequiredService<SessionStore>().IsActiveAsync(user.FindFirstValue(SessionStore.Claim), user.Identity?.Name);
     }
 }
 
