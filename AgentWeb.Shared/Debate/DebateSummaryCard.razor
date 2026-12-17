@@ -1,0 +1,36 @@
+@namespace AgentWeb.Shared.Debate
+@using System.Globalization
+@* UI generativa: il server manda un ACTIVITY_SNAPSHOT "agentweb.debate.summary" e la pagina lo rende con questo componente. *@
+<div class="debate-summary">
+    <strong>@T("debate.summary.title")</strong>
+    @if (Summary is null)
+    {
+        <p class="debate-summary-meta">@T("debate.summary.unavailable")</p>
+    }
+    else
+    {
+        <p class="debate-summary-meta">@T("debate.summary.meta", Summary.Turns, Summary.Rounds, Seconds)</p>
+        <ul>
+            @foreach (var p in Summary.Participants)
+            {
+                <li @key="p.Name">
+                    <span class="debate-summary-name">@p.Name</span>
+                    <span class="debate-summary-bar" aria-hidden="true"><i style="width: @Share(p).ToString("0.#", CultureInfo.InvariantCulture)%"></i></span>
+                    <span class="debate-summary-meta">@T("debate.summary.row", p.Words, p.Turns)</span>
+                </li>
+            }
+        </ul>
+    }
+</div>
+
+@code {
+    [Parameter] public DebateSummary? Summary { get; set; }
+
+    string Seconds => (Summary!.DurationMs / 1000.0).ToString("0.#", CultureInfo.CurrentCulture);
+
+    double Share(DebateSpeaker p)
+    {
+        var max = Summary!.Participants.Count == 0 ? 0 : Summary.Participants.Max(x => x.Words);
+        return max <= 0 ? 0 : 100.0 * p.Words / max;
+    }
+}

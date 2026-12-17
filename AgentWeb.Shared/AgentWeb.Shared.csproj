@@ -19,6 +19,8 @@
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" Version="11.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.0" />
     <PackageReference Include="Microsoft.AspNetCore.Components.AI" Version="0.1.0-preview.1.26466.103" />
+    <!-- Eventi AG-UI di stato e attività (STATE_*, ACTIVITY_*) letti dalla pagina del dibattito: stessa versione di AGUI.Client. -->
+    <PackageReference Include="AGUI.Abstractions" Version="1.0.1" />
   </ItemGroup>
 
 </Project>

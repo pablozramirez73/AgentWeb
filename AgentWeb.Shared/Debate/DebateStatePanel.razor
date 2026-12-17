@@ -1,0 +1,44 @@
+@namespace AgentWeb.Shared.Debate
+@using System.Globalization
+@* Stato condiviso del dibattito (AG-UI STATE_SNAPSHOT/STATE_DELTA): turno, giro e chi sta parlando. *@
+<section class="debate-state" aria-live="polite" aria-label="@T("debate.state.label")">
+    <div class="debate-state-head">
+        <span class="badge @(State.Status == DebateStatus.Done ? "bg-success" : "bg-info")">
+            @T(State.Status == DebateStatus.Done ? "debate.state.done" : "debate.state.running")
+        </span>
+        <span class="debate-state-meta">@T("debate.state.round", State.Round, State.Rounds)</span>
+        <span class="debate-state-meta">@T("debate.state.turn", Spoken, State.TotalTurns)</span>
+    </div>
+    <div class="debate-progress" role="progressbar" aria-valuemin="0" aria-valuemax="@State.TotalTurns" aria-valuenow="@Spoken">
+        <i style="width: @Percent.ToString("0.#", CultureInfo.InvariantCulture)%"></i>
+    </div>
+    <ul class="debate-speakers">
+        @foreach (var p in State.Participants)
+        {
+            var speaking = p.Status == DebateSpeakerStatus.Speaking && State.Status != DebateStatus.Done;
+            <li class="@(speaking ? "speaking" : null)" @key="p.Name">
+                <span class="avatar avatar-agent" aria-hidden="true">@Initial(p.Name)</span>
+                <span class="debate-speaker-name">@p.Name</span>
+                <span class="badge bg-secondary">@(p.Kind == DebateSpeakerKind.A2A ? "A2A" : "LLM")</span>
+                @if (speaking)
+                {
+                    <span class="typing-dots" aria-label="@T("debate.state.speaking")"><i></i><i></i><i></i></span>
+                }
+                else
+                {
+                    <span class="debate-state-meta">@T("debate.state.turns", p.Turns)</span>
+                }
+            </li>
+        }
+    </ul>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public DebateState State { get; set; } = new();
+
+    int Spoken => State.Participants.Sum(p => p.Turns);
+
+    double Percent => State.TotalTurns <= 0 ? 0 : Math.Min(100, 100.0 * Spoken / State.TotalTurns);
+
+    static string Initial(string name) => name.Length == 0 ? "?" : char.ToUpperInvariant(name[0]).ToString();
+}

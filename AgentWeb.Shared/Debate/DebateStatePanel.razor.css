@@ -1,0 +1,18 @@
+.debate-state {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    box-shadow: var(--shadow); padding: 1rem 1.2rem; margin-bottom: 1rem;
+    position: sticky; top: .5rem; z-index: 2;
+}
+.debate-state-head { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-bottom: .6rem; }
+.debate-state-meta { color: var(--muted); font-size: .84rem; }
+.debate-progress { height: .5rem; border-radius: var(--pill); background: var(--surface-2); overflow: hidden; margin-bottom: .75rem; }
+.debate-progress i { display: block; height: 100%; border-radius: var(--pill); background: linear-gradient(90deg, var(--ink), var(--accent-2)); transition: width .5s var(--spring); }
+.debate-speakers { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem; }
+.debate-speakers li {
+    display: inline-flex; align-items: center; gap: .45rem; min-width: 0;
+    padding: .3rem .75rem .3rem .3rem; border-radius: var(--pill); background: var(--surface-2);
+    box-shadow: var(--shadow-sm); transition: transform .35s var(--spring), background .35s var(--spring);
+}
+.debate-speakers li.speaking { background: var(--surface-3); transform: translateY(-2px); }
+.debate-speakers .avatar { --size: 1.6rem; font-size: .75rem; }
+.debate-speaker-name { font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 12rem; }

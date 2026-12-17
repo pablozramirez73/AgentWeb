@@ -1,5 +1,8 @@
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using AGUI.Abstractions;
 using AgentWeb.Shared;
+using AgentWeb.Shared.Debate;
 using AgentWeb.Web;
 using Microsoft.Extensions.AI;
 
@@ -87,6 +90,99 @@ public sealed class DebateWorkflowTests
         var a = new ScriptedLlm("A", fail: true);
         await Assert.ThrowsAnyAsync<Exception>(async () =>
             await DebateWorkflow.RunAsync([new("Alfa", null, a)], [new(ChatRole.User, "x")], rounds: 1).ToListAsync());
+    }
+
+    // Ogni update porta l'indice del partecipante: DebateStateTracker lo usa al posto del nome.
+    [Fact]
+    public async Task Updates_CarryTheParticipantIndex()
+    {
+        var updates = await DebateWorkflow.RunAsync([new ScriptedLlm("A").As("Alfa"), new ScriptedLlm("B").As("Beta")],
+            [new(ChatRole.User, "x")], rounds: 1).ToListAsync();
+        Assert.All(updates, u => Assert.True(u.AdditionalProperties?.ContainsKey(DebateWorkflow.ParticipantKey)));
+        string TextOf(int index) => string.Concat(updates.Where(u => (int)u.AdditionalProperties![DebateWorkflow.ParticipantKey]! == index).Select(u => u.Text));
+        Assert.Equal(("A1", "B1"), (TextOf(0), TextOf(1)));
+    }
+
+    // Stato condiviso AG-UI: lo snapshot iniziale più le patch, applicate come fa il client, danno lo stato finale del server.
+    [Fact]
+    public async Task StateTracker_SnapshotPlusDeltas_RebuildTheServerState()
+    {
+        var tracker = new DebateStateTracker([("Alfa", DebateSpeakerKind.Llm), ("Beta", DebateSpeakerKind.A2A)], rounds: 2);
+        var client = new DebateState();
+        Assert.True(DebateStateReducer.TryReduce(new StateSnapshotEvent { Snapshot = tracker.Snapshot().Snapshot }, client, out client));
+        Assert.Equal(DebateStatus.Running, client.Status);
+        Assert.Equal(4, client.TotalTurns);
+        Assert.Equal(["Alfa", "Beta"], client.Participants.Select(p => p.Name));
+
+        var speakers = new List<string?>();
+        var deltas = 0;
+        void Apply(StateDeltaContent? d)
+        {
+            if (d is null) return;
+            deltas++;
+            Assert.True(DebateStateReducer.TryReduce(new StateDeltaEvent { Delta = d.Patch }, client, out client));
+        }
+        await foreach (var u in DebateWorkflow.RunAsync([new ScriptedLlm("A").As("Alfa"), new ScriptedLlm("B").As("Beta")], [new(ChatRole.User, "x")], rounds: 2))
+        {
+            Apply(tracker.BeforeUpdate(u));
+            if (u.Text.Length > 0)
+            {
+                // Mentre arriva il testo di un intervento, lo stato dice chi sta parlando.
+                Assert.Equal(u.AuthorName, client.Speaker);
+                Assert.Equal(DebateSpeakerStatus.Speaking, client.Participants.Single(p => p.Name == u.AuthorName).Status);
+                speakers.Add(client.Speaker);
+            }
+            Apply(tracker.AfterUpdate(u));
+        }
+        var (final, summary) = tracker.Finish();
+        Apply(final);
+
+        // Un elemento per chunk di testo: si compattano i ripetuti consecutivi per avere l'ordine dei turni.
+        Assert.Equal(["Alfa", "Beta", "Alfa", "Beta"], speakers.Where((name, i) => i == 0 || speakers[i - 1] != name));
+        Assert.Equal(4 * 2 + 1, deltas); // inizio e fine di ogni intervento, più la chiusura
+        Assert.Equal(JsonSerializer.Serialize(tracker.State, DebateProtocol.Json), JsonSerializer.Serialize(client, DebateProtocol.Json));
+        Assert.Equal(DebateStatus.Done, client.Status);
+        Assert.Null(client.Speaker);
+        Assert.Equal((4, 2), (client.Turn, client.Round));
+        Assert.All(client.Participants, p => Assert.Equal((2, 2, DebateSpeakerStatus.Waiting), (p.Turns, p.Words, p.Status)));
+
+        // Il riepilogo per la UI generativa.
+        Assert.Equal(DebateProtocol.SummaryActivity, summary.ActivityType);
+        var s = summary.Content.Deserialize<DebateSummary>(DebateProtocol.Json)!;
+        Assert.Equal((4, 2), (s.Turns, s.Rounds));
+        Assert.Equal(["Alfa:2", "Beta:2"], s.Participants.Select(p => $"{p.Name}:{p.Turns}"));
+        Assert.Equal(DebateSpeakerKind.A2A, s.Participants[1].Kind);
+    }
+
+    // Il provider chiude con FinishReason.Stop e poi DebateParticipantAgent chiude di nuovo lo stesso messaggio: un turno solo.
+    [Fact]
+    public void StateTracker_DoubleStop_IsOneTurn()
+    {
+        var tracker = new DebateStateTracker([("Solo", DebateSpeakerKind.Llm)], rounds: 3);
+        ChatResponseUpdate U(string text, bool stop = false) => new(ChatRole.Assistant, text)
+        {
+            MessageId = "m1", AuthorName = "Solo", FinishReason = stop ? ChatFinishReason.Stop : null,
+            AdditionalProperties = new() { [DebateWorkflow.ParticipantKey] = 0 },
+        };
+        foreach (var u in new[] { U("uno due"), U(" tre", stop: true), U("", stop: true) })
+        {
+            tracker.BeforeUpdate(u);
+            tracker.AfterUpdate(u);
+        }
+        tracker.Finish();
+        Assert.Equal((1, 1, 1), (tracker.State.Turn, tracker.State.Rounds, tracker.State.TotalTurns));
+        Assert.Equal((1, 3), (tracker.State.Participants[0].Turns, tracker.State.Participants[0].Words));
+    }
+
+    // Update senza indice (gli avvisi "Sistema") non toccano lo stato.
+    [Fact]
+    public void StateTracker_IgnoresUpdatesWithoutParticipant()
+    {
+        var tracker = new DebateStateTracker([("Alfa", DebateSpeakerKind.Llm)], rounds: 1);
+        var notice = new ChatResponseUpdate(ChatRole.Assistant, "avviso") { AuthorName = "Sistema", MessageId = "sistema" };
+        Assert.Null(tracker.BeforeUpdate(notice));
+        Assert.Null(tracker.AfterUpdate(notice));
+        Assert.Equal(0, tracker.State.Turn);
     }
 
     record Block(string Author, string MessageId, string Text);

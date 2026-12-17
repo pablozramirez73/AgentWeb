@@ -4,9 +4,12 @@ using System.Diagnostics.Metrics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AgentWeb.Shared.Agents;
+using AgentWeb.Shared.Debate;
 using AgentWeb.Web;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Components.AI;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
@@ -174,6 +177,83 @@ public sealed class AgUiChatEndpointTests : IAsyncLifetime
         Assert.Empty(open);
         Assert.NotEmpty(texts);
         Assert.All(texts.Values, t => Assert.Equal("Risposta in streaming", t.ToString()));
+    }
+
+    // Stato condiviso AG-UI: uno STATE_SNAPSHOT prima del testo, STATE_DELTA (RFC 6902) mai a metà di un messaggio,
+    // e alla fine il riepilogo come ACTIVITY_SNAPSHOT (UI generativa).
+    [Fact]
+    public async Task Chat_SharesDebateState_AndEndsWithTheSummaryActivity()
+    {
+        using var bruno = await app.LoginAsync("bruno@test.it");
+        using var r = await bruno.PostAsync("/api/chat", Input("thread-3", "run-3"));
+        r.EnsureSuccessStatusCode();
+        var events = Events(await r.Content.ReadAsStringAsync());
+
+        var snapshotAt = events.FindIndex(e => Type(e) == "STATE_SNAPSHOT");
+        Assert.Single(events, e => Type(e) == "STATE_SNAPSHOT");
+        Assert.InRange(snapshotAt, 1, events.FindIndex(e => Type(e).StartsWith("TEXT_MESSAGE", StringComparison.Ordinal)) - 1);
+
+        JsonNode? state = JsonNode.Parse(events[snapshotAt].GetProperty("snapshot").GetRawText());
+        Assert.Equal(DebateStatus.Running, state!["status"]!.GetValue<string>());
+        string? lastText = null;
+        for (var i = snapshotAt + 1; i < events.Count; i++)
+        {
+            var e = events[i];
+            switch (Type(e))
+            {
+                case "TEXT_MESSAGE_CONTENT":
+                    lastText = e.GetProperty("messageId").GetString();
+                    break;
+                case "STATE_DELTA":
+                    state = JsonPatch.Apply(state, e.GetProperty("delta"));
+                    // Il prossimo pezzo di testo appartiene a un altro messaggio: la patch è tra due interventi.
+                    var nextText = events.Skip(i + 1).FirstOrDefault(n => Type(n) == "TEXT_MESSAGE_CONTENT");
+                    if (lastText is not null && nextText.ValueKind == JsonValueKind.Object)
+                        Assert.NotEqual(lastText, nextText.GetProperty("messageId").GetString());
+                    break;
+            }
+        }
+
+        var final = state.Deserialize<DebateState>(DebateProtocol.Json)!;
+        Assert.Equal(DebateStatus.Done, final.Status);
+        Assert.Null(final.Speaker);
+        Assert.Equal((1, 1, 1, 1), (final.Turn, final.TotalTurns, final.Round, final.Rounds));
+        var relatore = Assert.Single(final.Participants);
+        Assert.Equal(("Relatore", DebateSpeakerKind.Llm, 1, 3), (relatore.Name, relatore.Kind, relatore.Turns, relatore.Words));
+
+        var activity = Assert.Single(events, e => Type(e) == "ACTIVITY_SNAPSHOT");
+        Assert.Equal(DebateProtocol.SummaryActivity, activity.GetProperty("activityType").GetString());
+        Assert.False(string.IsNullOrEmpty(activity.GetProperty("messageId").GetString()));
+        var summary = activity.GetProperty("content").Deserialize<DebateSummary>(DebateProtocol.Json)!;
+        Assert.Equal(("Relatore", 3), (Assert.Single(summary.Participants).Name, summary.Participants[0].Words));
+        Assert.Equal("RUN_FINISHED", Type(events[^1]));
+    }
+
+    // Il client della pagina (AGUIChatClient + UIAgent<DebateState>): lo stato arriva nell'AgentState, il testo resta
+    // un blocco solo e il riepilogo diventa un DebateSummaryBlock da rendere con il suo componente.
+    [Fact]
+    public async Task DebatePageAgent_FollowsTheSharedState_AndGetsTheSummaryBlock()
+    {
+        using var bruno = await app.LoginAsync("bruno@test.it");
+        using var chat = new AGUI.Client.AGUIChatClient(new(bruno, "api/chat"));
+        using var agent = DebateAgent.Create(chat);
+        var statuses = new List<string>();
+        using var subscription = agent.State.OnChanged(() => statuses.Add(agent.State.Value.Status));
+
+        var blocks = await agent.SendMessageAsync(new ChatMessage(ChatRole.User, "ciao")).ToListAsync();
+
+        Assert.Equal(DebateStatus.Running, statuses[0]);
+        Assert.Equal(DebateStatus.Done, statuses[^1]);
+        var relatore = Assert.Single(agent.State.Value.Participants);
+        Assert.Equal(("Relatore", 1, 3, DebateSpeakerStatus.Waiting), (relatore.Name, relatore.Turns, relatore.Words, relatore.Status));
+
+        var text = Assert.Single(blocks.OfType<RichContentBlock>(), b => b.Role == ChatRole.Assistant);
+        Assert.Equal("Risposta in streaming", text.RawText);
+        Assert.Equal("Relatore", text.AuthorName);
+
+        var summary = Assert.Single(blocks.OfType<DebateSummaryBlock>());
+        Assert.Equal(DebateProtocol.SummaryActivity, summary.ActivityType);
+        Assert.Equal(("Relatore", 1), (Assert.Single(summary.Summary!.Participants).Name, summary.Summary.Turns));
     }
 
     [Fact]
