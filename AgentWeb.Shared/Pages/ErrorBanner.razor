@@ -1,0 +1,9 @@
+@* Errore della pagina (testo già pronto per l'utente). Niente testo, niente banner. *@
+@if (!string.IsNullOrEmpty(Text))
+{
+    <div class="alert alert-danger py-2 fade-in" role="alert">@Text</div>
+}
+
+@code {
+    [Parameter] public string? Text { get; set; }
+}

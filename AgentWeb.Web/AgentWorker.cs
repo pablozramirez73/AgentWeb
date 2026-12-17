@@ -345,7 +345,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 // Parallelo: fino a Agents:MaxParallel job insieme (default: numero di core). Due job dello stesso agente nello stesso canale
 // restano in ordine (la seconda risposta vede la prima); agenti diversi, o canali diversi, lavorano contemporaneamente.
 public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntime runtime, AgentSettingsStore settings, WorkspaceBus bus,
-    MemoryStore memory, LlmClients llms, AgentActivity activity, TimeProvider time, IConfiguration config, ILogger<AgentWorker> log) : BackgroundService
+    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentStops stops, TimeProvider time, IConfiguration config, ILogger<AgentWorker> log) : BackgroundService
 {
     readonly int parallelism = Math.Max(1, config.GetValue("Agents:MaxParallel", Environment.ProcessorCount));
     readonly KeyedLocks conversations = new();
@@ -365,17 +365,25 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
 
     async Task HandleAsync(AgentJob job, CancellationToken ct)
     {
+        // Il token del lavoro: si annulla quando si ferma il server (ct) o quando una persona preme "Ferma" (stop.StoppedBy).
+        using var stop = stops.Start(job.ChannelId, job.Agent, ct);
+        var work = stop.Token;
         bus.Publish(new("typing", job.ChannelId, Agent: job.Agent, Typing: true));
         try
         {
             await activity.TrackAsync(job, async () =>
             {
-                if (job.TaskId is { } id) await RunTaskAsync(job, id, ct);
-                else await ReplyAsync(job, ct);
-                await SummarizeAsync(job, ct);
-            }, ct: ct);
+                if (job.TaskId is { } id) await RunTaskAsync(job, id, stop, work);
+                else await ReplyAsync(job, stop, work);
+                await SummarizeAsync(job, work);
+            }, ct: work);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        // Fermato da una persona: il testo già scritto è stato salvato (ReplyAsync/RunTaskAsync), non è un errore.
+        catch (Exception) when (Stopped(stop, ct))
+        {
+            log.LogInformation("Agente {Agent} fermato nel canale {Channel}", job.Agent, job.ChannelId);
+        }
+        catch (Exception ex) when (!work.IsCancellationRequested)
         {
             log.LogWarning(ex, "Agente {Agent} fallito", job.Agent);
             // Il canale può essere stato cancellato nel frattempo: un errore qui non deve uscire dal worker (spegnerebbe l'host).
@@ -405,11 +413,30 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     AgentStream StreamFor(AgentJob job, long? parentId) =>
         new(bus.Publish, time, job.ChannelId, job.Agent, parentId, [TakeMarker, HandMarker, SecretRules.Marker]);
 
-    async Task ReplyAsync(AgentJob job, CancellationToken ct)
+    // Fermato da una persona e non perché si spegne il server (in quel caso il lavoro riparte o resta da fare, niente messaggio).
+    static bool Stopped(AgentStops.Scope stop, CancellationToken serverCt) => stop.StoppedBy is not null && !serverCt.IsCancellationRequested;
+
+    async Task ReplyAsync(AgentJob job, AgentStops.Scope stop, CancellationToken ct)
     {
         var stream = StreamFor(job, job.ParentId);
         try { await ReplyAsync(job, stream, ct); }
+        catch (Exception) when (stop.StoppedBy is { } by && ct.IsCancellationRequested)
+        {
+            // Quello che si vedeva nell'anteprima resta nel canale, segnato come interrotto. @menzioni spente: una risposta
+            // a metà non deve far partire altri agenti.
+            await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, StoppedText(job.Agent, stream, by), WorkspaceStore.NoMentions, parentId: job.ParentId);
+            throw;
+        }
         finally { stream.End(); }
+    }
+
+    // Il testo già uscito come anteprima (Sent: niente ragionamento né marcatori) più la nota di chi l'ha fermato.
+    internal static string StoppedText(string agent, AgentStream stream, string by)
+    {
+        stream.Flush();
+        var who = by.Split('@')[0];
+        var partial = stream.Sent.TrimEnd();
+        return partial.Length > 0 ? $"{partial}\n\n{T("agent.stoppedBy", who)}" : T("agent.stoppedBefore", agent, who);
     }
 
     async Task ReplyAsync(AgentJob job, AgentStream stream, CancellationToken ct)
@@ -460,11 +487,19 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     string SecretHint(string agent) => IsDaemon(agent) ? "\n" + T("agent.prompt.secret", SecretRules.Marker) : "";
     static string HandMarker => T("agent.handMarker");
 
-    async Task RunTaskAsync(AgentJob job, int taskId, CancellationToken ct)
+    async Task RunTaskAsync(AgentJob job, int taskId, AgentStops.Scope stop, CancellationToken ct)
     {
         if (await ws.StartTaskAsync(taskId) is not { } task) return; // già preso o chiuso
         var stream = StreamFor(job, task.MessageId);
         try { await RunTaskAsync(job, task, stream, ct); }
+        catch (Exception) when (stop.StoppedBy is { } by && ct.IsCancellationRequested)
+        {
+            // Task fermato: non torna "da fare" (ripartirebbe da solo al riavvio), si chiude come fallito con il motivo.
+            var text = StoppedText(job.Agent, stream, by);
+            await ws.FinishTaskAsync(taskId, WorkStatus.Failed, T("agent.stoppedTask", by.Split('@')[0]));
+            await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, text, WorkspaceStore.NoMentions, parentId: task.MessageId);
+            throw;
+        }
         finally { stream.End(); }
     }
 

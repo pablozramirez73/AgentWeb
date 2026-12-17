@@ -124,6 +124,9 @@ public interface IWorkspaceClient
     // KeyNotFoundException se il canale non è visibile.
     Task<ReplayDto?> WatchChannelAsync(int? channelId, long afterId = -1);
     Task SetTypingAsync(int channelId, bool typing); // "sta scrivendo…" per gli altri che guardano il canale
+    // "Ferma": interrompe il lavoro in corso di agent nel canale; il testo già scritto resta come messaggio interrotto.
+    // false = niente da fermare (già finito). KeyNotFoundException se il canale non è visibile.
+    Task<bool> StopAgentAsync(int channelId, string agent);
     Task<ChannelAgentsDto> GetChannelAgentsAsync(int channelId);
     Task AddChannelAgentAsync(int channelId, string agent);    // solo chi ha creato il canale
     Task RemoveChannelAgentAsync(int channelId, string agent);

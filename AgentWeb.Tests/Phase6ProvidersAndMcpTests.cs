@@ -45,7 +45,7 @@ public sealed class FakeLlm : IAsyncDisposable
             // Gli agenti nel canale chiedono la risposta in streaming (SSE), le altre chiamate intera.
             var stream = body.RootElement.TryGetProperty("stream", out var st) && st.ValueKind == JsonValueKind.True;
             IResult Completion(string m, string? content, string finish, object? toolCalls) =>
-                stream ? new StreamedCompletion(m, content, finish, toolCalls) : FakeLlm.Completion(m, content, finish, toolCalls);
+                stream ? new StreamedCompletion(m, content, finish, toolCalls, m.StartsWith("goccia") ? Drip : default) : FakeLlm.Completion(m, content, finish, toolCalls);
             lock (self!.Requests) self.Requests.Add($"openai {r.Headers.Authorization} {model}");
             if (model?.StartsWith("lento") == true) await Task.Delay(1500); // per misurare il parallelismo
             var toolResult = body.RootElement.GetProperty("messages").EnumerateArray()
@@ -98,7 +98,10 @@ public sealed class FakeLlm : IAsyncDisposable
 
     // La stessa risposta come la manda un server OpenAI in streaming: il testo a pezzi di pochi caratteri (così i tag
     // del ragionamento arrivano spezzati), le chiamate agli strumenti, la fine e infine i token usati.
-    sealed class StreamedCompletion(string model, string? content, string finish, object? toolCalls) : IResult
+    // Modelli "goccia…": in streaming un pezzo ogni Drip, così una risposta lunga dura abbastanza da poterla fermare.
+    public static readonly TimeSpan Drip = TimeSpan.FromMilliseconds(40);
+
+    sealed class StreamedCompletion(string model, string? content, string finish, object? toolCalls, TimeSpan delay = default) : IResult
     {
         public const int ChunkSize = 4;
 
@@ -117,7 +120,10 @@ public sealed class FakeLlm : IAsyncDisposable
             };
             await Send(Chunk(new { role = "assistant", content = "" }, null));
             for (var i = 0; content is not null && i < content.Length; i += ChunkSize)
+            {
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, http.RequestAborted);
                 await Send(Chunk(new { content = content.Substring(i, Math.Min(ChunkSize, content.Length - i)) }, null));
+            }
             if (toolCalls is not null)
             {
                 var calls = JsonSerializer.SerializeToNode(toolCalls)!.AsArray();
