@@ -70,10 +70,13 @@ public sealed record ActionCardDto(long Id, int ChannelId, long MessageId, int? 
 // Sealed: solo per le card Secret, il valore già cifrato dal browser (JWE compatto); il testo in chiaro non arriva mai al server.
 public sealed record CardAnswerRequest(List<string>? Selected, string? Other, string? Sealed = null);
 
-// Un solo tipo di evento in tempo reale: Kind = "channel" | "message" | "task" | "card" | "typing" | "agents" | "resync".
+// Un solo tipo di evento in tempo reale: Kind = "channel" | "message" | "task" | "card" | "typing" | "stream" | "agents" | "resync".
 // "message" arriva per ogni canale che l'utente vede (una volta sola): quello osservato lo mostra, gli altri aggiornano i badge dei non letti.
 // "typing": Agent = chi sta scrivendo/lavorando, Human = true se è una persona. "agents": cambiati gli agenti del canale.
 // "card": action card creata o risposta, solo per il canale osservato (come "task").
+// "stream": la risposta di un agente mentre la scrive, solo per il canale osservato. Agent = l'agente, ParentId = il thread (null = canale);
+//   Typing = true con Text = un pezzo di testo che va dopo i primi Offset caratteri (Offset 0 = riparti da Text), Typing = false = fine.
+//   È un'anteprima: il messaggio salvato ("message") la sostituisce. Offset diverso dal testo già ricevuto = pezzo perso, si aspetta il messaggio.
 // "resync" lo genera il client dopo una riconnessione lunga: la pagina recupera i messaggi persi.
 // Reazioni: un insieme fisso di emoji (niente testo libero da validare o da moderare). Users in ordine di reazione.
 public static class Reactions
@@ -92,7 +95,7 @@ public sealed record NewImageRequest(string FileName, string Base64, string? Cap
 // "reactions": MessageId e tutte le reazioni attuali di quel messaggio (lista vuota = nessuna), solo per il canale osservato.
 public sealed record WorkspaceEvent(string Kind, int ChannelId, MessageDto? Message = null, TaskDto? Task = null,
     ChannelDto? Channel = null, string? Agent = null, bool Typing = false, bool Human = false, ActionCardDto? Card = null,
-    long? MessageId = null, List<ReactionDto>? Reactions = null);
+    long? MessageId = null, List<ReactionDto>? Reactions = null, string? Text = null, int? Offset = null, long? ParentId = null);
 
 // Replay dopo una disconnessione: i messaggi con Id > AfterId. Reset = il buco supera l'orizzonte, ricaricare da capo.
 public sealed record ReplayDto(List<MessageDto> Messages, bool Reset);
