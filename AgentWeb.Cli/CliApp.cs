@@ -47,7 +47,7 @@ public static class CliApp
 
     // Solo parole di comando note: un comando sbagliato ("ciao mondo") non porta nel log quello che l'utente ha scritto.
     static readonly HashSet<string> Commands = ["login", "logout", "whoami", "sessions", "token", "2fa", "channel", "message", "task", "flow", "run",
-        "a2a", "agent", "user", "daemon", "manual", "log"];
+        "a2a", "agent", "user", "daemon", "manual", "log", "audit"];
     static readonly HashSet<string> Verbs = ["list", "create", "send", "read", "reply", "thread", "search", "members", "invite", "done", "reopen", "approve",
         "show", "run", "save", "delete", "status", "setup", "enable", "disable", "revoke", "install", "uninstall", "path", "tail", "card", "start"];
 
@@ -157,6 +157,7 @@ public static class CliApp
                 "task reopen" => await Done(env, a, api.PostAsync($"api/workspace/tasks/{Int(a.At(2, T("cli.arg.taskId")))}/status", new { status = WorkStatus.Todo })),
 
                 "a2a card" => await A2ACardAsync(env, a, api),
+                "audit start" => await StartAuditAsync(env, a, api),
 
                 "agent list" => Print(env, a, await api.GetAsync<List<string>>("api/workspace/agents"), l => string.Join('\n', l.Select(n => "@" + n))),
                 "user create" => await CreateUserAsync(env, a, api),
@@ -347,6 +348,16 @@ public static class CliApp
     }
 
     // a2a card <agente>: la scheda pubblica di un agente esposto via A2A (URL, interfacce, competenze).
+    // audit start <canale> <bersaglio...>: crea se mancano i tre revisori e il coordinatore, poi crea il task dell'audit
+    // (workflow MAF: i revisori in parallelo, poi il verdetto).
+    static async Task<int> StartAuditAsync(CliEnvironment env, Args a, ApiClient api)
+    {
+        var channel = await ChannelAsync(api, a.At(2, T("cli.arg.channel")));
+        var target = a.Positional.Count > 3 ? string.Join(' ', a.Positional.Skip(3)) : "";
+        var run = await api.PostAsync<AuditRunDto>("api/workspace/audits", new StartAuditRequest(channel, target));
+        return Print(env, a, run, r => T("cli.auditStarted", r.TaskId, string.Join(", ", r.Agents)));
+    }
+
     static async Task<int> A2ACardAsync(CliEnvironment env, Args a, ApiClient api)
     {
         var name = a.At(2, T("cli.arg.agent")).TrimStart('@');

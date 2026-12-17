@@ -152,6 +152,8 @@ public interface IWorkspaceClient
     Task<List<SearchHitDto>> SearchAsync(string query);
     Task<string> WhoAmIAsync(); // utente corrente (per riconoscere le proprie @menzioni)
     Task<ActivityDto> GetActivityAsync(); // cosa stanno facendo gli agenti, solo nei canali visibili
+    Task<List<WorkflowRunDto>> GetWorkflowsAsync(); // workflow MAF dei task in corso e recenti, solo nei canali visibili
+    Task<AuditRunDto> StartAuditAsync(StartAuditRequest request); // crea se mancano i revisori e avvia l'audit come task
     Task<StatsDto> GetStatsAsync(int days); // token, errori e lavori degli ultimi giorni, solo nei canali visibili
     Task<AgentLogDto> GetAgentLogAsync(string agent, int days); // lavori e messaggi di un agente, solo nei canali visibili
     Task<List<FeedItemDto>> GetFeedAsync(); // inbox della pagina Attività, più recenti per primi

@@ -44,10 +44,45 @@ Il file [`.mcp.json`](.mcp.json) nella root registra il server per Claude Code c
 - **Server non raggiungibile**: AgentWeb non è avviato (`dotnet run --project AgentWeb.Web`) oppure `AGENTWEB_MCP_URL` punta all'host sbagliato. Il path deve terminare con `/mcp`.
 - **Server duplicato**: se in passato hai usato il comando suggerito da web/CLI (`claude mcp add --transport http agentweb …`), avrai anche un server `agentweb` con gli stessi tool. Rimuovilo con `claude mcp remove agentweb` se usi `.mcp.json`.
 
+## Limiti di ogni lavoro
+
+Dalla scheda dell'agente in Impostazioni (0 = default del server). Codice in `AgentWeb.Web/AgentLimits.cs`, test in `AgentWeb.Tests/AgentLimitsTests.cs`.
+
+| Chiave | Default | Cosa fa |
+|---|---|---|
+| `Agents:TimeoutMinutes` | `30` | tempo massimo di un lavoro (risposta, task con tutto il suo workflow, ripresa dopo una scheda), deleghe comprese; oltre, il lavoro si ferma e il task risulta fallito (`0` = nessun limite) |
+| `Agents:TokenBudget` | `0` | token massimi di un lavoro, deleghe comprese (`0` = nessun limite); controllati prima di ogni chiamata al modello |
+| `Agents:MaxParallel` | numero di core | job eseguiti insieme |
+
+Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo (un budget su un agente daemon si ignora e si azzera). Una delega ha il tempo massimo del suo agente, dentro quello di chi ha delegato.
+
+## Orchestrazioni: i workflow dei task
+
+Ogni task assegnato a un agente gira come workflow MAF (`TaskWorkflow.cs`): piano, fino a 4 sotto-compiti affidati in parallelo agli altri agenti del canale, composizione del risultato, con checkpoint su Postgres per riprendere dopo un riavvio.
+
+La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" dell'app) mostra solo i canali che vedi e ha due schede:
+
+- **Workflow**: quelli in corso e gli ultimi 50 conclusi, con la fase (piano, sotto-compiti, composizione, fatto), i sotto-compiti con l'inizio della risposta, l'esito e il link al canale. API: `GET /api/workspace/workflows`. Lo stato sta in memoria per replica (`WorkflowRuns.cs`): un riavvio azzera lo storico, e un workflow ripreso da un checkpoint compare come "ripreso".
+- **Avvia**: un *lavoro orchestrato* (task per un agente che coordina, scelto tra gli agenti del canale) o un *audit del codice* (sotto).
+
+Da terminale: `agentweb audit start <canale> <bersaglio>` e `agentweb a2a card <agente>` (scheda di un agente esposto; lo stesso token di `agentweb token create` vale per MCP e A2A).
+
+Server della CLI solo in `https://` (`http://` solo verso questo computer, es. `http://localhost:5294`): password, token e lavori del daemon non viaggiano in chiaro. Il daemon interrompe un runtime che non risponde entro `--timeout` minuti (default 14: il server aspetta al massimo 15) e, se la rete cade mentre invia il risultato, riprova per circa un minuto; poi lo tiene pronto per la riconsegna del server, senza rieseguire il runtime.
+
+Log della CLI e del daemon: JSON in `~/.config/agentweb/logs/agentweb.log` (0600, ruotato a 5 MB × 7), `agentweb log tail [--level warn]`, `-v` o `--log-level debug` per vedere anche le richieste HTTP sul terminale. Mai testi, prompt, token o segreti; email mascherate.
+
+## Audit del codice
+
+`POST /api/workspace/audits` con `{ channelId, target }` — oppure `agentweb audit start <canale> <bersaglio>`, oppure il tool MCP `start_audit`, oppure la scheda *Avvia* di Orchestrazioni. Alla prima chiamata crea gli agenti che mancano (`bug-auditor`, `security-auditor`, `performance-auditor`, `audit-lead`, vedi `AuditTeam.cs`) con il modello scelto in configurazione (`Audit__Llm__Kind`, `Audit__Llm__Url`, `Audit__Llm__DefaultModel`, `Audit__Llm__ApiKey`; mai un daemon, mai copiato da un altro agente: senza, il primo audit si rifiuta). Il primo audit lo avvia un admin. Poi li aggiunge al canale e crea un task per `audit-lead` con il bersaglio come descrizione: il suo workflow ha un piano fisso (i tre revisori in parallelo, non scelti dal modello) e la composizione è il verdetto. Le chiamate successive riusano gli agenti, senza duplicati. Il bersaglio è il codice incollato o un URL pubblico (al massimo 3800 caratteri): i revisori non hanno accesso al disco del server né al repository, e quello che non possono aprire lo riportano come `NO ACCESS` invece di inventare finding. Gli agenti già esistenti con quei nomi tengono il loro prompt.
+
+- I tre revisori rispondono con blocchi `FINDING n / severity / file / what / why / fix` (`NO FINDINGS` se non trovano nulla): è il formato che il coordinatore sa unire.
+- Serve che il canale sia tuo: gli agenti vanno aggiunti al canale, e questo lo può fare solo chi lo ha creato (`403` altrimenti, senza creare agenti).
+- I revisori hanno i gruppi *Collaborare*, *Leggere il canale*, *Memoria* e *Web*; si modificano come qualsiasi agente dalla pagina Agenti (prompt compreso).
+
 ## A2A: agenti remoti ed esposti
 
 - **Agenti remoti** (Impostazioni → agenti A2A), da client:
-  - La Agent Card si legge al più ogni 10 minuti. Descrizione e competenze compaiono nell'elenco degli agenti del canale, così chi delega o fa un piano sceglie l'agente giusto.
+  - La Agent Card si legge al più ogni 10 minuti. Descrizione e competenze compaiono nell'elenco degli agenti del canale, così chi delega o pianifica i sotto-compiti di un task sceglie l'agente giusto.
   - Ogni conversazione riusa il suo `contextId`, salvato in `A2ASessions`: uno per task, per thread o per canale, uno a parte per le deleghe.
   - Se l'agente remoto chiede un chiarimento (`input-required`), la richiesta dopo continua lo stesso task A2A. In un task, il task passa a chi l'ha chiesto e la sua risposta nel thread lo restituisce all'agente remoto.
   - Lavori lunghi: in streaming se la card lo dichiara, altrimenti si controlla lo stato del task finché non finisce. Il tempo massimo del lavoro ferma l'attesa e chiede all'agente remoto di annullare il task.

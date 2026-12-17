@@ -370,7 +370,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 // Parallelo: fino a Agents:MaxParallel job insieme (default: numero di core). Due job dello stesso agente nello stesso canale
 // restano in ordine (la seconda risposta vede la prima); agenti diversi, o canali diversi, lavorano contemporaneamente.
 public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntime runtime, AgentSettingsStore settings, WorkspaceBus bus,
-    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentLimits limits, AgentStops stops, TaskWorkflowRunner workflows, TimeProvider time, IConfiguration config,
+    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentLimits limits, AgentStops stops, TaskWorkflowRunner workflows, WorkflowRuns runs, TimeProvider time, IConfiguration config,
     ILogger<AgentWorker> log) : BackgroundService
 {
     readonly int parallelism = Math.Max(1, config.GetValue("Agents:MaxParallel", Environment.ProcessorCount));
@@ -521,6 +521,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     async Task<IReadOnlyList<Subtask>> PlanAsync(AgentJob job, TaskDto task, string context, CancellationToken ct)
     {
         var s = settings.Get();
+        // Il coordinatore degli audit ha un piano fisso: i tre revisori del canale, sempre (AuditTeam).
+        if (AuditTeam.FixedPlan(job.Agent, task.Description, await ws.ChannelAgentNamesAsync(job.ChannelId)) is { } fixedPlan) return fixedPlan;
         if (s.FindLocal(job.Agent) is not { DaemonOwner: null } local || !local.Can(AgentTools.Collaborate)) return [];
         var team = await ws.ChannelAgentNamesAsync(job.ChannelId);
         await runtime.WarmTeamAsync(s, team, ct);
@@ -583,21 +585,41 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 var answers = await ws.CardAnswersForTaskAsync(taskId);
                 var context = (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers));
                 startedAt = DateTimeOffset.UtcNow;
+                runs.Started(taskId, job.ChannelId, task.Title, job.Agent);
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
                 // Tutto il workflow sta nel tempo massimo dell'agente che coordina (AgentLimits).
                 result = (await limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
-                    PlanAsync: token => PlanAsync(job, task, context, token),
-                    ConsultAsync: (subtask, token) => runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token),
+                    PlanAsync: async token =>
+                    {
+                        var plan = await PlanAsync(job, task, context, token);
+                        runs.Planned(taskId, plan);
+                        return plan;
+                    },
+                    ConsultAsync: async (subtask, token) =>
+                    {
+                        runs.SubtaskStarted(taskId, subtask);
+                        var answer = await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token);
+                        runs.SubtaskDone(taskId, subtask, answer);
+                        return answer;
+                    },
                     ComposeAsync: async (results, token) =>
                     {
+                        runs.Composing(taskId);
                         var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description, context + Subtasks(results),
                             await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
                         return await runtime.AskAsync(job.Agent, prompt, token, call, stream);
                     }), work), ct)).Trim();
+                runs.Finished(taskId, WorkflowPhases.Succeeded);
             }
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
+        catch (Exception) when (ct.IsCancellationRequested)
         {
+            runs.Finished(taskId, WorkflowPhases.Stopped); // fermato (pulsante Ferma) o server in arresto
+            throw;
+        }
+        catch (Exception ex)
+        {
+            runs.Finished(taskId, WorkflowPhases.Failed, ex.GetBaseException().Message);
             await workflows.ForgetAsync(taskId); // es. tempo massimo: il workflow non va ripreso
             await ws.FinishTaskAsync(taskId, WorkStatus.Failed, ex.GetBaseException().Message);
             throw;

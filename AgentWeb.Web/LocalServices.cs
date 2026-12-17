@@ -14,7 +14,8 @@ namespace AgentWeb.Web;
 
 // Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender delle pagine WebAssembly).
 // Gli eventi passano dallo stesso filtro dell'hub: canale osservato + ChannelVisibility.
-public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, AgentStops stops) : IWorkspaceClient, IDisposable
+public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, AgentStops stops,
+    WorkflowRuns workflows, AuditTeam audits) : IWorkspaceClient, IDisposable
 {
     bool started;
     int? watched;
@@ -78,6 +79,9 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public async Task<List<SearchHitDto>> SearchAsync(string query) => await store.SearchAsync(await UserAsync(), query);
     public Task<string> WhoAmIAsync() => UserAsync();
     public async Task<ActivityDto> GetActivityAsync() => await store.GetActivityAsync(await UserAsync(), activity);
+    public async Task<List<WorkflowRunDto>> GetWorkflowsAsync() => await store.GetWorkflowsAsync(await UserAsync(), workflows);
+    public async Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) =>
+        await audits.StartAsync(request.ChannelId, await UserAsync(), (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole), request.Target);
     public async Task<StatsDto> GetStatsAsync(int days) => await store.GetStatsAsync(await UserAsync(), days);
     public async Task<AgentLogDto> GetAgentLogAsync(string agent, int days) => await store.GetAgentLogAsync(await UserAsync(), agent, days);
     public async Task<List<FeedItemDto>> GetFeedAsync() => await store.GetFeedAsync(await UserAsync());

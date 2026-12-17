@@ -172,6 +172,14 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return new(Visible(running), Visible(recent).Take(30).ToList(), open.Select(ToDto).ToList());
     }
 
+    // I workflow MAF dei task (pagina Orchestrazioni): solo quelli dei canali che l'utente può vedere.
+    public async Task<List<WorkflowRunDto>> GetWorkflowsAsync(string user, WorkflowRuns runs)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
+        return runs.Snapshot(channels.ContainsKey).Select(r => r with { ChannelName = channels[r.ChannelId] }).ToList();
+    }
+
     // Aggregati calcolati in SQL (al massimo 90 giorni): dal database escono solo righe per giorno/agente/modello e gli ultimi 20 errori.
     public async Task<StatsDto> GetStatsAsync(string user, int days)
     {
@@ -613,6 +621,9 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         bus.Publish(new("agents", channelId));
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.removedAgent", user, agent.Trim()));
     }
+
+    // Solo chi ha creato il canale (es. l'audit, che vi aggiunge agenti): ArgumentException/KeyNotFound come AddChannelAgentAsync.
+    public Task EnsureChannelOwnerAsync(int channelId, string user) => EnsureOwnerAsync(channelId, user);
 
     async Task EnsureOwnerAsync(int channelId, string user)
     {

@@ -11,7 +11,7 @@ namespace AgentWeb.Web;
 // Server MCP di AgentWeb (/mcp): Claude, Hermes e qualsiasi client MCP lavorano nel workspace come l'utente del token.
 // Ogni tool passa da WorkspaceStore con quell'utente: stesse regole di web, app e CLI (canali privati compresi).
 [McpServerToolType]
-public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentSettingsStore settings, IHttpContextAccessor http)
+public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentSettingsStore settings, IHttpContextAccessor http, AuditTeam audits)
 {
     string User => http.HttpContext?.User.Identity?.Name ?? throw new McpException(T("mcp.err.unauthenticated"));
 
@@ -44,6 +44,15 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         [LDescription("mcp.create_task.description")] string? description = null,
         [LDescription("mcp.create_task.assignee")] string? assignee = null) =>
         Run(async () => await store.CreateTaskAsync(await ChannelAsync(channel), new NewTaskRequest(title, description ?? "", assignee == "me" ? NewTaskRequest.Me : assignee), User));
+
+    // Audit del codice: prepara (una volta sola) i tre revisori e il coordinatore, poi crea il task del coordinatore, che
+    // gira come workflow MAF: i revisori in parallelo, poi il verdetto.
+    [McpServerTool(Name = "start_audit"), LDescription("mcp.start_audit")]
+    public Task<AuditRunDto> StartAudit(
+        [LDescription("mcp.channel")] string channel,
+        [LDescription("mcp.start_audit.target")] string target,
+        CancellationToken ct = default) => // dall'SDK: la richiesta del client (fuori dallo schema dello strumento)
+        Run(async () => await audits.StartAsync(await ChannelAsync(channel), User, http.HttpContext?.User.IsInRole(AccountEndpoints.AdminRole) == true, target, ct));
 
     [McpServerTool(Name = "set_task_status"), LDescription("mcp.set_task_status")]
     public Task<string> SetTaskStatus([LDescription("mcp.set_task_status.task_id")] int task_id, [LDescription("mcp.set_task_status.status")] string status) => Run(async () =>
