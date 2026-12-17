@@ -1,12 +1,12 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using AGUI.Abstractions;
-using AGUI.Server;
 using Microsoft.Extensions.AI;
 
 namespace AgentWeb.Web;
 
 // Contenuti Microsoft.Extensions.AI per lo stato condiviso e la UI generativa: chi produce lo stream (DebateChatClient)
-// non dipende dal protocollo; è /api/chat che li traduce in eventi AG-UI con AgUiState.StreamOptions.
+// non dipende dal protocollo; è /api/chat che li traduce in eventi AG-UI con AgUiState.WithAgUiStateEvents.
 public sealed class StateSnapshotContent(JsonElement snapshot) : AIContent
 {
     public JsonElement Snapshot { get; } = snapshot;
@@ -28,13 +28,21 @@ public sealed class ActivitySnapshotContent(string messageId, string activityTyp
 
 public static class AgUiState
 {
-    public static AGUIStreamOptions StreamOptions() => new AGUIStreamOptions().MapContent(Map);
-
-    static IEnumerable<BaseEvent>? Map(AIContent content) => content switch
+    // AsAGUIEventStreamAsync serializza ogni ChatResponseUpdate (campo raw degli eventi) e un AIContent non registrato
+    // nel polimorfismo di M.E.AI fa fallire il run (RUN_ERROR). Un update con un BaseEvent in RawRepresentation
+    // invece viene emesso così com'è: si sostituiscono i contenuti di stato prima della conversione.
+    public static async IAsyncEnumerable<ChatResponseUpdate> WithAgUiStateEvents(this IAsyncEnumerable<ChatResponseUpdate> updates,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        StateSnapshotContent s => [new StateSnapshotEvent { Snapshot = s.Snapshot }],
-        StateDeltaContent d => [new StateDeltaEvent { Delta = d.Patch }],
-        ActivitySnapshotContent a => [new ActivitySnapshotEvent { MessageId = a.MessageId, ActivityType = a.ActivityType, Content = a.Content }],
+        await foreach (var update in updates.WithCancellation(cancellationToken))
+            yield return update.Contents is [var content] && ToEvent(content) is { } evt ? new ChatResponseUpdate { RawRepresentation = evt } : update;
+    }
+
+    public static BaseEvent? ToEvent(AIContent content) => content switch
+    {
+        StateSnapshotContent s => new StateSnapshotEvent { Snapshot = s.Snapshot },
+        StateDeltaContent d => new StateDeltaEvent { Delta = d.Patch },
+        ActivitySnapshotContent a => new ActivitySnapshotEvent { MessageId = a.MessageId, ActivityType = a.ActivityType, Content = a.Content },
         _ => null,
     };
 }

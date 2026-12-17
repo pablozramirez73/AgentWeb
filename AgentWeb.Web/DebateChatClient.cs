@@ -43,9 +43,13 @@ public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, 
 
         await foreach (var update in DebateWorkflow.RunAsync(participants, messages, rounds, cancellationToken))
         {
-            if (tracker.BeforeUpdate(update) is { } started) yield return State(started);
+            var started = tracker.BeforeUpdate(update);
+            var ended = tracker.AfterUpdate(update);
+            // L'indice serve solo al tracker: non esce nel campo raw degli eventi AG-UI.
+            update.AdditionalProperties?.Remove(DebateWorkflow.ParticipantKey);
+            if (started is not null) yield return State(started);
             yield return update;
-            if (tracker.AfterUpdate(update) is { } ended) yield return State(ended);
+            if (ended is not null) yield return State(ended);
         }
 
         var (final, summary) = tracker.Finish();
@@ -53,7 +57,7 @@ public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, 
         yield return State(summary);
     }
 
-    // Update senza testo né MessageId: /api/chat lo traduce in STATE_SNAPSHOT/STATE_DELTA/ACTIVITY_SNAPSHOT (AgUiState).
+    // Update senza testo né MessageId: /api/chat lo traduce in STATE_SNAPSHOT/STATE_DELTA/ACTIVITY_SNAPSHOT (AgUiState.WithAgUiStateEvents).
     static ChatResponseUpdate State(AIContent content) => new() { Role = ChatRole.Assistant, Contents = [content] };
 
     static ChatResponseUpdate Say(string author, string messageId, string text) =>
