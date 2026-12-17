@@ -208,15 +208,55 @@ public sealed class ToolApprovalTests : IAsyncLifetime
         List<ToolApprovalRequestContent> requests = [new("req_1", call)];
         using var session = JsonDocument.Parse("""{"stateBag":{},"chatHistory":[]}""");
 
-        var (savedSession, saved) = ToolApprovals.Parse(ToolApprovals.Serialize(session.RootElement, requests));
-        Assert.Equal(session.RootElement.GetRawText(), savedSession.GetRawText());
-        var back = Assert.Single(saved);
+        var chain = ToolApprovals.Parse(ToolApprovals.Serialize([new PausedAgent("Scrivano", session.RootElement, requests)]), "Scrivano");
+        var only = Assert.Single(chain);
+        Assert.Equal("Scrivano", only.Agent);
+        Assert.Equal(session.RootElement.GetRawText(), only.Session.GetRawText());
+        var back = Assert.Single(only.Requests);
         Assert.Equal("req_1", back.RequestId);
         Assert.Equal("write_note", Assert.IsType<FunctionCallContent>(back.ToolCall).Name);
 
-        var q = ToolApprovals.Question(requests);
+        var q = ToolApprovals.Question(chain);
         Assert.True(q.Length <= CardRules.MaxQuestion);
         Assert.Contains("write_note", q);
         Assert.Equal("write_note", ToolApprovals.Names(requests));
+    }
+
+    // Delega: la catena va dal delegato che vuole lo strumento a chi ha avviato la conversazione, con le sessioni di tutti.
+    [Fact]
+    public void ApprovalState_OfADelegation_KeepsTheWholeChain()
+    {
+        List<ToolApprovalRequestContent> requests = [new("req_1", new FunctionCallContent("call_t", "write_note", new Dictionary<string, object?> { ["text"] = "ciao" }))];
+        using var inner = JsonDocument.Parse("""{"chatHistory":["esperto"]}""");
+        using var middle = JsonDocument.Parse("""{"chatHistory":["vice"]}""");
+        using var outer = JsonDocument.Parse("""{"chatHistory":["capo"]}""");
+
+        var chain = ToolApprovals.Parse(ToolApprovals.Serialize(
+        [
+            new PausedAgent("Esperto", inner.RootElement, requests),
+            new PausedAgent("Vice", middle.RootElement, [], "call_2"),
+            new PausedAgent("Capo", outer.RootElement, [], "call_1"),
+        ]), "Capo");
+
+        Assert.Equal(new[] { "Esperto", "Vice", "Capo" }, chain.Select(c => c.Agent));
+        Assert.Equal(new string?[] { null, "call_2", "call_1" }, chain.Select(c => c.CallId));
+        Assert.Equal(outer.RootElement.GetRawText(), chain[2].Session.GetRawText());
+        Assert.Equal("req_1", Assert.Single(chain[0].Requests).RequestId);
+        Assert.Empty(chain[1].Requests);
+
+        var q = ToolApprovals.Question(chain);
+        Assert.Contains("Esperto", q);
+        Assert.Contains("Vice", q); // per conto di chi lo vuole
+        Assert.Contains("write_note", q);
+    }
+
+    // Card salvate prima delle deleghe: solo "session" e "requests", dell'autore della card.
+    [Fact]
+    public void ApprovalState_InTheOldFormat_IsTheCardAuthorsSession()
+    {
+        var old = """{"session":{"chatHistory":[]},"requests":[]}""";
+        var only = Assert.Single(ToolApprovals.Parse(old, "Scrivano"));
+        Assert.Equal("Scrivano", only.Agent);
+        Assert.Null(only.CallId);
     }
 }

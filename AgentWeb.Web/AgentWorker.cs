@@ -48,31 +48,60 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         throw new InvalidOperationException(T("agent.notFound", agent));
     }
 
-    // Riprende un task fermo su una card di approvazione: stessa sessione dell'agente, più la decisione della persona.
+    // Riprende un lavoro fermo su una card di approvazione: stessa sessione dell'agente, più la decisione della persona.
     // Approvato: il FunctionInvokingChatClient esegue le chiamate in sospeso; rifiutato: il modello riceve il rifiuto e prosegue.
+    // Se lo strumento lo voleva un delegato, la catena riparte dal più interno: ogni risposta compare nel canale e diventa
+    // il risultato della chiamata ask_agent di chi aveva delegato, fino all'agente di primo livello (agent, autore della card).
     public async Task<string> ResumeApprovalAsync(string agent, string state, bool approved, string by, AgentCall call, CancellationToken ct, AgentStream? stream = null)
     {
         var s = store.Get();
-        if (s.FindLocal(agent) is not { DaemonOwner: null } local) throw new InvalidOperationException(T("agent.notFound", agent));
-        var (session, requests) = ToolApprovals.Parse(state);
+        var chain = ToolApprovals.Parse(state, agent);
         var reason = approved ? null : T("approval.rejectedBy", by);
-        List<ChatMessage> messages = [new(ChatRole.User, [.. requests.Select(r => (AIContent)r.CreateResponse(approved, reason))])];
-        return await RunLocalAsync(s, local, call, messages, session, stream, ct);
+        var answer = "";
+        for (var i = 0; i < chain.Count; i++)
+        {
+            var frame = chain[i];
+            var depth = chain.Count - 1 - i;
+            if (s.FindLocal(frame.Agent) is not { DaemonOwner: null } local) throw new InvalidOperationException(T("agent.notFound", frame.Agent));
+            List<ChatMessage> messages = i == 0
+                ? [new(ChatRole.User, [.. frame.Requests.Select(r => (AIContent)r.CreateResponse(approved, reason))])]
+                : [new(ChatRole.User, T("approval.delegateAnswered", chain[i - 1].Agent))];
+            DelegateAnswer? delegated = i == 0 ? null : new(chain[i - 1].Agent, frame.CallId, answer);
+            if (depth == 0) return await RunLocalAsync(s, local, call with { Depth = 0 }, messages, frame.Session, stream, ct, delegated);
+            try
+            {
+                answer = await AsDelegateAsync(call.ChannelId, frame.Agent, depth,
+                    () => RunLocalAsync(s, local, call with { Depth = depth }, messages, frame.Session, null, ct, delegated), ct);
+            }
+            // Il delegato vuole un altro strumento: nuova card, con le sessioni di chi aspetta ancora sopra di lui.
+            catch (DelegationPausedException p)
+            {
+                var root = s.FindLocal(chain[^1].Agent) ?? throw new InvalidOperationException(T("agent.notFound", chain[^1].Agent));
+                return await AskApprovalAsync([.. p.Chain, .. chain.Skip(i + 1)], root, call with { Depth = 0 }, "");
+            }
+            if (answer.Length == 0) answer = T("agent.noAnswer");
+            await ws.PostAsync(call.ChannelId, frame.Agent, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
+        }
+        return answer; // non si arriva qui: l'ultimo della catena è sempre di primo livello
     }
+
+    // La risposta di un delegato ripreso dopo l'approvazione, per la chiamata ask_agent (CallId) di chi l'aveva chiesta.
+    sealed record DelegateAnswer(string Agent, string? CallId, string Answer);
 
     // Agente locale: LLM del suo provider + tool MCP e strumenti nativi consentiti dalla scheda, come ChatClientAgent di MAF.
     async Task<string> RunLocalAsync(AgentSettings s, LocalAgentConfig local, AgentCall? call, List<ChatMessage> messages, JsonElement? savedSession,
-        AgentStream? stream, CancellationToken ct)
+        AgentStream? stream, CancellationToken ct, DelegateAnswer? delegated = null)
     {
         // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente; ogni tool MCP passa dalla card di approvazione.
         var (byServer, clients, notices) = await AgentConnections.ConnectMcpByServerAsync(
             s.McpServers.Where(m => local.Can(AgentTools.McpPrefix + m.Name)), store.AllowStdio, ct);
         foreach (var n in notices) log.LogWarning("{Notice}", n);
         var tools = ToolApprovals.Tools(byServer);
+        var pause = new PendingDelegation(); // un delegato fermo su un'approvazione durante questo giro
         if (call is not null)
         {
             var team = await ws.ChannelAgentNamesAsync(call.ChannelId);
-            if (local.Can(AgentTools.Collaborate)) tools.AddRange(CollaborationTools(s, local.Name, call, team, ct));
+            if (local.Can(AgentTools.Collaborate)) tools.AddRange(CollaborationTools(s, local.Name, call, team, pause, ct));
             tools.AddRange(native.For(local, call, team));
         }
         try
@@ -91,6 +120,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             var session = savedSession is { } saved ? await llm.DeserializeSessionAsync(saved, cancellationToken: ct)
                 : call is { InChat: true } ? await ChannelSessionAsync(llm, local.Name, call.ChannelId, ct)
                 : await llm.CreateSessionAsync(ct);
+            if (delegated is not null && !AnswerDelegation(llm, session, delegated))
+                messages = [new(ChatRole.User, T("approval.delegateAnswer", delegated.Agent, delegated.Answer))];
             AgentResponse response;
             try
             {
@@ -104,8 +135,13 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
                 session = await llm.CreateSessionAsync(ct);
                 response = await RunAsync(llm, messages, session, RunOptions(null), stream, ct);
             }
+            // Un delegato aspetta un'approvazione: questo agente si ferma con lui (ask_agent ha chiuso il giro con Terminate).
+            if (pause.Value is { } waiting)
+                return await AskApprovalAsync([.. waiting.Chain, new(local.Name, await llm.SerializeSessionAsync(session, cancellationToken: ct), [], waiting.CallId)],
+                    local, call, response.Text.Trim());
             var requests = ToolApprovals.Requests(response.Messages);
-            if (requests.Count > 0) return await AskApprovalAsync(llm, session, requests, local, call, response.Text.Trim(), ct);
+            if (requests.Count > 0)
+                return await AskApprovalAsync([new(local.Name, await llm.SerializeSessionAsync(session, cancellationToken: ct), requests)], local, call, response.Text.Trim());
             if (call is { InChat: true }) await KeepChannelSessionAsync(llm, session, local.Name, call.ChannelId, ct);
             return response.Text.Trim();
         }
@@ -115,27 +151,47 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         }
     }
 
-    // L'agente vuole usare strumenti MCP, che chiedono sempre approvazione. La card Approva/Rifiuta porta la sessione salvata:
-    // in un task va nel suo thread (RunTaskAsync vede la card aperta e mette il task in attesa); in chat va nel thread della
-    // richiesta e può rispondere solo chi ha menzionato l'agente (AnswerCardAsync rimette l'agente in coda in quel thread).
-    // In una delega, o in chat quando a chiedere è un agente, lo strumento non parte e l'agente lo dice.
-    async Task<string> AskApprovalAsync(ChatClientAgent llm, AgentSession session, List<ToolApprovalRequestContent> requests,
-        LocalAgentConfig local, AgentCall? call, string text, CancellationToken ct)
+    // L'agente (o un suo delegato) vuole usare strumenti MCP, che chiedono sempre approvazione. La card Approva/Rifiuta porta
+    // le sessioni salvate (chain, dal più interno a questo agente): in un task va nel suo thread (RunTaskAsync vede la card aperta
+    // e mette il task in attesa); in chat va nel thread della richiesta e può rispondere solo chi ha menzionato l'agente
+    // (AnswerCardAsync rimette l'agente in coda in quel thread). In una delega la catena risale a chi ha delegato
+    // (DelegationPausedException), fino al primo livello. In chat, quando a chiedere è un agente, lo strumento non parte e l'agente lo dice.
+    async Task<string> AskApprovalAsync(IReadOnlyList<PausedAgent> chain, LocalAgentConfig local, AgentCall? call, string text)
     {
-        var names = ToolApprovals.Names(requests);
-        if (call is not { Depth: 0 } || call.TaskId is null && call.Requester is null) return T("approval.needsTask", names);
-        var state = ToolApprovals.Serialize(await llm.SerializeSessionAsync(session, cancellationToken: ct), requests);
+        if (call is { Depth: > 0 }) throw new DelegationPausedException(chain);
+        var names = ToolApprovals.Names(chain[0].Requests);
+        if (call is null || call.TaskId is null && call.Requester is null) return T("approval.needsTask", names);
+        var state = ToolApprovals.Serialize(chain);
         try
         {
-            await ws.CreateCardAsync(call.ChannelId, local.Name, ToolApprovals.Question(requests), CardKind.Single,
+            await ws.CreateCardAsync(call.ChannelId, local.Name, ToolApprovals.Question(chain), CardKind.Single,
                 [T("approval.approve"), T("approval.reject")], allowOther: false, CardRules.DefaultHours, call.TaskId,
                 call.TaskId is null ? call.ThreadId ?? call.RequestId : call.ThreadId, state, audience: call.TaskId is null ? call.Requester : null);
         }
         catch (ArgumentException ex) { return T("approval.cannotAsk", names, ex.Message); } // es. task chiesto da un agente
-        log.LogInformation("Agente {Agent}: {Where} in attesa di approvazione per {Tools}", local.Name,
-            call.TaskId is { } taskId ? $"task {taskId}" : $"canale {call.ChannelId}", names);
+        log.LogInformation("Agente {Agent}: {Where} in attesa di approvazione per {Tools} di {Owner}", local.Name,
+            call.TaskId is { } taskId ? $"task {taskId}" : $"canale {call.ChannelId}", names, chain[0].Agent);
         // In chat la card basta: senza testo dell'agente non si pubblica nient'altro (ReplyAsync).
         return text.Length > 0 || call.InChat ? text : T("approval.waiting", names);
+    }
+
+    // Ripresa di chi aveva delegato: la chiamata ask_agent rimasta in attesa riceve la risposta vera del delegato al posto
+    // dell'avviso di attesa, così il modello la vede come risultato dello strumento. Con una storia tenuta dal servizio
+    // del modello (non in memoria) o senza quella chiamata, false: la risposta va nel messaggio di ripresa.
+    static bool AnswerDelegation(ChatClientAgent llm, AgentSession session, DelegateAnswer delegated)
+    {
+        if (llm.ChatHistoryProvider is not InMemoryChatHistoryProvider history || delegated.CallId is null) return false;
+        var messages = history.GetMessages(session).ToList();
+        var found = false;
+        foreach (var m in messages)
+            for (var i = 0; i < m.Contents.Count; i++)
+                if (m.Contents[i] is FunctionResultContent r && r.CallId == delegated.CallId)
+                {
+                    m.Contents[i] = new FunctionResultContent(r.CallId, delegated.Answer);
+                    found = true;
+                }
+        if (found) history.SetMessages(session, messages);
+        return found;
     }
 
     // La sessione dell'agente in questo canale, se ce n'è una recente e leggibile; altrimenti una nuova.
@@ -196,44 +252,89 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     }
 
     // La squadra è quella del canale: un agente collabora solo con gli agenti che chi ha creato il canale vi ha inserito.
-    List<AITool> CollaborationTools(AgentSettings s, string self, AgentCall call, List<string> team, CancellationToken ct) =>
+    List<AITool> CollaborationTools(AgentSettings s, string self, AgentCall call, List<string> team, PendingDelegation pause, CancellationToken ct) =>
     [
         AIFunctionFactory.Create(() => Directory(s, self, team) is { Length: > 0 } d ? d : T("agent.noOtherAgents"),
             "list_agents", T("tool.list_agents")),
         AIFunctionFactory.Create(
-            async (string agent, string question) => await DelegateAsync(s, self, agent, question, call, team, ct),
+            async (string agent, string question) => await DelegateAsync(s, self, agent, question, call, team, pause, ct),
             "ask_agent", T("tool.ask_agent")),
     ];
 
-    async Task<string> DelegateAsync(AgentSettings s, string self, string target, string question, AgentCall call, List<string> team, CancellationToken ct)
+    async Task<string> DelegateAsync(AgentSettings s, string self, string target, string question, AgentCall call, List<string> team,
+        PendingDelegation pause, CancellationToken ct)
     {
         var name = team.FirstOrDefault(n => n.Equals(target.TrimStart('@'), StringComparison.OrdinalIgnoreCase));
         if (name is null) return T("agent.notInChannel", target, Directory(s, self, team));
         if (name.Equals(self, StringComparison.OrdinalIgnoreCase)) return T("agent.selfDelegation");
         if (call.Depth >= MaxDelegationDepth) return T("agent.delegationLimit");
+        var invocation = FunctionInvokingChatClient.CurrentContext; // questa chiamata ask_agent (letta prima di entrare nel delegato)
 
         // Senza "@": la delega non deve far partire anche la risposta automatica alle menzioni.
         await ws.PostAsync(call.ChannelId, self, AuthorKind.Agent, T("agent.asks", name, question), WorkspaceStore.NoMentions);
-        bus.Publish(new("typing", call.ChannelId, Agent: name, Typing: true));
         try
         {
             var prompt = T("agent.prompt.delegate", name, self, question, await ws.TranscriptAsync(call.ChannelId));
-            // Un lavoro a sé: i token e il modello di chi risponde non finiscono nel lavoro di chi ha chiesto.
-            var answer = "";
-            await activity.TrackAsync(new AgentJob(call.ChannelId, name, null, call.Depth + 1),
-                async () => answer = await AskAsync(name, prompt, ct, call with { Depth = call.Depth + 1 }), "delega", ct);
+            var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1, () => AskAsync(name, prompt, ct, call with { Depth = call.Depth + 1 }), ct);
             if (answer.Length == 0) answer = T("agent.noAnswer");
             await ws.PostAsync(call.ChannelId, name, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
             return answer;
+        }
+        // Il delegato aspetta un'approvazione: il giro di questo agente si chiude qui (Terminate) e RunLocalAsync risale la catena.
+        // Una sola attesa per giro: se due deleghe parallele si fermano, la seconda torna come strumento non approvato.
+        catch (DelegationPausedException p)
+        {
+            var names = ToolApprovals.Names(p.Chain[0].Requests);
+            if (invocation is null || !pause.TrySet(p.Chain, invocation.CallContent.CallId))
+                return T("approval.cannotAsk", names, T("approval.oneAtATime"));
+            invocation.Terminate = true;
+            return T("approval.delegateWaiting", name, names);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             log.LogWarning(ex, "Delega da {From} a {To} fallita", self, name);
             return T("agent.couldNotAnswer", name, ex.GetBaseException().Message);
         }
+    }
+
+    // Il lavoro di un delegato: un lavoro a sé (i token e il modello di chi risponde non finiscono in quello di chi ha chiesto),
+    // con l'indicatore "sta scrivendo". Fermarsi su un'approvazione non è un errore: l'attesa esce dopo aver chiuso il lavoro.
+    async Task<string> AsDelegateAsync(int channelId, string name, int depth, Func<Task<string>> work, CancellationToken ct)
+    {
+        bus.Publish(new("typing", channelId, Agent: name, Typing: true));
+        try
+        {
+            var answer = "";
+            DelegationPausedException? paused = null;
+            await activity.TrackAsync(new AgentJob(channelId, name, null, depth), async () =>
+            {
+                try { answer = await work(); }
+                catch (DelegationPausedException p) { paused = p; }
+            }, "delega", ct);
+            return paused is null ? answer : throw paused;
+        }
         finally
         {
-            bus.Publish(new("typing", call.ChannelId, Agent: name, Typing: false));
+            bus.Publish(new("typing", channelId, Agent: name, Typing: false));
+        }
+    }
+
+    // Il delegato fermo su un'approvazione durante il giro di un agente, e la chiamata ask_agent che aspetta la sua risposta.
+    sealed class PendingDelegation
+    {
+        (IReadOnlyList<PausedAgent> Chain, string CallId)? value;
+        readonly Lock gate = new();
+
+        public (IReadOnlyList<PausedAgent> Chain, string CallId)? Value { get { lock (gate) return value; } }
+
+        public bool TrySet(IReadOnlyList<PausedAgent> chain, string callId)
+        {
+            lock (gate)
+            {
+                if (value is not null) return false;
+                value = (chain, callId);
+                return true;
+            }
         }
     }
 

@@ -352,7 +352,10 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && (await Current()).Status != WorkStatus.Failed; i++) await Task.Delay(100);
         var t = await Current();
         Assert.Equal((WorkStatus.Failed, "Cindy"), (t.Status, t.Assignee));
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
+        // Il task diventa «Fallito» (HandToRequesterAsync) prima che il worker pubblichi la nota: si aspetta anche il messaggio.
+        async Task<List<MessageDto>> Messages() => (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
+        var messages = await Messages();
+        for (var i = 0; i < 100 && !messages.Any(m => m.Author == "Cindy"); i++) { await Task.Delay(100); messages = await Messages(); }
         Assert.DoesNotContain(messages, m => m.Text.Contains("passa a te"));
         Assert.Contains(messages, m => m.Author == "Cindy" && m.Text.Contains("PDF o Markdown"));
     }
