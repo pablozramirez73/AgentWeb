@@ -131,6 +131,7 @@ builder.Services.AddSingleton<AgentStops>(); // pulsante "Ferma" dei lavori in c
 builder.Services.AddSingleton<WorkspaceStore>();
 builder.Services.AddSingleton<AgentSessionStore>(); // sessione degli agenti per canale (SessionHistory)
 builder.Services.AddSingleton<WorkflowCheckpointStore>(); // checkpoint dei workflow MAF su Postgres (ripresa dopo un riavvio)
+builder.Services.AddSingleton<TaskWorkflowRunner>(); // i task degli agenti come workflow MAF (piano, sotto-compiti in parallelo, composizione)
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddHostedService<AgentWorker>();
 builder.Services.AddSingleton<PushSender>();

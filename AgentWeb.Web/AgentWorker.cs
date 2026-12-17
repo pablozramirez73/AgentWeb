@@ -261,6 +261,12 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             "ask_agent", T("tool.ask_agent")),
     ];
 
+    // Sotto-compito del workflow di un task (TaskWorkflow): come una chiamata ask_agent di self (domanda e risposta nel canale),
+    // ma fuori da un giro del modello, quindi senza una sessione di chi coordina da mettere in pausa. Se il delegato vuole
+    // uno strumento da approvare la risposta lo dice, e chi coordina può chiederlo di nuovo con ask_agent nella composizione.
+    public async Task<string> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct) =>
+        await DelegateAsync(store.Get(), self, target, question, call, await ws.ChannelAgentNamesAsync(call.ChannelId), new PendingDelegation(), ct);
+
     async Task<string> DelegateAsync(AgentSettings s, string self, string target, string question, AgentCall call, List<string> team,
         PendingDelegation pause, CancellationToken ct)
     {
@@ -285,7 +291,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         catch (DelegationPausedException p)
         {
             var names = ToolApprovals.Names(p.Chain[0].Requests);
-            if (invocation is null || !pause.TrySet(p.Chain, invocation.CallContent.CallId))
+            if (invocation is null) return T("approval.cannotAsk", names, T("approval.inSubtask")); // sotto-compito del workflow (ConsultAsync)
+            if (!pause.TrySet(p.Chain, invocation.CallContent.CallId))
                 return T("approval.cannotAsk", names, T("approval.oneAtATime"));
             invocation.Terminate = true;
             return T("approval.delegateWaiting", name, names);
@@ -345,7 +352,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 // Parallelo: fino a Agents:MaxParallel job insieme (default: numero di core). Due job dello stesso agente nello stesso canale
 // restano in ordine (la seconda risposta vede la prima); agenti diversi, o canali diversi, lavorano contemporaneamente.
 public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntime runtime, AgentSettingsStore settings, WorkspaceBus bus,
-    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentStops stops, TimeProvider time, IConfiguration config, ILogger<AgentWorker> log) : BackgroundService
+    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentStops stops, TaskWorkflowRunner workflows, TimeProvider time, IConfiguration config,
+    ILogger<AgentWorker> log) : BackgroundService
 {
     readonly int parallelism = Math.Max(1, config.GetValue("Agents:MaxParallel", Environment.ProcessorCount));
     readonly KeyedLocks conversations = new();
@@ -487,6 +495,34 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     string SecretHint(string agent) => IsDaemon(agent) ? "\n" + T("agent.prompt.secret", SecretRules.Marker) : "";
     static string HandMarker => T("agent.handMarker");
 
+    // Il piano del task: chi coordina sceglie i sotto-compiti da affidare in parallelo agli altri agenti del canale.
+    // Solo agenti locali (sul server) che possono collaborare, e solo se nel canale c'è qualcuno a cui affidarli.
+    // Un modello che non risponde in JSON, o un errore, vuol dire nessun piano: il task procede come prima, tutto in composizione.
+    async Task<IReadOnlyList<Subtask>> PlanAsync(AgentJob job, TaskDto task, string context, CancellationToken ct)
+    {
+        var s = settings.Get();
+        if (s.FindLocal(job.Agent) is not { DaemonOwner: null } local || !local.Can(AgentTools.Collaborate)) return [];
+        var team = await ws.ChannelAgentNamesAsync(job.ChannelId);
+        var directory = AgentRuntime.Directory(s, job.Agent, team);
+        if (directory.Length == 0) return [];
+        var prompt = T("agent.prompt.plan", job.Agent, task.Id, task.Title, (task.Description + "\n" + context).Trim(), directory, TaskWorkflow.MaxSubtasks);
+        try
+        {
+            var reply = await llms.For(local).GetResponseAsync([new(ChatRole.System, local.Prompt), new(ChatRole.User, prompt)], null, ct);
+            var plan = TaskPlanParser.Parse(reply.Text, team, job.Agent);
+            log.LogInformation("Task {Task}: {Count} sotto-compiti in parallelo", task.Id, plan.Count);
+            return plan;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            log.LogWarning(ex, "Task {Task}: piano non riuscito, procede senza sotto-compiti", task.Id);
+            return [];
+        }
+    }
+
+    static string Subtasks(IReadOnlyList<SubtaskResult> results) => results.Count == 0 ? ""
+        : T("agent.prompt.taskSubtasks", string.Join("\n\n", results.Select(r => $"[{r.Subtask!.Agent}] {r.Subtask.Question}\n{r.Answer}")));
+
     async Task RunTaskAsync(AgentJob job, int taskId, AgentStops.Scope stop, CancellationToken ct)
     {
         if (await ws.StartTaskAsync(taskId) is not { } task) return; // già preso o chiuso
@@ -495,6 +531,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         catch (Exception) when (stop.StoppedBy is { } by && ct.IsCancellationRequested)
         {
             // Task fermato: non torna "da fare" (ripartirebbe da solo al riavvio), si chiude come fallito con il motivo.
+            // Anche i checkpoint del suo workflow non servono più.
+            await workflows.ForgetAsync(taskId);
             var text = StoppedText(job.Agent, stream, by);
             await ws.FinishTaskAsync(taskId, WorkStatus.Failed, T("agent.stoppedTask", by.Split('@')[0]));
             await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, text, WorkspaceStore.NoMentions, parentId: task.MessageId);
@@ -522,11 +560,18 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 // Task nato da un messaggio: il thread della richiesta è la sua conversazione (risultato, domande, correzioni).
                 var thread = task.MessageId is { } root ? await ws.ThreadTranscriptAsync(root) : null;
                 var answers = await ws.CardAnswersForTaskAsync(taskId);
-                var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description,
-                    (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers)),
-                    await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
+                var context = (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers));
                 startedAt = DateTimeOffset.UtcNow;
-                result = (await runtime.AskAsync(job.Agent, prompt, ct, call, stream)).Trim();
+                // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
+                result = (await workflows.RunAsync(taskId, new TaskWorkflowSteps(
+                    PlanAsync: token => PlanAsync(job, task, context, token),
+                    ConsultAsync: (subtask, token) => runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token),
+                    ComposeAsync: async (results, token) =>
+                    {
+                        var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description, context + Subtasks(results),
+                            await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
+                        return await runtime.AskAsync(job.Agent, prompt, token, call, stream);
+                    }), ct)).Trim();
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
