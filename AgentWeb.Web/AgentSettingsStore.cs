@@ -42,7 +42,7 @@ public sealed class AgentSettingsStore(IWebHostEnvironment env, IConfiguration c
 
     public void Save(AgentSettings settings)
     {
-        var errors = settings.Validate(AllowStdio, AllowExecute);
+        var errors = settings.ClearUnsupportedLimits().Validate(AllowStdio, AllowExecute);
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         lock (gate)
         {
@@ -56,6 +56,21 @@ public sealed class AgentSettingsStore(IWebHostEnvironment env, IConfiguration c
             cachedAt = File.GetLastWriteTimeUtc(path);
         }
         icons.For(settings.LocalAgents.Where(a => a.Enabled)); // agenti nuovi: l'icona si disegna subito, in background
+    }
+
+    // Leggi-modifica-scrivi sotto lo stesso gate di Save: chi cambia un pezzo (un agente, un peer A2A) non sovrascrive
+    // ciò che un altro ha salvato nel frattempo, perché legge la versione aggiornata e scrive prima che altri possano farlo.
+    // mutate riceve una copia fresca e deve essere breve e sincrona (gira sotto lock); true = salva, false = niente da fare.
+    // Un'eccezione di mutate o della validazione lascia il file com'era. Vale per questa replica: tra repliche, l'ultima vince.
+    public bool Update(Func<AgentSettings, bool> mutate)
+    {
+        lock (gate) // Lock è rientrante: Get (Text) e Save lo riprendono
+        {
+            var s = Get();
+            if (!mutate(s)) return false;
+            Save(s);
+            return true;
+        }
     }
 
     public Task<AgentSettingsView> GetAsync(CancellationToken ct = default) => Task.FromResult(new AgentSettingsView(Get(), AllowStdio, AllowExecute));

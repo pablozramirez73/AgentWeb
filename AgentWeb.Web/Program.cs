@@ -126,6 +126,7 @@ builder.Services.AddScoped<IChatClient>(sp => new DebateChatClient(sp.GetRequire
 // Workspace: canali, messaggi, task, eventi in tempo reale e worker degli agenti.
 builder.Services.AddSingleton<WorkspaceBus>();
 builder.Services.AddSingleton<AgentQueue>();
+builder.Services.AddSingleton<AgentLimits>(); // tempo massimo e budget di token di ogni lavoro (scheda dell'agente o Agents:*)
 builder.Services.AddSingleton<AgentActivity>();
 builder.Services.AddSingleton<AgentStops>(); // pulsante "Ferma" dei lavori in corso
 builder.Services.AddSingleton<ChannelCache>(); // canali, membri, agenti e ultimi messaggi in memoria (vedi ChannelCache)

@@ -21,7 +21,7 @@ public sealed record AgentCall(int ChannelId, int Depth, string? Focus = null, i
 // Esegue un agente (LLM del suo provider + tool MCP + strumenti per collaborare, oppure remoto via A2A).
 // Collaborazione: un agente chiama ask_agent per consultare un altro agente; domanda e risposta compaiono nel canale.
 public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, WorkspaceStore ws, WorkspaceBus bus, NativeTools native, MemoryStore memory,
-    AgentActivity activity, AgentSessionStore sessions, ILogger<AgentRuntime> log)
+    AgentActivity activity, AgentLimits limits, AgentSessionStore sessions, ILogger<AgentRuntime> log)
 {
     public const int MaxDelegationDepth = 2; // A chiede a B, B può chiedere a C; C non delega oltre (niente catene infinite)
 
@@ -71,7 +71,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             try
             {
                 answer = await AsDelegateAsync(call.ChannelId, frame.Agent, depth,
-                    () => RunLocalAsync(s, local, call with { Depth = depth }, messages, frame.Session, null, ct, delegated), ct);
+                    token => RunLocalAsync(s, local, call with { Depth = depth }, messages, frame.Session, null, token, delegated), ct);
             }
             // Il delegato vuole un altro strumento: nuova card, con le sessioni di chi aspetta ancora sopra di lui.
             catch (DelegationPausedException p)
@@ -281,7 +281,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         try
         {
             var prompt = T("agent.prompt.delegate", name, self, question, await ws.TranscriptAsync(call.ChannelId));
-            var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1, () => AskAsync(name, prompt, ct, call with { Depth = call.Depth + 1 }), ct);
+            var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1, token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }), ct);
             if (answer.Length == 0) answer = T("agent.noAnswer");
             await ws.PostAsync(call.ChannelId, name, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
             return answer;
@@ -306,7 +306,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 
     // Il lavoro di un delegato: un lavoro a sé (i token e il modello di chi risponde non finiscono in quello di chi ha chiesto),
     // con l'indicatore "sta scrivendo". Fermarsi su un'approvazione non è un errore: l'attesa esce dopo aver chiuso il lavoro.
-    async Task<string> AsDelegateAsync(int channelId, string name, int depth, Func<Task<string>> work, CancellationToken ct)
+    async Task<string> AsDelegateAsync(int channelId, string name, int depth, Func<CancellationToken, Task<string>> work, CancellationToken ct)
     {
         bus.Publish(new("typing", channelId, Agent: name, Typing: true));
         try
@@ -315,7 +315,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
             DelegationPausedException? paused = null;
             await activity.TrackAsync(new AgentJob(channelId, name, null, depth), async () =>
             {
-                try { answer = await work(); }
+                try { answer = await limits.WithinTimeLimitAsync(name, work, ct); } // tempo massimo del delegato (AgentLimits)
                 catch (DelegationPausedException p) { paused = p; }
             }, "delega", ct);
             return paused is null ? answer : throw paused;
@@ -352,7 +352,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
 // Parallelo: fino a Agents:MaxParallel job insieme (default: numero di core). Due job dello stesso agente nello stesso canale
 // restano in ordine (la seconda risposta vede la prima); agenti diversi, o canali diversi, lavorano contemporaneamente.
 public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntime runtime, AgentSettingsStore settings, WorkspaceBus bus,
-    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentStops stops, TaskWorkflowRunner workflows, TimeProvider time, IConfiguration config,
+    MemoryStore memory, LlmClients llms, AgentActivity activity, AgentLimits limits, AgentStops stops, TaskWorkflowRunner workflows, TimeProvider time, IConfiguration config,
     ILogger<AgentWorker> log) : BackgroundService
 {
     readonly int parallelism = Math.Max(1, config.GetValue("Agents:MaxParallel", Environment.ProcessorCount));
@@ -457,11 +457,11 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         string reply;
         // Risposta a una card di approvazione chiesta in chat: riprende la sessione salvata sulla card con la decisione.
         if (job.ParentId is { } root && await ws.TakeChatApprovalAsync(job.ChannelId, job.Agent, root) is { } approval)
-            reply = (await runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call with { Requester = approval.By }, ct, stream)).Trim();
+            reply = (await limits.WithinTimeLimitAsync(job.Agent, token => runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call with { Requester = approval.By }, token, stream), ct)).Trim();
         else
         {
             var prompt = T("agent.prompt.reply", job.Agent, await ws.TranscriptAsync(job.ChannelId), TakeMarker, await TeamAsync(job.Agent, job.ChannelId)) + SecretHint(job.Agent);
-            reply = await runtime.AskAsync(job.Agent, prompt, ct, call, stream);
+            reply = await limits.WithinTimeLimitAsync(job.Agent, token => runtime.AskAsync(job.Agent, prompt, token, call, stream), ct);
         }
         // Fermo su una card di approvazione appena chiesta: la domanda è già nel thread, nessun altro messaggio.
         if (reply.Length == 0 && await ws.AwaitsChatApprovalAsync(job.ChannelId, job.Agent, startedAt)) return;
@@ -553,7 +553,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             if (await ws.TakeApprovalAsync(taskId) is { } approval)
             {
                 startedAt = DateTimeOffset.UtcNow;
-                result = (await runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call, ct, stream)).Trim();
+                result = (await limits.WithinTimeLimitAsync(job.Agent, token => runtime.ResumeApprovalAsync(job.Agent, approval.State, approval.Approved, approval.By, call, token, stream), ct)).Trim();
             }
             else
             {
@@ -563,7 +563,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 var context = (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers));
                 startedAt = DateTimeOffset.UtcNow;
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
-                result = (await workflows.RunAsync(taskId, new TaskWorkflowSteps(
+                // Tutto il workflow sta nel tempo massimo dell'agente che coordina (AgentLimits).
+                result = (await limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
                     PlanAsync: token => PlanAsync(job, task, context, token),
                     ConsultAsync: (subtask, token) => runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token),
                     ComposeAsync: async (results, token) =>
@@ -571,11 +572,12 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description, context + Subtasks(results),
                             await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
                         return await runtime.AskAsync(job.Agent, prompt, token, call, stream);
-                    }), ct)).Trim();
+                    }), work), ct)).Trim();
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            await workflows.ForgetAsync(taskId); // es. tempo massimo: il workflow non va ripreso
             await ws.FinishTaskAsync(taskId, WorkStatus.Failed, ex.GetBaseException().Message);
             throw;
         }

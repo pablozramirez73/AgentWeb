@@ -4,6 +4,8 @@ using System.Diagnostics.Metrics;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 
+using static AgentWeb.Shared.Lang;
+
 namespace AgentWeb.Web;
 
 // Cosa stanno facendo gli agenti: lavori in corso e ultimi completati (pagina Attività), più la telemetria
@@ -42,25 +44,43 @@ public sealed class AgentActivity
     readonly IDbContextFactory<AppDb> dbf;
     readonly ILogger<AgentActivity> log;
 
-    public AgentActivity(IDbContextFactory<AppDb> dbf, ILogger<AgentActivity> log)
+    readonly AgentLimits limits;
+
+    public AgentActivity(IDbContextFactory<AppDb> dbf, AgentLimits limits, ILogger<AgentActivity> log)
     {
-        this.dbf = dbf; this.log = log;
+        this.dbf = dbf; this.limits = limits; this.log = log;
         Meter.CreateObservableGauge("agentweb.agent.running", () => running.Count, description: "Lavori degli agenti in corso");
     }
 
-    // Token del lavoro in corso: UsageChatClient ci somma ogni risposta del modello fatta dentro TrackAsync (anche dagli strumenti).
-    public sealed class Usage
+    // Token del lavoro in corso: UsageChatClient ci somma ogni risposta del modello fatta dentro TrackAsync (anche dagli strumenti)
+    // e prima di ogni chiamata controlla il budget. Una delega (ask_agent) è un lavoro figlio con Parent: i suoi token contano
+    // anche in quelli di ogni antenato ("sottoalbero"), così il budget di un agente copre anche il lavoro che ha delegato.
+    public sealed class Usage(string agent, long budget, Usage? parent)
     {
-        long input, output;
+        long input, output, subtree;
+        public string Agent => agent;
+        public long Budget => budget; // token massimi, deleghe comprese; 0 = nessun limite
+        public Usage? Parent => parent;
         public long Input => Interlocked.Read(ref input);
         public long Output => Interlocked.Read(ref output);
+        public long Subtree => Interlocked.Read(ref subtree);
         public string? Model { get; set; }
+
         public void Add(UsageDetails? d, string model)
         {
             if (d is null) return;
-            Interlocked.Add(ref input, d.InputTokenCount ?? 0);
-            Interlocked.Add(ref output, d.OutputTokenCount ?? 0);
+            var (i, o) = (d.InputTokenCount ?? 0, d.OutputTokenCount ?? 0);
+            Interlocked.Add(ref input, i);
+            Interlocked.Add(ref output, o);
+            for (var u = this; u is not null; u = u.Parent) Interlocked.Add(ref u.subtree, i + o);
             Model = model;
+        }
+
+        // Prima di una chiamata al modello: se questo lavoro o un suo antenato ha finito il budget, ci si ferma.
+        public void EnsureBudget()
+        {
+            for (var u = this; u is not null; u = u.Parent)
+                if (u.Budget > 0 && u.Subtree >= u.Budget) throw new TokenBudgetExceededException(u.Agent, u.Budget, u.Subtree);
         }
     }
     public static readonly AsyncLocal<Usage?> Current = new();
@@ -80,7 +100,7 @@ public sealed class AgentActivity
         span?.SetTag("agentweb.channel", job.ChannelId);
         if (job.TaskId is { } t) span?.SetTag("agentweb.task", t);
         running[run.Id] = run;
-        var usage = Current.Value = new Usage();
+        var usage = Current.Value = new Usage(job.Agent, limits.TokenBudgetFor(job.Agent), Current.Value);
         var watch = Stopwatch.StartNew();
         string? error = null;
         var cancelled = false;
@@ -144,3 +164,7 @@ public sealed class AgentActivity
     public (List<Run> Running, List<Run> Recent) Snapshot() =>
         (running.Values.OrderBy(r => r.StartedAt).ToList(), recent.Reverse().ToList());
 }
+
+// Budget di token di un lavoro finito: il lavoro si ferma con un errore leggibile (nel canale e nel task).
+public sealed class TokenBudgetExceededException(string agent, long budget, long used)
+    : InvalidOperationException(T("agent.budgetExceeded", agent, used, budget));
