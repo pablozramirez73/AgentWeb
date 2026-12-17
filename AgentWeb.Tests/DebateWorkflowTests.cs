@@ -35,8 +35,19 @@ public sealed class DebateWorkflowTests
     public async Task Rounds_LimitTheNumberOfTurns()
     {
         var a = new ScriptedLlm("A");
-        var updates = await DebateWorkflow.RunAsync([new("Solo", null, a)], [new(ChatRole.User, "x")], rounds: 3).ToListAsync();
-        Assert.Equal(["A1", "A2", "A3"], Blocks(updates).Select(x => x.Text));
+        var b = new ScriptedLlm("B");
+        var updates = await DebateWorkflow.RunAsync([a.As("Alfa"), b.As("Beta")], [new(ChatRole.User, "x")], rounds: 3).ToListAsync();
+        Assert.Equal(["A1", "B1", "A2", "B2", "A3", "B3"], Blocks(updates).Select(x => x.Text));
+    }
+
+    // Il GroupChatHost di MAF chiude se tocca di nuovo a chi ha appena parlato (non ha nulla di nuovo a cui rispondere):
+    // con un solo agente il dibattito è un intervento solo, qualunque sia rounds.
+    [Fact]
+    public async Task SingleParticipant_SpeaksOnce()
+    {
+        var a = new ScriptedLlm("A");
+        var updates = await DebateWorkflow.RunAsync([a.As("Solo")], [new(ChatRole.User, "x")], rounds: 3).ToListAsync();
+        Assert.Equal(["A1"], Blocks(updates).Select(x => x.Text));
     }
 
     [Fact]

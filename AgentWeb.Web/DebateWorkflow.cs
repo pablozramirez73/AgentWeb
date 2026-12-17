@@ -15,6 +15,7 @@ public sealed record DebateParticipant(string Name, string? Prompt, IChatClient?
 
 // Il dibattito come group chat dei Workflow di Microsoft Agent Framework: ogni partecipante è un AIAgent,
 // il RoundRobinGroupChatManager dà la parola a turno e chiude dopo rounds × partecipanti interventi.
+// Con un solo partecipante l'intervento è uno: il GroupChatHost chiude se tocca di nuovo a chi ha appena parlato.
 // Il GroupChatHost di MAF tiene la conversazione e la inoltra a tutti; ogni agente la vede nella sua sessione.
 public static class DebateWorkflow
 {
