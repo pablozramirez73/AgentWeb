@@ -50,21 +50,21 @@ public sealed class WorkflowGraphTests
         Assert.All(Slots, s => Assert.Equal(Idle, Of(planning, s)));
 
         // Due sotto-compiti su quattro slot: uno fatto, uno in corso, due senza lavoro.
-        var working = Run(WorkflowPhases.Subtasks, WorkflowPhases.Running, new("a", "q", true), new("b", "q", false));
+        var working = Run(WorkflowPhases.Subtasks, WorkflowPhases.Running, new WorkflowSubtaskDto("a", "q", true), new WorkflowSubtaskDto("b", "q", false));
         Assert.Equal([Done, Done, Running, Skipped, Skipped, Idle, Idle, Idle, Idle], g.Nodes.Select(n => Of(working, n.Id)));
 
         // Card di approvazione aperta: la composizione ha finito, il RequestPort aspetta.
-        var waiting = Run(WorkflowPhases.Compose, WorkflowPhases.Waiting, new("a", "q", true));
+        var waiting = Run(WorkflowPhases.Compose, WorkflowPhases.Waiting, new WorkflowSubtaskDto("a", "q", true));
         Assert.Equal((Done, Done, Waiting, Idle), (Of(waiting, "gather"), Of(waiting, "compose"), Of(waiting, "approval"), Of(waiting, "resume")));
 
         // Ripartito con la risposta alla card: approvazione fatta, ripresa in corso; i sotto-compiti di prima non si conoscono.
         var resumed = Run(WorkflowPhases.Compose, WorkflowPhases.Running) with { AfterApproval = true };
         Assert.Equal((Done, Done, Running, Idle), (Of(resumed, "compose"), Of(resumed, "approval"), Of(resumed, "resume"), Of(resumed, "subtask-0")));
 
-        var failed = Run(WorkflowPhases.Compose, WorkflowPhases.Failed, new("a", "q", true));
+        var failed = Run(WorkflowPhases.Compose, WorkflowPhases.Failed, new WorkflowSubtaskDto("a", "q", true));
         Assert.Equal((Done, Halted, Idle), (Of(failed, "plan"), Of(failed, "compose"), Of(failed, "approval")));
 
-        var done = Run(WorkflowPhases.Done, WorkflowPhases.Succeeded, new("a", "q", true));
+        var done = Run(WorkflowPhases.Done, WorkflowPhases.Succeeded, new WorkflowSubtaskDto("a", "q", true));
         Assert.Equal((Done, Done, Skipped, Idle), (Of(done, "compose"), Of(done, "subtask-0"), Of(done, "subtask-1"), Of(done, "resume")));
     }
 
