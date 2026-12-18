@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Agents.AI;
 using Microsoft.Agents.AI.Workflows;
 using Microsoft.Extensions.AI;
+using AgentWeb.Shared.Workspace;
 
 using static AgentWeb.Shared.Lang;
 
@@ -34,6 +35,22 @@ public static class DebateWorkflow
             .AddParticipants(agents)
             .WithName("debate")
             .Build();
+    }
+
+    // Il grafo del group chat per la pagina Orchestrazioni, letto dal workflow vero (WorkflowGraph): l'host di MAF che dà la
+    // parola e un nodo per partecipante, con il nome dell'agente come Label. Gli esecutori dei partecipanti hanno id
+    // "{nome}_{id}" (GetDescriptiveId di MAF): il partecipante si riconosce dall'agente della binding (id "p{indice}").
+    public static WorkflowGraphDto Graph(IReadOnlyList<string> names)
+    {
+        var workflow = Build([.. names.Select(n => new DebateParticipant(n, null, null, (_, _) => throw new NotSupportedException()))], 1);
+        var agents = workflow.ReflectExecutors()
+            .Where(b => b.Value is AIAgentBinding)
+            .ToDictionary(b => b.Key, b => ParticipantIndex(((AIAgentBinding)b.Value).Agent.Id, names.Count));
+        var graph = WorkflowGraph.From(workflow);
+        return graph with
+        {
+            Nodes = [.. graph.Nodes.Select(n => agents.GetValueOrDefault(n.Id) is { } i ? n with { Label = names[i] } : n)],
+        };
     }
 
     // Esegue il workflow e restituisce gli interventi in streaming: ogni intervento ha MessageId e AuthorName propri

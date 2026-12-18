@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -177,6 +178,24 @@ public sealed class AgUiChatEndpointTests : IAsyncLifetime
         Assert.Empty(open);
         Assert.NotEmpty(texts);
         Assert.All(texts.Values, t => Assert.Equal("Risposta in streaming", t.ToString()));
+    }
+
+    // Il dibattito finito compare nella pagina Orchestrazioni di chi l'ha avviato, con il grafo del group chat; non per gli altri.
+    [Fact]
+    public async Task Chat_ShowsTheDebateInOrchestrations_OnlyToWhoStartedIt()
+    {
+        await app.CreateUserAsync("carla@test.it");
+        using var bruno = await app.LoginAsync("bruno@test.it");
+        using var carla = await app.LoginAsync("carla@test.it");
+        using (var r = await bruno.PostAsync("/api/chat", Input("thread-4", "run-4"))) { r.EnsureSuccessStatusCode(); await r.Content.ReadAsStringAsync(); }
+
+        var runs = await bruno.GetFromJsonAsync<List<AgentWeb.Shared.Workspace.DebateRunDto>>("/api/workspace/workflows/debates");
+        var debate = Assert.Single(runs!, d => d.Participants.Any(p => p.Name == "Relatore") && d.FinishedAt is not null);
+        Assert.Equal(AgentWeb.Shared.Workspace.WorkflowPhases.Succeeded, debate.Status);
+        Assert.True(debate.Participants.Single().Turns >= 1);
+        Assert.Contains(debate.Graph.Nodes, n => n.Label == "Relatore");
+        Assert.All(debate.States.Values, s => Assert.Equal(AgentWeb.Shared.Workspace.WorkflowNodeStates.Done, s));
+        Assert.Empty((await carla.GetFromJsonAsync<List<AgentWeb.Shared.Workspace.DebateRunDto>>("/api/workspace/workflows/debates"))!);
     }
 
     // Stato condiviso AG-UI: uno STATE_SNAPSHOT prima del testo, STATE_DELTA (RFC 6902) mai a metà di un messaggio,

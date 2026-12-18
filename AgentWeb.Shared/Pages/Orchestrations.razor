@@ -34,6 +34,8 @@
     bool loading = true, busy;
     string? error, loadError, notice; // error: dell'ultima azione; loadError: dell'ultimo caricamento
     List<WorkflowRunDto> runs = [];
+    List<DebateRunDto> debates = [];
+    WorkflowGraphDto? graph; // la forma del workflow dei task: si legge una volta (non cambia mentre il server gira)
     List<ChannelDto> channels = [];
     List<string> channelAgents = [];
     readonly CancellationTokenSource stop = new();
@@ -80,7 +82,13 @@
     {
         try
         {
-            if (tab == "workflows") runs = await Ws.GetWorkflowsAsync();
+            if (tab == "workflows")
+            {
+                runs = await Ws.GetWorkflowsAsync();
+                // Un server più vecchio dell'app (MAUI) non ha il grafo: la pagina resta com'era, senza disegno.
+                if (graph is null) try { graph = await Ws.GetWorkflowGraphAsync(); } catch (Exception ex) when (ex is not OperationCanceledException) { }
+                try { debates = await Ws.GetDebatesAsync(); } catch (Exception ex) when (ex is not OperationCanceledException) { debates = []; }
+            }
             else
             {
                 channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
@@ -110,15 +118,39 @@
 
     RenderFragment Workflows() => __builder =>
     {
-        if (runs.Count == 0)
+        if (runs.Count == 0 && debates.Count == 0)
         {
             <div class="orch-empty"><p>@T("orch.noWorkflows")</p><p class="text-muted">@T("orch.noWorkflows.help")</p></div>
             return;
         }
         <div class="wf-list">
             @foreach (var r in runs) { @WorkflowCard(r) }
+            @foreach (var d in debates) { @DebateCard(d) }
         </div>
     };
+
+    // Un dibattito (group chat MAF): l'host che dà la parola e i partecipanti, con chi parla ora e quanti interventi ha fatto ognuno.
+    RenderFragment DebateCard(DebateRunDto d) =>
+        @<article class="wf" @key="DebateKey(d)">
+            <header class="wf-head">
+                <span class="sq st-@d.Status" aria-hidden="true"></span>
+                <strong class="wf-title">@T("orch.debate.title")</strong>
+                <span class="mono muted">@T("orch.debate.turns", d.Turn, d.TotalTurns) · @T("orch.status." + d.Status)</span>
+                <a class="btn btn-outline-secondary btn-sm ms-auto" href="debate">@T("orch.debate.open")</a>
+            </header>
+            <ul class="speakers">
+                @foreach (var p in d.Participants)
+                {
+                    <li class="speaker @(p.Speaking ? "on" : "")">@p.Name <span class="mono">@p.Turns</span></li>
+                }
+            </ul>
+            <details class="wf-graph-box" open="@(d.Status == WorkflowPhases.Running)">
+                <summary>@T("orch.graph.show")</summary>
+                <WorkflowGraphView Graph="d.Graph" States="d.States" />
+            </details>
+            @if (d.Error is { } err) { <p class="wf-error">@err</p> }
+            <p class="mono muted mb-0">@Time(d.StartedAt, d.FinishedAt)</p>
+        </article>;
 
     RenderFragment WorkflowCard(WorkflowRunDto r) =>
         @<article class="wf" @key="r.TaskId">
@@ -134,7 +166,17 @@
                     <li class="phase @PhaseClass(r, p)">@T("orch.phase." + p)</li>
                 }
             </ol>
-            @if (r.Resumed) { <p class="muted small mb-1">@T("orch.resumed")</p> }
+            @if (r.AfterApproval) { <p class="muted small mb-1">@T("orch.afterApproval")</p> }
+            else if (r.Resumed) { <p class="muted small mb-1">@T("orch.resumed")</p> }
+            @if (graph is not null)
+            {
+                @* Aperto finché il workflow lavora o aspetta; chiuso per quelli conclusi (si apre a mano). *@
+                <details class="wf-graph-box" open="@(r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting)">
+                    <summary>@T("orch.graph.show")</summary>
+                    <WorkflowGraphView Graph="graph" States="WorkflowNodeStates.For(r, graph)" Labels="SlotLabels(r)" />
+                    <p class="muted small mb-0">@T("orch.graph.legend")</p>
+                </details>
+            }
             @if (r.Subtasks.Count > 0)
             {
                 <ul class="subtasks">
@@ -154,8 +196,14 @@
                 </ul>
             }
             @if (r.Error is { } err) { <p class="wf-error">@err</p> }
-            <p class="mono muted mb-0">@Time(r)</p>
+            <p class="mono muted mb-0">@Time(r.StartedAt, r.FinishedAt)</p>
         </article>;
+
+    static string DebateKey(DebateRunDto d) => $"debate-{d.Id}"; // distinto dai TaskId delle card dei task
+
+    // Gli slot dei sotto-compiti nel grafo mostrano l'agente a cui sono affidati.
+    static Dictionary<string, string> SlotLabels(WorkflowRunDto r) =>
+        r.Subtasks.Select((s, i) => (Id: WorkflowNodeStates.SubtaskPrefix + i, s.Agent)).ToDictionary(x => x.Id, x => x.Agent);
 
     static readonly string[] Phases = [WorkflowPhases.Plan, WorkflowPhases.Subtasks, WorkflowPhases.Compose, WorkflowPhases.Done];
 
@@ -169,11 +217,11 @@
         return r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting ? "on" : "halted";
     }
 
-    static string Time(WorkflowRunDto r)
+    static string Time(DateTimeOffset startedAt, DateTimeOffset? finishedAt)
     {
-        var start = r.StartedAt.ToLocalTime().ToString("dd/MM HH:mm");
-        if (r.FinishedAt is not { } end) return start;
-        var seconds = (int)Math.Max(0, (end - r.StartedAt).TotalSeconds);
+        var start = startedAt.ToLocalTime().ToString("dd/MM HH:mm");
+        if (finishedAt is not { } end) return start;
+        var seconds = (int)Math.Max(0, (end - startedAt).TotalSeconds);
         return $"{start} · {seconds / 60}m {seconds % 60:00}s";
     }
 

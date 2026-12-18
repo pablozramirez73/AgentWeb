@@ -121,7 +121,9 @@ builder.Services.AddSingleton<SafeFetch>();     // fetch_url sicuro per gli agen
 builder.Services.AddSingleton(sp => { var s = sp.GetRequiredService<AgentSettingsStore>(); return new AgentFiles(s.FilesRoot, s.AllowExecute); });
 builder.Services.AddSingleton<NativeTools>();
 builder.Services.AddSingleton<AGUI.Formatting.IAGUIEventStreamFormatter, AGUI.Formatting.SseEventStreamFormatter>();
-builder.Services.AddScoped<IChatClient>(sp => new DebateChatClient(sp.GetRequiredService<LlmClients>(), sp.GetRequiredService<AgentSettingsStore>()));
+builder.Services.AddSingleton<DebateRuns>(); // dibattiti in corso e recenti per la pagina Orchestrazioni (in memoria, per replica)
+builder.Services.AddScoped<IChatClient>(sp => new DebateChatClient(sp.GetRequiredService<LlmClients>(), sp.GetRequiredService<AgentSettingsStore>(),
+    sp.GetRequiredService<DebateRuns>(), sp.GetRequiredService<IHttpContextAccessor>().HttpContext?.User.Identity?.Name));
 
 // Workspace: canali, messaggi, task, eventi in tempo reale e worker degli agenti.
 builder.Services.AddSingleton<WorkspaceBus>();

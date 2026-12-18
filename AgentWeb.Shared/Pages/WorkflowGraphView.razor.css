@@ -1,0 +1,25 @@
+/* Grafo del workflow MAF (Orchestrazioni). Solo token (DESIGN_SYSTEM.md): i colori degli stati sono quelli dei pallini .st-*. */
+.wf-graph { display: block; width: 100%; height: auto; margin: .2rem auto 0; overflow: visible; }
+
+.edge { fill: none; stroke: var(--border-strong); stroke-width: 1.5; transition: stroke .3s var(--ease, ease); }
+.edge.fanout, .edge.fanin { stroke-dasharray: 5 4; }
+.edge.lit { stroke: var(--ink); stroke-dasharray: none; }
+.arrow { fill: var(--border-strong); }
+
+.node rect { fill: var(--surface-2); stroke: var(--border-strong); stroke-width: 1.2; transition: fill .3s var(--ease, ease), stroke .3s var(--ease, ease); }
+.node.port rect { stroke-dasharray: 4 3; }
+.node text { fill: var(--text); font-size: 12px; font-weight: 600; pointer-events: none; }
+
+.n-idle rect { fill: var(--surface); }
+.n-idle text { fill: var(--muted); }
+.n-skipped rect { fill: var(--surface); stroke-dasharray: 2 4; opacity: .55; }
+.n-skipped text { fill: var(--muted); opacity: .7; }
+.n-done rect { fill: var(--mint); stroke: var(--mint); }
+.n-done text, .n-running text { fill: var(--on-pastel); }
+.n-running rect { fill: var(--sky); stroke: var(--sky); animation: wf-pulse 1.6s ease-in-out infinite; }
+.n-waiting rect { fill: var(--peach-cream); stroke: var(--peach); stroke-width: 2; stroke-dasharray: 5 3; }
+.n-halted rect { fill: var(--danger); stroke: var(--danger); }
+.n-halted text { fill: var(--ink-contrast); }
+
+@keyframes wf-pulse { 50% { stroke-width: 5; stroke-opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .n-running rect { animation: none; } }

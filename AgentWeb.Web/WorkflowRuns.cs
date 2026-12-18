@@ -18,7 +18,7 @@ public sealed class WorkflowRuns(TimeProvider time)
         public readonly DateTimeOffset StartedAt = startedAt;
         public DateTimeOffset? FinishedAt;
         public string Phase = WorkflowPhases.Plan, Status = WorkflowPhases.Running;
-        public bool Resumed;
+        public bool Resumed, AfterApproval;
         public string? Error;
         public readonly List<WorkflowSubtaskDto> Subtasks = [];
     }
@@ -68,6 +68,13 @@ public sealed class WorkflowRuns(TimeProvider time)
         e.Phase = WorkflowPhases.Compose;
     });
 
+    // La risposta a una card di approvazione fa ripartire il workflow dal RequestPort: gira l'esecutore "resume".
+    public void Resuming(int taskId) => Update(taskId, e =>
+    {
+        e.Phase = WorkflowPhases.Compose;
+        e.AfterApproval = true;
+    });
+
     // status: WorkflowPhases.Succeeded, Waiting (card di approvazione aperta), Failed o Stopped.
     public void Finished(int taskId, string status, string? error = null)
     {
@@ -101,5 +108,5 @@ public sealed class WorkflowRuns(TimeProvider time)
         e.Subtasks.FindIndex(x => x.Agent.Equals(s.Agent, StringComparison.OrdinalIgnoreCase) && x.Question == s.Question);
 
     static WorkflowRunDto ToDto(Entry e) =>
-        new(e.TaskId, e.ChannelId, e.Title, e.Coordinator, e.StartedAt, e.FinishedAt, e.Phase, e.Status, e.Resumed, [.. e.Subtasks], e.Error);
+        new(e.TaskId, e.ChannelId, e.Title, e.Coordinator, e.StartedAt, e.FinishedAt, e.Phase, e.Status, e.Resumed, [.. e.Subtasks], e.Error, AfterApproval: e.AfterApproval);
 }

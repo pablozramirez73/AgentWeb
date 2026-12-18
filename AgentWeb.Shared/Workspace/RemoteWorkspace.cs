@@ -439,6 +439,8 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
     public async Task<string> WhoAmIAsync() => (await GetAsync<AccountInfo>("api/account/me")).UserName;
     public Task<ActivityDto> GetActivityAsync() => GetAsync<ActivityDto>("api/workspace/activity");
     public Task<List<WorkflowRunDto>> GetWorkflowsAsync() => GetAsync<List<WorkflowRunDto>>("api/workspace/workflows");
+    public Task<WorkflowGraphDto> GetWorkflowGraphAsync() => GetAsync<WorkflowGraphDto>("api/workspace/workflows/graph");
+    public Task<List<DebateRunDto>> GetDebatesAsync() => GetAsync<List<DebateRunDto>>("api/workspace/workflows/debates");
     public Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) => PostAsync<AuditRunDto>("api/workspace/audits", request);
     public Task<StatsDto> GetStatsAsync(int days) => GetAsync<StatsDto>($"api/workspace/stats?days={days}");
     public Task<AgentLogDto> GetAgentLogAsync(string agent, int days) => GetAsync<AgentLogDto>($"api/workspace/agents/{Uri.EscapeDataString(agent)}/log?days={days}");

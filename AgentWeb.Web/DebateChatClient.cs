@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using AgentWeb.Shared.Debate;
+using AgentWeb.Shared.Workspace;
 using Microsoft.Extensions.AI;
 
 using static AgentWeb.Shared.Lang;
@@ -11,7 +12,8 @@ namespace AgentWeb.Web;
 // Partecipanti: gli agenti locali abilitati (ognuno col suo provider LLM) + gli agenti A2A remoti abilitati.
 // Niente tool MCP: chiedono sempre l'approvazione di una persona (ToolApprovals) e il dibattito non si ferma ad aspettarla.
 // Stato condiviso (DebateStateTracker): snapshot all'avvio, patch ai confini degli interventi, riepilogo finale come attività.
-public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, int rounds = 2) : IChatClient
+// Con runs e user il dibattito compare anche nella pagina Orchestrazioni (grafo del group chat e stato dei partecipanti).
+public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, DebateRuns? runs = null, string? user = null, int rounds = 2) : IChatClient
 {
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
         IEnumerable<ChatMessage> messages, ChatOptions? options = null,
@@ -41,20 +43,45 @@ public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, 
         var tracker = new DebateStateTracker(kinds, rounds);
         yield return State(tracker.Snapshot());
 
-        await foreach (var update in DebateWorkflow.RunAsync(participants, messages, rounds, cancellationToken))
+        var run = runs is not null && user is not null && participants.Count > 0
+            ? runs.Started(user, tracker.State, DebateWorkflow.Graph([.. participants.Select(p => p.Name)]))
+            : (int?)null;
+        var succeeded = false;
+        string? error = null;
+        (StateDeltaContent Delta, ActivitySnapshotContent Summary) end;
+        try
         {
-            var started = tracker.BeforeUpdate(update);
-            var ended = tracker.AfterUpdate(update);
-            // L'indice serve solo al tracker: non esce nel campo raw degli eventi AG-UI.
-            update.AdditionalProperties?.Remove(DebateWorkflow.ParticipantKey);
-            if (started is not null) yield return State(started);
-            yield return update;
-            if (ended is not null) yield return State(ended);
+            await using var updates = DebateWorkflow.RunAsync(participants, messages, rounds, cancellationToken).GetAsyncEnumerator(cancellationToken);
+            while (true)
+            {
+                // yield non può stare in un try con catch: l'errore del workflow si registra qui e poi si rilancia.
+                try { if (!await updates.MoveNextAsync()) break; }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    error = ex.GetBaseException().Message;
+                    throw;
+                }
+                var update = updates.Current;
+                var started = tracker.BeforeUpdate(update);
+                var ended = tracker.AfterUpdate(update);
+                // L'indice serve solo al tracker: non esce nel campo raw degli eventi AG-UI.
+                update.AdditionalProperties?.Remove(DebateWorkflow.ParticipantKey);
+                if (run is { } id && (started ?? ended) is not null) runs!.Update(id, tracker.State);
+                if (started is not null) yield return State(started);
+                yield return update;
+                if (ended is not null) yield return State(ended);
+            }
+            end = tracker.Finish(); // prima di Finished: la pagina Orchestrazioni vede anche l'ultimo intervento chiuso
+            succeeded = true;
+        }
+        finally
+        {
+            if (run is { } id)
+                runs!.Finished(id, succeeded ? WorkflowPhases.Succeeded : error is null ? WorkflowPhases.Stopped : WorkflowPhases.Failed, tracker.State, error);
         }
 
-        var (final, summary) = tracker.Finish();
-        yield return State(final);
-        yield return State(summary);
+        yield return State(end.Delta);
+        yield return State(end.Summary);
     }
 
     // Update senza testo né MessageId: /api/chat lo traduce in STATE_SNAPSHOT/STATE_DELTA/ACTIVITY_SNAPSHOT (AgUiState.WithAgUiStateEvents).

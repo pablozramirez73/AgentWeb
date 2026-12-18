@@ -613,8 +613,11 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     // Strumenti da approvare: il workflow aspetta la card nel suo RequestPort e riprende con la decisione.
                     AwaitingApprovalAsync: (since, _) => ws.PendingApprovalForTaskAsync(taskId, since),
                     DecisionAsync: (cardId, _) => ws.TakeCardApprovalAsync(taskId, cardId),
-                    ResumeAsync: (decision, token) => runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By,
-                        call, token, stream)), work), ct)).Trim();
+                    ResumeAsync: (decision, token) =>
+                    {
+                        runs.Resuming(taskId);
+                        return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
+                    }), work), ct)).Trim();
                 // Checkpoint rimasti = fermo su una card di approvazione: il task aspetta la persona, il workflow non è finito.
                 runs.Finished(taskId, await workflows.HasCheckpointAsync(taskId, ct) ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
             }
