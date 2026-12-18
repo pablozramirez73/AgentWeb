@@ -1,6 +1,7 @@
-@* Il grafo del workflow MAF di un task: nodi (esecutori e RequestPort) e archi letti dal server (WorkflowGraphDto), colorati con
-   lo stato dell'esecuzione (WorkflowNodeStates). SVG puro, senza JavaScript: uguale nel browser (WebAssembly) e nell'app MAUI.
-   Strati dall'alto in basso; l'arco che chiude il ciclo approvazione ↔ ripresa gira sul lato destro. *@
+@* Il grafo di un workflow MAF (task o dibattito): nodi (esecutori e RequestPort) e archi letti dal server (WorkflowGraphDto),
+   colorati con lo stato dell'esecuzione (WorkflowNodeStates). SVG puro, senza JavaScript: uguale nel browser (WebAssembly) e
+   nell'app MAUI. Strati dall'alto in basso. Un arco all'indietro che ha il suo gemello in avanti (host ↔ partecipante,
+   approvazione ↔ ripresa) corre accanto all'altro; uno senza gemello gira sul lato destro. *@
 <svg class="wf-graph" viewBox="0 0 @Num(width) @Num(height)" role="img" aria-label="@T("orch.graph")" preserveAspectRatio="xMidYMin meet"
      style="max-width:@(Num(width))px">
     <defs>
@@ -11,13 +12,13 @@
     @foreach (var e in Graph.Edges)
     {
         if (!at.TryGetValue(e.From, out var a) || !at.TryGetValue(e.To, out var b)) continue;
-        <path class="edge @e.Kind @(Lit(e) ? "lit" : "")" d="@EdgePath(a, b, e.Back)" marker-end="url(#@arrow)" />
+        <path class="edge @e.Kind @(Lit(e) ? "lit" : "") @(e.Back ? "back" : "")" d="@EdgePath(a, b, e.Back, Paired(e))" marker-end="url(#@arrow)" />
     }
     @foreach (var n in Graph.Nodes)
     {
         var (x, y) = at[n.Id];
-        var state = states.GetValueOrDefault(n.Id, WorkflowNodeStates.Idle);
-        var label = Label(n.Id);
+        var state = States.GetValueOrDefault(n.Id, WorkflowNodeStates.Idle);
+        var label = n.Label ?? Labels?.GetValueOrDefault(n.Id) ?? Label(n.Id);
         <g class="node @n.Kind n-@state" transform="translate(@Num(x) @Num(y))">
             <title>@label · @T("orch.node.state." + state)</title>
             <rect width="@NodeW" height="@NodeH" rx="@(n.Kind == WorkflowGraphKinds.Port ? 6 : NodeH / 2)" />
@@ -28,23 +29,25 @@
 
 @code {
     [Parameter, EditorRequired] public WorkflowGraphDto Graph { get; set; } = default!;
-    [Parameter, EditorRequired] public WorkflowRunDto Run { get; set; } = default!;
+    [Parameter, EditorRequired] public Dictionary<string, string> States { get; set; } = [];
+    // Nomi dei nodi decisi da chi usa il grafo (es. l'agente di uno slot dei sotto-compiti); prima vale Label del nodo.
+    [Parameter] public IReadOnlyDictionary<string, string>? Labels { get; set; }
 
     const int NodeW = 128, NodeH = 36, GapX = 14, GapY = 34, Pad = 10, BackLane = 34, MaxLabel = 17;
 
     // Id del marcatore unico per pagina: più grafi nella stessa pagina non si contendono il <marker>.
     readonly string arrow = "wf-arrow-" + Guid.NewGuid().ToString("N")[..8];
     Dictionary<string, (double X, double Y)> at = [];
-    Dictionary<string, string> states = [];
+    HashSet<(string, string)> pairs = [];
     double width, height;
 
     protected override void OnParametersSet()
     {
-        states = WorkflowNodeStates.For(Run, Graph);
+        pairs = Graph.Edges.Select(e => (e.From, e.To)).ToHashSet();
         var layers = Graph.Nodes.GroupBy(n => n.Layer).OrderBy(g => g.Key).ToList();
         var columns = layers.Count == 0 ? 1 : layers.Max(g => g.Count());
         var inner = columns * NodeW + (columns - 1) * GapX;
-        var back = Graph.Edges.Any(e => e.Back) ? BackLane : 0;
+        var back = Graph.Edges.Any(e => e.Back && !Paired(e)) ? BackLane : 0;
         width = inner + 2 * Pad + back;
         height = layers.Count * NodeH + Math.Max(0, layers.Count - 1) * GapY + 2 * Pad;
         at = [];
@@ -57,32 +60,45 @@
         }
     }
 
-    // In avanti: dal basso della sorgente all'alto della destinazione. All'indietro: dal fianco destro, girando fuori dal grafo.
-    static string EdgePath((double X, double Y) a, (double X, double Y) b, bool back)
+    // Arco che ha il suo inverso (A→B e B→A): le due frecce corrono affiancate invece di sovrapporsi.
+    bool Paired(WorkflowEdgeDto e) => pairs.Contains((e.To, e.From));
+
+    // In avanti: dal basso della sorgente all'alto della destinazione. All'indietro con gemello: dall'alto della sorgente al
+    // basso della destinazione, spostato di lato. All'indietro senza gemello: dal fianco destro, girando fuori dal grafo.
+    static string EdgePath((double X, double Y) a, (double X, double Y) b, bool back, bool paired)
     {
+        const double Side = 7;
+        if (back && paired)
+        {
+            double sx = a.X + NodeW / 2.0 + Side, sy = a.Y, tx = b.X + NodeW / 2.0 + Side, ty = b.Y + NodeH + 2, m = (sy + ty) / 2;
+            return $"M{Num(sx)},{Num(sy)} C{Num(sx)},{Num(m)} {Num(tx)},{Num(m)} {Num(tx)},{Num(ty)}";
+        }
         if (back)
         {
             double ax = a.X + NodeW, ay = a.Y + NodeH / 2.0, bx = b.X + NodeW, by = b.Y + NodeH / 2.0;
             var bend = Math.Max(ax, bx) + BackLane - 4;
             return $"M{Num(ax)},{Num(ay)} C{Num(bend)},{Num(ay)} {Num(bend)},{Num(by)} {Num(bx + 2)},{Num(by)}";
         }
-        double x1 = a.X + NodeW / 2.0, y1 = a.Y + NodeH, x2 = b.X + NodeW / 2.0, y2 = b.Y - 2, mid = (y1 + y2) / 2;
+        var shift = paired ? -Side : 0;
+        double x1 = a.X + NodeW / 2.0 + shift, y1 = a.Y + NodeH, x2 = b.X + NodeW / 2.0 + shift, y2 = b.Y - 2, mid = (y1 + y2) / 2;
         return $"M{Num(x1)},{Num(y1)} C{Num(x1)},{Num(mid)} {Num(x2)},{Num(mid)} {Num(x2)},{Num(y2)}";
     }
 
     // L'arco è stato percorso: la sorgente ha finito e la destinazione è partita (o finita, o in attesa).
     bool Lit(WorkflowEdgeDto e) =>
-        states.GetValueOrDefault(e.From) == WorkflowNodeStates.Done
-        && states.GetValueOrDefault(e.To) is WorkflowNodeStates.Running or WorkflowNodeStates.Done or WorkflowNodeStates.Waiting or WorkflowNodeStates.Halted;
+        States.GetValueOrDefault(e.From) is WorkflowNodeStates.Done or WorkflowNodeStates.Running
+        && e.From != e.To
+        && States.GetValueOrDefault(e.To) is WorkflowNodeStates.Running or WorkflowNodeStates.Done or WorkflowNodeStates.Waiting or WorkflowNodeStates.Halted;
 
-    // Gli slot dei sotto-compiti mostrano l'agente a cui sono affidati; gli altri nodi il nome del passo.
-    string Label(string id)
+    // Nomi dei passi noti (workflow dei task, host del dibattito); gli slot dei sotto-compiti senza agente sono numerati.
+    static string Label(string id)
     {
         if (id.StartsWith(WorkflowNodeStates.SubtaskPrefix, StringComparison.Ordinal) && int.TryParse(id.AsSpan(WorkflowNodeStates.SubtaskPrefix.Length), out var slot))
-            return slot < Run.Subtasks.Count ? Run.Subtasks[slot].Agent : T("orch.node.subtask", slot + 1);
+            return T("orch.node.subtask", slot + 1);
         return id switch
         {
             "plan" or "gather" or "compose" or "approval" or "resume" => T("orch.node." + id),
+            WorkflowNodeStates.DebateHost => T("orch.node.host"),
             _ => id,
         };
     }

@@ -54,6 +54,10 @@
 
 /* Grafo del workflow (WorkflowGraphView) */
 .wf-graph-box { background: var(--surface-2); border-radius: var(--radius); padding: .45rem .8rem .6rem; }
+.speakers { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .35rem; }
+.speaker { font-size: .82rem; font-weight: 600; padding: .2rem .65rem; border-radius: var(--pill); background: var(--surface-3); color: var(--text); }
+.speaker.on { background: var(--sky); color: var(--on-pastel); }
+.speaker .mono { color: inherit; opacity: .75; margin-left: .25rem; }
 .wf-graph-box summary { cursor: pointer; color: var(--muted); font-size: .82rem; font-weight: 600; }
 
 @media (max-width: 600px) {

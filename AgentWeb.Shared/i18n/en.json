@@ -1075,5 +1075,9 @@
   "orch.node.state.waiting": "waiting for approval",
   "orch.node.state.skipped": "no work",
   "orch.node.state.halted": "stopped here",
-  "orch.graph.legend": "Dashed: fan-out and fan-in (parallel) and the approval port. Hover a node for its state."
+  "orch.graph.legend": "Dashed: fan-out and fan-in (parallel) and the approval port. Hover a node for its state.",
+  "orch.debate.title": "Debate",
+  "orch.debate.turns": "turn {0} of {1}",
+  "orch.debate.open": "Open the debate",
+  "orch.node.host": "Moderator"
 }

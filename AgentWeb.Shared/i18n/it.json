@@ -1075,5 +1075,9 @@
   "orch.node.state.waiting": "in attesa di approvazione",
   "orch.node.state.skipped": "senza lavoro",
   "orch.node.state.halted": "fermato qui",
-  "orch.graph.legend": "Tratteggio: fan-out e fan-in (in parallelo) e porta di approvazione. Passa sopra un nodo per il suo stato."
+  "orch.graph.legend": "Tratteggio: fan-out e fan-in (in parallelo) e porta di approvazione. Passa sopra un nodo per il suo stato.",
+  "orch.debate.title": "Dibattito",
+  "orch.debate.turns": "intervento {0} di {1}",
+  "orch.debate.open": "Apri il dibattito",
+  "orch.node.host": "Moderatore"
 }

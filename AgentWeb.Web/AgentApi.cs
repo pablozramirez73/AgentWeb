@@ -93,6 +93,7 @@ public static class AgentApi
         ws.MapGet("/activity", (WorkspaceStore s, AgentActivity a, ClaimsPrincipal u) => s.GetActivityAsync(User(u), a));
         ws.MapGet("/workflows", (WorkspaceStore s, WorkflowRuns r, ClaimsPrincipal u) => s.GetWorkflowsAsync(User(u), r));
         ws.MapGet("/workflows/graph", () => WorkflowGraph.ForTasks); // la forma del workflow dei task (nodi, archi), letta da MAF
+        ws.MapGet("/workflows/debates", (DebateRuns d, ClaimsPrincipal u) => d.Snapshot(User(u))); // solo i dibattiti di chi chiede
         // Audit: crea gli agenti revisori se mancano (solo un admin), li mette nel canale e crea il task del coordinatore.
         ws.MapPost("/audits", (StartAuditRequest b, AuditTeam team, ClaimsPrincipal u, CancellationToken ct) =>
             team.StartAsync(b.ChannelId, User(u), u.IsInRole(AccountEndpoints.AdminRole), b.Target, ct));
