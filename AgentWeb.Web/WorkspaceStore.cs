@@ -895,6 +895,13 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<List<TaskEntity>> RecoverAgentTasksAsync()
     {
         await using var db = await dbf.CreateDbContextAsync();
+        // Una risposta può essere stata salvata prima di un arresto durante il passaggio al richiedente.
+        await db.Tasks.Where(t => t.Status == WorkStatus.Todo && !t.AssigneeIsAgent && t.Assignee == t.CreatedBy && t.Agent != null
+                && db.ChannelAgents.Any(a => a.ChannelId == t.ChannelId && a.AgentName.ToLower() == t.Agent.ToLower())
+                && db.ActionCards.Any(c => c.TaskId == t.Id && c.AnsweredBy != null && c.ApprovalState != null
+                    && !db.ActionCards.Any(newer => newer.TaskId == t.Id && newer.ApprovalState != null && newer.Id > c.Id)))
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Assignee, t => t.Agent).SetProperty(t => t.AssigneeIsAgent, true)
+                .SetProperty(t => t.UpdatedAt, DateTimeOffset.UtcNow));
         await db.Tasks.Where(t => t.AssigneeIsAgent && t.Status == WorkStatus.InProgress).ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, WorkStatus.Todo));
         return await db.Tasks.Where(t => t.AssigneeIsAgent && t.Status == WorkStatus.Todo).OrderBy(t => t.Id).ToListAsync();
     }

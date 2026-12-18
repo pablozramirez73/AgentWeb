@@ -236,6 +236,35 @@ public sealed class ActionCardTests : IAsyncLifetime
         Assert.Equal(1, queue.Count);
     }
 
+    [Fact]
+    public async Task Recovery_RequeuesOnlyAnsweredUnconsumedApprovals()
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var ids = new List<int>();
+        foreach (var state in new[] { "answered", "open", "ordinary", "newer" })
+        {
+            var task = await store.CreateTaskAsync(channel, new(state, "", null), "alice@test.it");
+            ids.Add(task.Id);
+            await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+                await db.Tasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u
+                    .SetProperty(t => t.Agent, "Chat").SetProperty(t => t.Assignee, "Chat")
+                    .SetProperty(t => t.AssigneeIsAgent, true).SetProperty(t => t.Status, WorkStatus.InProgress));
+            var card = await store.CreateCardAsync(channel, "Chat", "Confermi?", CardKind.Single,
+                ["Sì", "No"], false, 24, task.Id, null, approvalState: state == "ordinary" ? null : "stato");
+            if (state != "open") await store.AnswerCardAsync(card.Id, "alice@test.it", new(["No"], null));
+            if (state == "newer")
+                await store.CreateCardAsync(channel, "Chat", "Ancora?", CardKind.Single,
+                    ["Sì", "No"], false, 24, task.Id, null, approvalState: "nuovo stato");
+            Assert.True(await store.HandToRequesterAsync(task.Id, card.Question));
+        }
+
+        var recovered = await store.RecoverAgentTasksAsync();
+
+        Assert.Equal(ids[0], Assert.Single(recovered).Id);
+        var tasks = await store.GetTasksAsync(channel, "alice@test.it");
+        Assert.All(tasks.Where(t => ids.Skip(1).Contains(t.Id)), t => Assert.False(t.AssigneeIsAgent));
+    }
+
     // Un task chiesto da un agente non ha una persona a cui chiedere: lo strumento rifiuta e lo spiega.
     [Fact]
     public async Task TaskRequestedByAnAgent_CannotAskAPerson()
