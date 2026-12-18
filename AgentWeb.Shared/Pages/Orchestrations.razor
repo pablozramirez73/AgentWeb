@@ -34,6 +34,7 @@
     bool loading = true, busy;
     string? error, loadError, notice; // error: dell'ultima azione; loadError: dell'ultimo caricamento
     List<WorkflowRunDto> runs = [];
+    WorkflowGraphDto? graph; // la forma del workflow dei task: si legge una volta (non cambia mentre il server gira)
     List<ChannelDto> channels = [];
     List<string> channelAgents = [];
     readonly CancellationTokenSource stop = new();
@@ -80,7 +81,12 @@
     {
         try
         {
-            if (tab == "workflows") runs = await Ws.GetWorkflowsAsync();
+            if (tab == "workflows")
+            {
+                runs = await Ws.GetWorkflowsAsync();
+                // Un server più vecchio dell'app (MAUI) non ha il grafo: la pagina resta com'era, senza disegno.
+                if (graph is null) try { graph = await Ws.GetWorkflowGraphAsync(); } catch (Exception ex) when (ex is not OperationCanceledException) { }
+            }
             else
             {
                 channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
@@ -134,7 +140,17 @@
                     <li class="phase @PhaseClass(r, p)">@T("orch.phase." + p)</li>
                 }
             </ol>
-            @if (r.Resumed) { <p class="muted small mb-1">@T("orch.resumed")</p> }
+            @if (r.AfterApproval) { <p class="muted small mb-1">@T("orch.afterApproval")</p> }
+            else if (r.Resumed) { <p class="muted small mb-1">@T("orch.resumed")</p> }
+            @if (graph is not null)
+            {
+                @* Aperto finché il workflow lavora o aspetta; chiuso per quelli conclusi (si apre a mano). *@
+                <details class="wf-graph-box" open="@(r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting)">
+                    <summary>@T("orch.graph.show")</summary>
+                    <WorkflowGraphView Graph="graph" Run="r" />
+                    <p class="muted small mb-0">@T("orch.graph.legend")</p>
+                </details>
+            }
             @if (r.Subtasks.Count > 0)
             {
                 <ul class="subtasks">

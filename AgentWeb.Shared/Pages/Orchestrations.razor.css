@@ -52,6 +52,10 @@
 .start-card .form-label { margin: .3rem 0 0; font-size: .85rem; font-weight: 600; }
 .start-foot { margin-top: .5rem; display: flex; justify-content: flex-end; }
 
+/* Grafo del workflow (WorkflowGraphView) */
+.wf-graph-box { background: var(--surface-2); border-radius: var(--radius); padding: .45rem .8rem .6rem; }
+.wf-graph-box summary { cursor: pointer; color: var(--muted); font-size: .82rem; font-weight: 600; }
+
 @media (max-width: 600px) {
     .phase { font-size: .7rem; padding: .2rem; }
 }
