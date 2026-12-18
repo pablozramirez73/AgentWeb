@@ -29,7 +29,7 @@ public sealed class WorkflowGraphTests
         Assert.All(g.Edges.Where(e => e.Kind == WorkflowGraphKinds.FanOut), e => Assert.Equal("plan", e.From));
         Assert.Equal(Slots.Order(), g.Edges.Where(e => e.Kind == WorkflowGraphKinds.FanIn).Select(e => e.From).Order());
         Assert.All(g.Edges.Where(e => e.Kind == WorkflowGraphKinds.FanIn), e => Assert.Equal("gather", e.To));
-        Assert.Equal(13, g.Edges.Count); // 4 fan-out + 4 fan-in + gather→compose→approval→resume + resume→approval
+        Assert.Equal(12, g.Edges.Count); // 4 fan-out + 4 fan-in + gather→compose, compose→approval, approval→resume, resume→approval
         Assert.Equal(("resume", "approval"), g.Edges.Where(e => e.Back).Select(e => (e.From, e.To)).Single());
     }
 
