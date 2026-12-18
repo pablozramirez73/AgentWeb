@@ -568,6 +568,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     {
         var taskId = task.Id;
         string result;
+        var waitingForApproval = false;
         var startedAt = DateTimeOffset.UtcNow;
         try
         {
@@ -619,7 +620,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
                     }), work), ct)).Trim();
                 // Checkpoint rimasti = fermo su una card di approvazione: il task aspetta la persona, il workflow non è finito.
-                runs.Finished(taskId, await workflows.HasCheckpointAsync(taskId, ct) ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
+                waitingForApproval = await workflows.HasCheckpointAsync(taskId, ct);
+                runs.Finished(taskId, waitingForApproval ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
             }
         }
         catch (Exception) when (ct.IsCancellationRequested)
@@ -636,6 +638,15 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
         // Da qui il lavoro è fatto: un errore nel pubblicare non deve trasformare il task in «Fallito» perdendo il risultato.
         if (result.Length == 0) result = T("agent.noResult");
+        if (waitingForApproval)
+        {
+            var approval = await ws.PendingApprovalForTaskAsync(taskId, startedAt)
+                ?? throw new InvalidOperationException($"Card di approvazione mancante per il task {taskId}.");
+            if (await ws.HandOffApprovalAsync(taskId, approval.CardId))
+                await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
+                    WorkspaceStore.NoMentions, parentId: task.MessageId);
+            return;
+        }
         // Agente daemon che chiede un segreto: scheda cifrata per il suo computer nel thread del task (OpenCardForTaskAsync lo ferma qui sotto).
         if (IsDaemon(job.Agent) && SecretRules.ParseMarker(result) is { } asked)
         {

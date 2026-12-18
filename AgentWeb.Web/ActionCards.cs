@@ -172,16 +172,29 @@ public sealed partial class WorkspaceStore
         return card is null ? null : await ConsumeApprovalAsync(db, card);
     }
 
-    // Per il workflow del task: la card di approvazione che l'agente ha appena aperto (dopo since), con la catena di sessioni
-    // da riprendere. Lo stato resta anche sulla card finché non si risponde (TakeCardApprovalAsync lo svuota).
+    // Per il workflow del task: la card di approvazione appena creata, anche se ha già ricevuto risposta.
+    // Lo stato resta sulla card finché la decisione non viene consumata (TakeCardApprovalAsync lo svuota).
     public async Task<ApprovalCard?> PendingApprovalForTaskAsync(int taskId, DateTimeOffset since)
     {
         await using var db = await dbf.CreateDbContextAsync();
         var now = DateTimeOffset.UtcNow;
         var card = await db.ActionCards.AsNoTracking()
-            .Where(c => c.TaskId == taskId && c.ApprovalState != null && c.AnsweredBy == null && c.CreatedAt >= since && (c.ExpiresAt == null || c.ExpiresAt > now))
+            .Where(c => c.TaskId == taskId && c.ApprovalState != null && c.CreatedAt >= since
+                && (c.AnsweredBy != null || c.ExpiresAt == null || c.ExpiresAt > now))
             .OrderByDescending(c => c.Id).Select(c => new { c.Id, c.ApprovalState }).FirstOrDefaultAsync();
         return card is null ? null : new(card.Id, card.ApprovalState!);
+    }
+
+    // Dopo il passaggio al richiedente, ricontrolla la risposta: può essere arrivata mentre il task era ancora in corso.
+    public async Task<bool> HandOffApprovalAsync(int taskId, long cardId)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var card = await db.ActionCards.AsNoTracking().FirstAsync(c => c.Id == cardId && c.TaskId == taskId);
+        if (!await HandToRequesterAsync(taskId, card.Question)) return false;
+        if (await db.ActionCards.AsNoTracking().AnyAsync(c => c.Id == cardId && c.AnsweredBy != null)
+            && await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId) is { } task)
+            await TryResumeTaskAsync(task, await ChannelAgentNamesAsync(card.ChannelId), task.MessageId);
+        return true;
     }
 
     // Per il workflow del task: la risposta alla card cardId (null = nessuna risposta ancora). Ripetibile: la catena da
