@@ -167,6 +167,7 @@ else
             </div>
             <div class="d-flex gap-2 align-items-center mt-2">
                 <div class="form-check me-2"><input class="form-check-input" type="checkbox" id="mcp-@s.GetHashCode()" @bind="s.Enabled" /><label class="form-check-label" for="mcp-@s.GetHashCode()">@T("agents.enabled")</label></div>
+                <div class="form-check me-2" title="@T("agents.mcpTrusted.help")"><input class="form-check-input" type="checkbox" id="mcp-trusted-@s.GetHashCode()" @bind="s.Trusted" /><label class="form-check-label" for="mcp-trusted-@s.GetHashCode()">@T("agents.mcpTrusted")</label></div>
                 <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="() => TestAsync(s, () => Store.TestMcpAsync(s))">@T("agents.test")</button>
                 <button class="btn btn-sm btn-outline-danger" @onclick="() => { settings.McpServers.Remove(s); results.Remove(s); }">@T("account.remove")</button>
                 <ResultText Result="@results.GetValueOrDefault(s)" />

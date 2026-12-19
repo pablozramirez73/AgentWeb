@@ -200,6 +200,8 @@
   "agents.files.read": "Read",
   "agents.files.write": "Write",
   "agents.headers": "Headers (one per line, Key: Value)",
+  "agents.mcpTrusted": "No approval",
+  "agents.mcpTrusted.help": "Its tools run without the Approve/Reject card, also in parallel subtasks (e.g. audits). Only for read-only servers you trust.",
   "agents.hint.daemon": "claude (name of the runtime the daemon offers)",
   "agents.hint.openai": "gpt-5-mini, or the server's model name",
   "agents.intro": "Agents are the AI members of channels: they answer @mentions, carry out tasks and work together (whoever coordinates a task can ask the others for help). Each one has its own LLM. Only administrators can change them; changes apply after saving.",
