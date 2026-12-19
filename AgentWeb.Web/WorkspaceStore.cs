@@ -611,7 +611,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
             ?? throw new ArgumentException(T("ws.agentNotFound", agent));
         // Senza maiuscole, come RemoveChannelAgentAsync e ChannelAgentNamesAsync: un agente rinominato solo nelle maiuscole
         // non si aggiunge due volte. ON CONFLICT: due aggiunte contemporanee (doppio clic, due audit) non diventano un 500.
-        var lower = name.ToLower();
+        var lower = name.ToLowerInvariant(); // come lower() di Postgres, qualunque sia la cultura del server
         if (await db.ChannelAgents.AnyAsync(a => a.ChannelId == channelId && a.AgentName.ToLower() == lower)) return;
         var now = DateTimeOffset.UtcNow;
         if (await db.Database.ExecuteSqlInterpolatedAsync(

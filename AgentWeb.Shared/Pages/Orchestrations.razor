@@ -36,6 +36,7 @@
     List<WorkflowRunDto> runs = [];
     List<DebateRunDto> debates = [];
     WorkflowGraphDto? graph; // la forma del workflow dei task: si legge una volta (non cambia mentre il server gira)
+    bool graphAsked; // chiesto una volta sola: un server senza grafo non riceve una richiesta fallita a ogni aggiornamento
     List<ChannelDto> channels = [];
     List<string> channelAgents = [];
     readonly CancellationTokenSource stop = new();
@@ -86,7 +87,9 @@
             {
                 runs = await Ws.GetWorkflowsAsync();
                 // Un server più vecchio dell'app (MAUI) non ha il grafo: la pagina resta com'era, senza disegno.
-                if (graph is null) try { graph = await Ws.GetWorkflowGraphAsync(); } catch (Exception ex) when (ex is not OperationCanceledException) { }
+                if (!graphAsked)
+                    try { graph = await Ws.GetWorkflowGraphAsync(); graphAsked = true; }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { graphAsked = true; }
                 try { debates = await Ws.GetDebatesAsync(); } catch (Exception ex) when (ex is not OperationCanceledException) { debates = []; }
             }
             else

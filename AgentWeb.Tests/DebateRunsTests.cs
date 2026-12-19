@@ -74,4 +74,33 @@ public sealed class DebateRunsTests
         }
         Assert.Equal(DebateRuns.KeepFinished, runs.Snapshot("a").Count);
     }
+
+    // Il limite dei conclusi è per utente: tanti dibattiti di uno non cancellano lo storico di un altro.
+    [Fact]
+    public void TheFinishedLimit_IsPerUser()
+    {
+        var runs = new DebateRuns(TimeProvider.System);
+        var graph = DebateWorkflow.Graph(["Anna"]);
+        void Run(string user)
+        {
+            var state = new DebateState { Participants = [new() { Name = "Anna" }] };
+            runs.Finished(runs.Started(user, state, graph), WorkflowPhases.Succeeded, state);
+        }
+        Run("b");
+        for (var i = 0; i < DebateRuns.KeepFinished + 3; i++) Run("a");
+
+        Assert.Single(runs.Snapshot("b"));
+        Assert.Equal(DebateRuns.KeepFinished, runs.Snapshot("a").Count);
+    }
+
+    // Un timeout HTTP del provider (TaskCanceledException senza annullamento di chi chiede) è un fallimento, non un "fermato".
+    [Fact]
+    public void OnlyTheRequestsCancellation_StopsADebate_OtherCancellationsFailIt()
+    {
+        using var aborted = new CancellationTokenSource();
+        aborted.Cancel();
+        Assert.True(DebateChatClient.IsFailure(new TaskCanceledException("timeout"), CancellationToken.None));
+        Assert.True(DebateChatClient.IsFailure(new InvalidOperationException("x"), aborted.Token));
+        Assert.False(DebateChatClient.IsFailure(new OperationCanceledException(aborted.Token), aborted.Token));
+    }
 }
