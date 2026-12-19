@@ -11,7 +11,7 @@ namespace AgentWeb.Web;
 // Server MCP di AgentWeb (/mcp): Claude, Hermes e qualsiasi client MCP lavorano nel workspace come l'utente del token.
 // Ogni tool passa da WorkspaceStore con quell'utente: stesse regole di web, app e CLI (canali privati compresi).
 [McpServerToolType]
-public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentSettingsStore settings, IHttpContextAccessor http, AuditTeam audits)
+public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, IHttpContextAccessor http, AuditTeam audits)
 {
     string User => http.HttpContext?.User.Identity?.Name ?? throw new McpException(T("mcp.err.unauthenticated"));
 
@@ -83,13 +83,17 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         var name = McpAgents().Select(a => a.Name).FirstOrDefault(a => a.Equals(agent.TrimStart('@'), StringComparison.OrdinalIgnoreCase))
             ?? throw new McpException(T("mcp.err.agentNotMcp", agent));
         var id = await ChannelAsync(channel);
-        if (!(await store.ChannelAgentNamesAsync(id)).Contains(name, StringComparer.OrdinalIgnoreCase))
+        // GetChannelAgentsAsync controlla anche che l'utente veda il canale (un id numerico non passa da GetChannelsAsync).
+        if (!(await store.GetChannelAgentsAsync(id, User)).Agents.Contains(name, StringComparer.OrdinalIgnoreCase))
             throw new McpException(T("mcp.err.agentNotInChannel", name, channel));
-        long after = 0; // diventa l'id della domanda appena scritta: le risposte arrivano sempre dopo
+        var text = $"@{name} {question?.Trim()}";
+        if (string.IsNullOrWhiteSpace(question)) throw new McpException(T("field.required", T("field.message")));
+        if (text.Length > 4000) throw new McpException(T("field.tooLong", T("field.message"), 4000));
+        long thread = 0; // la domanda: vale come risposta solo un messaggio nel suo thread
         var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnEvent(WorkspaceEvent e)
         {
-            if (e is not { Kind: "message", Message: { } m } || m.ChannelId != id || m.Id <= Volatile.Read(ref after)) return;
+            if (e is not { Kind: "message", Message: { } m } || m.ChannelId != id || m.ParentId is not { } p || p != Volatile.Read(ref thread)) return;
             if (m.Kind == AuthorKind.Agent && m.Author.Equals(name, StringComparison.OrdinalIgnoreCase)) reply.TrySetResult(m.Text);
             else if (m.Kind == AuthorKind.System && m.Text.StartsWith(T("agent.couldNotAnswer", name, "").TrimEnd(' ', ':'), StringComparison.OrdinalIgnoreCase))
                 reply.TrySetException(new McpException(m.Text));
@@ -97,8 +101,12 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         bus.Published += OnEvent; // prima di scrivere: la risposta non può arrivare prima che ascoltiamo
         try
         {
-            var asked = await store.PostUserMessageAsync(id, User, $"@{name} {question}");
-            Volatile.Write(ref after, asked.Id);
+            // La domanda si scrive senza far partire le @menzioni (l'agente risponderebbe fuori thread, senza legame con lei)
+            // e il lavoro si accoda con il suo thread: la risposta arriva lì, e un altro messaggio dell'agente non la sostituisce.
+            var asked = await store.PostAsync(id, User, AuthorKind.User, text, WorkspaceStore.NoMentions);
+            Volatile.Write(ref thread, asked.Id);
+            if (!queue.Enqueue(new AgentJob(id, name, null, 1, ParentId: asked.Id, MessageId: asked.Id)))
+                throw new McpException(T("sys.agentQueueFull", name));
             return await reply.Task.WaitAsync(TimeSpan.FromSeconds(Math.Clamp(timeout_seconds, 5, 900)));
         }
         catch (TimeoutException)

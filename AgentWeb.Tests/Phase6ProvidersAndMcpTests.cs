@@ -363,6 +363,33 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Equal("parere dell'esperto", Text(answer));
     }
 
+    // ask_agent via MCP: vale come risposta solo il messaggio dell'agente nel thread della domanda. Un altro messaggio dello stesso
+    // agente nel canale (un altro task, una risposta in coda) mentre si aspetta non viene restituito al client.
+    [Fact]
+    public async Task McpAskAgent_TakesOnlyTheReplyInTheQuestionsThread()
+    {
+        app.Services.GetRequiredService<AgentSettingsStore>().Update(s => { s.FindLocal("Esperto")!.Llm.DefaultModel = "lento"; return true; });
+        await using var mcp = await McpAsync(await TokenAsync("alice@test.it"));
+        using var alice = await app.LoginAsync("alice@test.it");
+        var lavoro = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("lavoro"))).Content.ReadFromJsonAsync<ChannelDto>())!;
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{lavoro.Id}/agents", new { name = "Esperto" })).EnsureSuccessStatusCode();
+        var ws = app.Services.GetRequiredService<WorkspaceStore>();
+
+        var asking = mcp.CallToolAsync("ask_agent", new Dictionary<string, object?>
+            { ["agent"] = "Esperto", ["channel"] = "lavoro", ["question"] = "come va?", ["timeout_seconds"] = 30 }).AsTask();
+        MessageDto? question = null;
+        for (var i = 0; i < 100 && question is null; i++, await Task.Delay(20))
+            question = (await ws.LatestMessagesAsync(lavoro.Id, 10)).FirstOrDefault(m => m.Text == "@Esperto come va?");
+        Assert.NotNull(question);
+        await ws.PostAsync(lavoro.Id, "Esperto", AuthorKind.Agent, "aggiornamento su un altro task", WorkspaceStore.NoMentions); // l'LLM "lento" ci mette 1,5 s
+
+        var answer = await asking;
+        Assert.NotEqual(true, answer.IsError);
+        Assert.Equal("parere dell'esperto", Text(answer));
+        var messages = await ws.LatestMessagesAsync(lavoro.Id, 10);
+        Assert.Equal(question!.Id, messages.Single(m => m.Text == "parere dell'esperto").ParentId); // la risposta è nel thread della domanda
+    }
+
     // Da un client MCP: canale nuovo, agente nuovo con l'LLM di uno esistente, aggiunto al canale e subito interrogabile.
     [Fact]
     public async Task Mcp_CreatesChannelAndAgent_OnlyAnAdminCreatesAgents()
