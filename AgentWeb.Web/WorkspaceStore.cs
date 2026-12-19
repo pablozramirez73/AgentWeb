@@ -514,14 +514,32 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     // Task passato a una persona (Da fare, non di un agente, con il suo agente ancora nel canale): torna all'agente e riparte.
     // Condizionato: se un'altra risposta l'ha appena ridato all'agente (o il worker l'ha preso), non lo rimettiamo in coda due volte.
     // Vero se il task era in attesa di questa persona (anche se un'altra risposta l'ha appena rimesso in coda).
-    async Task<bool> TryResumeTaskAsync(TaskEntity task, IReadOnlyCollection<string> inChannel, long? thread)
+    async Task<bool> TryResumeTaskAsync(TaskEntity task, IReadOnlyCollection<string> inChannel, long? thread, long? approvalCardId = null)
     {
         if (task.Agent is null || task.Status != WorkStatus.Todo || task.AssigneeIsAgent || !inChannel.Contains(task.Agent, StringComparer.OrdinalIgnoreCase)) return false;
         await using var db = await dbf.CreateDbContextAsync();
+        await using var tx = approvalCardId is null ? null : await db.Database.BeginTransactionAsync();
+        if (approvalCardId is { } cardId)
+        {
+            // Il worker prende prima il task, poi consuma la card: mantenere lo stesso ordine anche qui.
+            var locked = (await db.Tasks.FromSqlInterpolated($"SELECT * FROM \"Tasks\" WHERE \"Id\" = {task.Id} FOR UPDATE")
+                .AsNoTracking().ToListAsync()).SingleOrDefault();
+            if (locked is null || locked.Status != WorkStatus.Todo || locked.AssigneeIsAgent || locked.Assignee != locked.CreatedBy
+                || locked.Agent is null || !inChannel.Contains(locked.Agent, StringComparer.OrdinalIgnoreCase)) return false;
+            task = locked;
+            var cards = await db.ActionCards.FromSqlInterpolated($"SELECT * FROM \"ActionCards\" WHERE \"Id\" = {cardId} FOR UPDATE")
+                .AsNoTracking().ToListAsync();
+            if (cards.SingleOrDefault() is not { TaskId: var id, AnsweredBy: not null, ApprovalState: not null } || id != task.Id
+                || await db.ActionCards.AnyAsync(c => c.TaskId == task.Id && c.Id > cardId))
+                return false;
+        }
         var now = DateTimeOffset.UtcNow;
-        if (await db.Tasks.Where(x => x.Id == task.Id && x.Status == WorkStatus.Todo && !x.AssigneeIsAgent).ExecuteUpdateAsync(u => u
+        var changed = await db.Tasks.Where(x => x.Id == task.Id && x.Status == WorkStatus.Todo && !x.AssigneeIsAgent
+                && (approvalCardId == null || x.Assignee == x.CreatedBy)).ExecuteUpdateAsync(u => u
                 .SetProperty(x => x.Assignee, task.Agent).SetProperty(x => x.AssigneeIsAgent, true)
-                .SetProperty(x => x.Status, WorkStatus.Todo).SetProperty(x => x.UpdatedAt, now)) > 0)
+                .SetProperty(x => x.Status, WorkStatus.Todo).SetProperty(x => x.UpdatedAt, now));
+        if (tx is not null) await tx.CommitAsync();
+        if (changed > 0)
         {
             task.Assignee = task.Agent; task.AssigneeIsAgent = true; task.UpdatedAt = now;
             bus.Publish(new("task", task.ChannelId, Task: ToDto(task)));
@@ -895,6 +913,15 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<List<TaskEntity>> RecoverAgentTasksAsync()
     {
         await using var db = await dbf.CreateDbContextAsync();
+        var enabled = settings.Get().EnabledAgentNames().Select(a => a.ToLowerInvariant()).ToArray();
+        // Una risposta può essere stata salvata prima di un arresto durante il passaggio al richiedente.
+        await db.Tasks.Where(t => t.Status == WorkStatus.Todo && !t.AssigneeIsAgent && t.Assignee == t.CreatedBy && t.Agent != null
+                && enabled.Contains(t.Agent.ToLower())
+                && db.ChannelAgents.Any(a => a.ChannelId == t.ChannelId && a.AgentName.ToLower() == t.Agent.ToLower())
+                && db.ActionCards.Any(c => c.TaskId == t.Id && c.AnsweredBy != null && c.ApprovalState != null
+                    && !db.ActionCards.Any(newer => newer.TaskId == t.Id && newer.Id > c.Id)))
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.Assignee, t => t.Agent).SetProperty(t => t.AssigneeIsAgent, true)
+                .SetProperty(t => t.UpdatedAt, DateTimeOffset.UtcNow));
         await db.Tasks.Where(t => t.AssigneeIsAgent && t.Status == WorkStatus.InProgress).ExecuteUpdateAsync(s => s.SetProperty(t => t.Status, WorkStatus.Todo));
         return await db.Tasks.Where(t => t.AssigneeIsAgent && t.Status == WorkStatus.Todo).OrderBy(t => t.Id).ToListAsync();
     }

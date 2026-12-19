@@ -6,6 +6,7 @@ using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace AgentWeb.Tests;
 
@@ -181,6 +182,175 @@ public sealed class ActionCardTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.NotFound, (await bob.GetAsync($"/api/workspace/channels/{priv}/cards")).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await AnswerAsync(bob, card.Id, null, "10k")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await AnswerAsync(alice, card.Id, null, "10k")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("Sì", true)]
+    [InlineData("No", false)]
+    public async Task ApprovalAnsweredDuringCompose_ResumesTheWorkflow(string choice, bool approved)
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var task = await store.CreateTaskAsync(channel, new("lavoro", "", null), "alice@test.it");
+        TaskWorkflowSteps steps = new(
+            _ => Task.FromResult<IReadOnlyList<Subtask>>([]),
+            (_, _) => Task.FromResult(""),
+            async (_, _) =>
+            {
+                var card = await store.CreateCardAsync(channel, "Chat", "Confermi?", CardKind.Single,
+                    ["Sì", "No"], false, 24, task.Id, null, approvalState: "stato");
+                await store.AnswerCardAsync(card.Id, "alice@test.it", new([choice], null));
+                return "in attesa";
+            },
+            (since, _) => store.PendingApprovalForTaskAsync(task.Id, since),
+            (id, _) => store.TakeCardApprovalAsync(task.Id, id),
+            (decision, _) => Task.FromResult($"{decision.Approved}:{decision.By}"));
+
+        var runner = app.Services.GetRequiredService<TaskWorkflowRunner>();
+        var result = await runner.RunAsync(task.Id, steps, CancellationToken.None);
+
+        Assert.Equal($"{approved}:alice@test.it", result);
+        Assert.False(await runner.HasCheckpointAsync(task.Id, CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ApprovalAnsweredAroundHandoff_RequeuesTheTask(bool answerBeforeHandoff)
+    {
+        var queue = new AgentQueue(NullLogger<AgentQueue>.Instance);
+        var store = ActivatorUtilities.CreateInstance<WorkspaceStore>(app.Services, queue);
+        var task = await store.CreateTaskAsync(channel, new("lavoro", "", null), "alice@test.it");
+        await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+            await db.Tasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u
+                .SetProperty(t => t.Agent, "Chat").SetProperty(t => t.Assignee, "Chat")
+                .SetProperty(t => t.AssigneeIsAgent, true).SetProperty(t => t.Status, WorkStatus.InProgress));
+        var card = await store.CreateCardAsync(channel, "Chat", "Confermi?", CardKind.Single,
+            ["Sì", "No"], false, 24, task.Id, null, approvalState: "stato");
+
+        if (answerBeforeHandoff) await store.AnswerCardAsync(card.Id, "alice@test.it", new(["No"], null));
+        Assert.True(await store.HandOffApprovalAsync(task.Id, card.Id));
+        if (!answerBeforeHandoff) await store.AnswerCardAsync(card.Id, "alice@test.it", new(["No"], null));
+
+        var resumed = (await store.GetTasksAsync(channel, "alice@test.it")).Single(t => t.Id == task.Id);
+        Assert.Equal(("Chat", true, WorkStatus.Todo), (resumed.Assignee, resumed.AssigneeIsAgent, resumed.Status));
+        Assert.Equal(1, queue.Count);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task DelayedApprovalAnswer_DoesNotResumeAConsumedOrSupersededCard(bool consumed, bool newer)
+    {
+        var queue = new AgentQueue(NullLogger<AgentQueue>.Instance);
+        var store = ActivatorUtilities.CreateInstance<WorkspaceStore>(app.Services, queue);
+        var factory = app.Services.GetRequiredService<IDbContextFactory<AppDb>>();
+        var task = await store.CreateTaskAsync(channel, new("lavoro", "", null), "alice@test.it");
+        await using (var db = await factory.CreateDbContextAsync())
+            await db.Tasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u
+                .SetProperty(t => t.Agent, "Chat").SetProperty(t => t.Assignee, "Chat")
+                .SetProperty(t => t.AssigneeIsAgent, true).SetProperty(t => t.Status, WorkStatus.InProgress));
+        var card = await store.CreateCardAsync(channel, "Chat", "Prima?", CardKind.Single,
+            ["Sì", "No"], false, 24, task.Id, null, approvalState: "prima");
+        var nextMessage = newer ? await store.PostAsync(channel, "Chat", AuthorKind.Agent, "Dopo?", WorkspaceStore.NoMentions) : null;
+
+        await using var blocker = await factory.CreateDbContextAsync();
+        await using var transaction = await blocker.Database.BeginTransactionAsync();
+        await blocker.Database.ExecuteSqlRawAsync("LOCK TABLE \"Messages\" IN SHARE MODE");
+        var answer = store.AnswerCardAsync(card.Id, "alice@test.it", new(["Sì"], null));
+        long? nextId = null;
+        try
+        {
+            var saved = await EventuallyAsync(async () =>
+            {
+                await using var db = await factory.CreateDbContextAsync();
+                return await db.ActionCards.AnyAsync(c => c.Id == card.Id && c.AnsweredBy != null);
+            }, found => found);
+            Assert.True(saved);
+            Assert.False(answer.IsCompleted);
+            if (consumed) Assert.NotNull(await store.TakeCardApprovalAsync(task.Id, card.Id));
+            if (nextMessage is not null)
+            {
+                await using var db = await factory.CreateDbContextAsync();
+                var next = new ActionCardEntity
+                {
+                    ChannelId = channel, MessageId = nextMessage.Id, TaskId = task.Id, Author = "Chat", Question = "Dopo?",
+                    Kind = CardKind.Single, Options = ["Sì", "No"], CreatedAt = DateTimeOffset.UtcNow, ApprovalState = "dopo"
+                };
+                db.ActionCards.Add(next);
+                await db.SaveChangesAsync();
+                nextId = next.Id;
+            }
+            Assert.True(await store.HandToRequesterAsync(task.Id, "in attesa"));
+        }
+        finally { await transaction.CommitAsync(); }
+
+        await answer.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.False((await store.GetTasksAsync(channel, "alice@test.it")).Single(t => t.Id == task.Id).AssigneeIsAgent);
+        Assert.Equal(0, queue.Count);
+        if (nextId is { } id)
+        {
+            await store.AnswerCardAsync(id, "alice@test.it", new(["No"], null));
+            Assert.Equal(1, queue.Count);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Handoff_DoesNotResumeAConsumedOrSupersededApproval(bool consumed)
+    {
+        var queue = new AgentQueue(NullLogger<AgentQueue>.Instance);
+        var store = ActivatorUtilities.CreateInstance<WorkspaceStore>(app.Services, queue);
+        var task = await store.CreateTaskAsync(channel, new("lavoro", "", null), "alice@test.it");
+        await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+            await db.Tasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u
+                .SetProperty(t => t.Agent, "Chat").SetProperty(t => t.Assignee, "Chat")
+                .SetProperty(t => t.AssigneeIsAgent, true).SetProperty(t => t.Status, WorkStatus.InProgress));
+        var card = await store.CreateCardAsync(channel, "Chat", "Prima?", CardKind.Single,
+            ["Sì", "No"], false, 24, task.Id, null, approvalState: "prima");
+        await store.AnswerCardAsync(card.Id, "alice@test.it", new(["Sì"], null));
+        if (consumed)
+        {
+            Assert.NotNull(await store.TakeCardApprovalAsync(task.Id, card.Id));
+            Assert.NotNull(await store.TakeCardApprovalAsync(task.Id, card.Id)); // la decisione resta rileggibile dal checkpoint
+        }
+        else
+            await store.CreateCardAsync(channel, "Chat", "Dopo?", CardKind.Single,
+                ["Sì", "No"], false, 24, task.Id, null, approvalState: "dopo");
+
+        Assert.True(await store.HandOffApprovalAsync(task.Id, card.Id));
+        Assert.False((await store.GetTasksAsync(channel, "alice@test.it")).Single(t => t.Id == task.Id).AssigneeIsAgent);
+        Assert.Equal(0, queue.Count);
+    }
+
+    [Fact]
+    public async Task Recovery_RequeuesOnlyAnsweredUnconsumedApprovals()
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var ids = new List<int>();
+        foreach (var state in new[] { "answered", "open", "ordinary", "newer" })
+        {
+            var task = await store.CreateTaskAsync(channel, new(state, "", null), "alice@test.it");
+            ids.Add(task.Id);
+            await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+                await db.Tasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u
+                    .SetProperty(t => t.Agent, "Chat").SetProperty(t => t.Assignee, "Chat")
+                    .SetProperty(t => t.AssigneeIsAgent, true).SetProperty(t => t.Status, WorkStatus.InProgress));
+            var card = await store.CreateCardAsync(channel, "Chat", "Confermi?", CardKind.Single,
+                ["Sì", "No"], false, 24, task.Id, null, approvalState: state == "ordinary" ? null : "stato");
+            if (state != "open") await store.AnswerCardAsync(card.Id, "alice@test.it", new(["No"], null));
+            if (state == "newer")
+                await store.CreateCardAsync(channel, "Chat", "Ancora?", CardKind.Single,
+                    ["Sì", "No"], false, 24, task.Id, null, approvalState: "nuovo stato");
+            Assert.True(await store.HandToRequesterAsync(task.Id, card.Question));
+        }
+
+        var recovered = await store.RecoverAgentTasksAsync();
+
+        Assert.Equal(ids[0], Assert.Single(recovered).Id);
+        var tasks = await store.GetTasksAsync(channel, "alice@test.it");
+        Assert.All(tasks.Where(t => ids.Skip(1).Contains(t.Id)), t => Assert.False(t.AssigneeIsAgent));
     }
 
     // Un task chiesto da un agente non ha una persona a cui chiedere: lo strumento rifiuta e lo spiega.

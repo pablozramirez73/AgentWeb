@@ -75,6 +75,26 @@ public sealed class Phase9ToolsAndMemoryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CompletedTask_WithCheckpointCleanupFailure_StillSavesResult()
+    {
+        await SetupAsync(new LocalAgentConfig { Name = "Solo", Prompt = "p", Tools = [], Llm = Llm("solo") });
+        await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION reject_checkpoint_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'checkpoint cleanup failed'; END;
+                $$;
+                CREATE TRIGGER reject_checkpoint_delete BEFORE DELETE ON "WorkflowCheckpoints"
+                FOR EACH ROW EXECUTE FUNCTION reject_checkpoint_delete();
+                """);
+
+        var task = await RunTaskAsync("Solo");
+
+        Assert.Equal(WorkStatus.Done, task.Status);
+        Assert.Equal("risposta", task.Result);
+        Assert.True(await app.Services.GetRequiredService<TaskWorkflowRunner>().HasCheckpointAsync(task.Id, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task AnAgent_GetsOnlyTheToolsItsCardAllows()
     {
         await SetupAsync(
