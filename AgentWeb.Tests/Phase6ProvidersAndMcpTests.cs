@@ -14,6 +14,8 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
+using Microsoft.Extensions.Logging.Abstractions;
+using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Tests;
 
@@ -21,6 +23,7 @@ namespace AgentWeb.Tests;
 // Per OpenAI la risposta dipende dal modello richiesto:
 //   "capo"    -> al primo giro chiama lo strumento ask_agent verso Esperto, al secondo compone "sintesi: <risposta>";
 //                senza strumenti offerti (es. il piano di un task) risponde subito "sintesi: ", come farebbe un modello vero
+//   "prende"  -> in chat risponde "TASK: …" (prende la richiesta come task), nel task "risultato del task"
 //   altrimenti -> il testo fisso passato a StartAsync
 public sealed class FakeLlm : IAsyncDisposable
 {
@@ -73,6 +76,9 @@ public sealed class FakeLlm : IAsyncDisposable
                 {
                     new { id = "call_1", type = "function", function = new { name = "ask_agent", arguments = """{"agent":"Esperto","question":"dammi un parere"}""" } },
                 });
+            // "prende": in chat prende la richiesta come task (il prompt di chat spiega il marcatore "TASK:"), nel task risponde.
+            if (model == "prende")
+                return Completion(model, userText.Contains("\"TASK:\"") ? "TASK: lo faccio io" : "risultato del task", "stop", null);
             return Completion(model, model == "capo" ? $"sintesi: {toolResult}" : reply, "stop", null);
         });
         app.MapGet("/v1/models", () => Results.Json(new { data = new[] { new { id = "modello-b" }, new { id = "modello-a" } } }));
@@ -388,6 +394,56 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         Assert.Equal("parere dell'esperto", Text(answer));
         var messages = await ws.LatestMessagesAsync(lavoro.Id, 10);
         Assert.Equal(question!.Id, messages.Single(m => m.Text == "parere dell'esperto").ParentId); // la risposta è nel thread della domanda
+    }
+
+    // ask_agent via MCP verso un agente che prende la domanda come task: la conferma "lo prendo io" non è la risposta,
+    // il client riceve il risultato del task.
+    [Fact]
+    public async Task McpAskAgent_WhenTheAgentTakesATask_ReturnsTheTaskResult()
+    {
+        app.Services.GetRequiredService<AgentSettingsStore>().Update(s => { s.FindLocal("Esperto")!.Llm.DefaultModel = "prende"; return true; });
+        await using var mcp = await McpAsync(await TokenAsync("alice@test.it"));
+        using var alice = await app.LoginAsync("alice@test.it");
+        var lavoro = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("lavoro"))).Content.ReadFromJsonAsync<ChannelDto>())!;
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{lavoro.Id}/agents", new { name = "Esperto" })).EnsureSuccessStatusCode();
+
+        var answer = await mcp.CallToolAsync("ask_agent", new Dictionary<string, object?>
+            { ["agent"] = "Esperto", ["channel"] = "lavoro", ["question"] = "scrivi un'analisi", ["timeout_seconds"] = 60 });
+
+        Assert.NotEqual(true, answer.IsError);
+        Assert.Equal("risultato del task", Text(answer));
+        var ws = app.Services.GetRequiredService<WorkspaceStore>();
+        var task = Assert.Single(await ws.GetTasksAsync(lavoro.Id, "alice@test.it"));
+        Assert.Equal((WorkStatus.Done, "risultato del task"), (task.Status, task.Result));
+        Assert.Contains(await ws.LatestMessagesAsync(lavoro.Id, 10), m => m.ParentId == task.MessageId && m.Text.StartsWith(T("agent.takesTask", task.Id)));
+    }
+
+    // Coda degli agenti piena: ask_agent dà errore e nel thread della domanda resta la spiegazione, come per una @menzione.
+    [Fact]
+    public async Task McpAskAgent_WithAFullQueue_FailsAndExplainsItInTheThread()
+    {
+        using (var alice = await app.LoginAsync("alice@test.it"))
+        {
+            var lavoro = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("lavoro"))).Content.ReadFromJsonAsync<ChannelDto>())!;
+            (await alice.PostAsJsonAsync($"/api/workspace/channels/{lavoro.Id}/agents", new { name = "Esperto" })).EnsureSuccessStatusCode();
+        }
+        var full = new AgentQueue(NullLogger<AgentQueue>.Instance);
+        for (var i = 0; i < AgentQueue.Capacity; i++) full.Enqueue(new(0, "x", null, 0));
+        var sp = app.Services;
+        var user = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "alice@test.it")], "test"));
+        var tools = new AgentWebMcpTools(sp.GetRequiredService<WorkspaceStore>(), sp.GetRequiredService<WorkspaceBus>(), full,
+            sp.GetRequiredService<AgentSettingsStore>(), new HttpContextAccessor { HttpContext = new DefaultHttpContext { User = user } },
+            sp.GetRequiredService<AuditTeam>());
+
+        var error = await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => tools.AskAgent("Esperto", "lavoro", "come va?", 5));
+
+        Assert.Equal(T("sys.agentQueueFull", "Esperto"), error.Message);
+        var ws = sp.GetRequiredService<WorkspaceStore>();
+        var channel = (await ws.GetChannelsAsync("alice@test.it")).Single(c => c.Name == "lavoro");
+        var messages = await ws.LatestMessagesAsync(channel.Id, 10);
+        var question = messages.Single(m => m.Text == "@Esperto come va?");
+        Assert.Contains(messages, m => m.Kind == AuthorKind.System && m.ParentId == question.Id && m.Text == T("sys.agentQueueFull", "Esperto"));
     }
 
     // Da un client MCP: canale nuovo, agente nuovo con l'LLM di uno esistente, aggiunto al canale e subito interrogabile.

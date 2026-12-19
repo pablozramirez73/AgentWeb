@@ -90,11 +90,26 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
         if (string.IsNullOrWhiteSpace(question)) throw new McpException(T("field.required", T("field.message")));
         if (text.Length > 4000) throw new McpException(T("field.tooLong", T("field.message"), 4000));
         long thread = 0; // la domanda: vale come risposta solo un messaggio nel suo thread
+        var taken = 0; // 1 = l'agente ha preso la domanda come task: la risposta è l'esito del task, non i suoi messaggi
         var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnEvent(WorkspaceEvent e)
         {
+            // Il task nasce prima della conferma "lo prendo io" (stesso flusso, eventi in ordine): da lì conta solo il suo esito.
+            if (e is { Kind: "task", Task: { } t } && t.ChannelId == id && t.MessageId is { } root && root == Volatile.Read(ref thread)
+                && name.Equals(t.Agent, StringComparison.OrdinalIgnoreCase))
+            {
+                Volatile.Write(ref taken, 1);
+                if (t.Status == WorkStatus.Done) reply.TrySetResult(t.Result ?? "");
+                else if (t.Status == WorkStatus.Failed) reply.TrySetException(new McpException(T("agent.stuck", t.Id, t.Title, t.Result ?? "")));
+                else if (t.Status == WorkStatus.Todo && !t.AssigneeIsAgent) // passato a chi ha chiesto: serve una sua decisione
+                    reply.TrySetResult(T("agent.handedOver", t.CreatedBy.Split('@')[0], t.Id, t.Result ?? ""));
+                return;
+            }
             if (e is not { Kind: "message", Message: { } m } || m.ChannelId != id || m.ParentId is not { } p || p != Volatile.Read(ref thread)) return;
-            if (m.Kind == AuthorKind.Agent && m.Author.Equals(name, StringComparison.OrdinalIgnoreCase)) reply.TrySetResult(m.Text);
+            if (m.Kind == AuthorKind.Agent && m.Author.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                if (Volatile.Read(ref taken) == 0) reply.TrySetResult(m.Text);
+            }
             else if (m.Kind == AuthorKind.System && m.Text.StartsWith(T("agent.couldNotAnswer", name, "").TrimEnd(' ', ':'), StringComparison.OrdinalIgnoreCase))
                 reply.TrySetException(new McpException(m.Text));
         }
@@ -106,7 +121,11 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
             var asked = await store.PostAsync(id, User, AuthorKind.User, text, WorkspaceStore.NoMentions);
             Volatile.Write(ref thread, asked.Id);
             if (!queue.Enqueue(new AgentJob(id, name, null, 1, ParentId: asked.Id, MessageId: asked.Id)))
+            {
+                // Come EnqueueOrTellAsync: nel canale la domanda non resta senza risposta né spiegazione.
+                await store.PostAsync(id, "Sistema", AuthorKind.System, T("sys.agentQueueFull", name), parentId: asked.Id);
                 throw new McpException(T("sys.agentQueueFull", name));
+            }
             return await reply.Task.WaitAsync(TimeSpan.FromSeconds(Math.Clamp(timeout_seconds, 5, 900)));
         }
         catch (TimeoutException)
