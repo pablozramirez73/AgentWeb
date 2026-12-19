@@ -105,11 +105,12 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     async Task<string> RunLocalAsync(AgentSettings s, LocalAgentConfig local, AgentCall? call, List<ChatMessage> messages, JsonElement? savedSession,
         AgentStream? stream, CancellationToken ct, DelegateAnswer? delegated = null)
     {
-        // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente; ogni tool MCP passa dalla card di approvazione.
-        var (byServer, clients, notices) = await AgentConnections.ConnectMcpByServerAsync(
-            s.McpServers.Where(m => local.Can(AgentTools.McpPrefix + m.Name)), store.AllowStdio, ct);
+        // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente; ogni tool MCP passa dalla card di approvazione,
+        // tranne quelli dei server fidati.
+        var servers = s.McpServers.Where(m => local.Can(AgentTools.McpPrefix + m.Name)).ToList();
+        var (byServer, clients, notices) = await AgentConnections.ConnectMcpByServerAsync(servers, store.AllowStdio, ct);
         foreach (var n in notices) log.LogWarning("{Notice}", n);
-        var tools = ToolApprovals.Tools(byServer);
+        var tools = ToolApprovals.Tools(byServer, [.. servers.Where(m => m.Trusted).Select(m => m.Name)]);
         var pause = new PendingDelegation(); // un delegato fermo su un'approvazione durante questo giro
         if (call is not null)
         {
