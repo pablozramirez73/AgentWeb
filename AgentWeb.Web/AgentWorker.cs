@@ -413,7 +413,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         {
             log.LogWarning(ex, "Agente {Agent} fallito", job.Agent);
             // Il canale può essere stato cancellato nel frattempo: un errore qui non deve uscire dal worker (spegnerebbe l'host).
-            try { await ws.PostAsync(job.ChannelId, "Sistema", AuthorKind.System, T("agent.couldNotAnswer", job.Agent, ex.GetBaseException().Message)); }
+            try { await ws.PostAsync(job.ChannelId, "Sistema", AuthorKind.System, T("agent.couldNotAnswer", job.Agent, ex.GetBaseException().Message),
+                parentId: job.TaskId is null ? job.ParentId : null); } // in chat nel thread della richiesta
             catch (Exception postEx) { log.LogWarning(postEx, "Avviso di errore non pubblicato nel canale {Channel}", job.ChannelId); }
         }
         finally
