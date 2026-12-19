@@ -144,7 +144,8 @@ public sealed partial class WorkspaceStore
         var inChannel = await ChannelAgentNamesAsync(card.ChannelId);
         if (card.TaskId is { } taskId)
         {
-            if (await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId) is { } task) await TryResumeTaskAsync(task, inChannel, root);
+            if (await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId) is { } task)
+                await TryResumeTaskAsync(task, inChannel, root, card.ApprovalState is null ? null : card.Id);
         }
         else if (inChannel.FirstOrDefault(a => a.Equals(card.Author, StringComparison.OrdinalIgnoreCase)) is { } agent)
             queue.Enqueue(new(card.ChannelId, agent, null, 1, root, reply.Id));
@@ -193,7 +194,7 @@ public sealed partial class WorkspaceStore
         if (!await HandToRequesterAsync(taskId, card.Question)) return false;
         if (await db.ActionCards.AsNoTracking().AnyAsync(c => c.Id == cardId && c.AnsweredBy != null)
             && await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId) is { } task)
-            await TryResumeTaskAsync(task, await ChannelAgentNamesAsync(card.ChannelId), task.MessageId);
+            await TryResumeTaskAsync(task, await ChannelAgentNamesAsync(card.ChannelId), task.MessageId, cardId);
         return true;
     }
 

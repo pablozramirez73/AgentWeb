@@ -568,7 +568,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     {
         var taskId = task.Id;
         string result;
-        var waitingForApproval = false;
+        ApprovalCard? pendingApproval = null;
         var startedAt = DateTimeOffset.UtcNow;
         try
         {
@@ -619,9 +619,10 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         runs.Resuming(taskId);
                         return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
                     }), work), ct)).Trim();
-                // Checkpoint rimasti = fermo su una card di approvazione: il task aspetta la persona, il workflow non è finito.
-                waitingForApproval = await workflows.HasCheckpointAsync(taskId, ct);
-                runs.Finished(taskId, waitingForApproval ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
+                // Il task aspetta la persona solo se il checkpoint ha ancora una card di approvazione valida.
+                if (await workflows.HasCheckpointAsync(taskId, ct))
+                    pendingApproval = await ws.PendingApprovalForTaskAsync(taskId, startedAt);
+                runs.Finished(taskId, pendingApproval is not null ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
             }
         }
         catch (Exception) when (ct.IsCancellationRequested)
@@ -638,11 +639,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
         // Da qui il lavoro è fatto: un errore nel pubblicare non deve trasformare il task in «Fallito» perdendo il risultato.
         if (result.Length == 0) result = T("agent.noResult");
-        if (waitingForApproval)
+        if (pendingApproval is { } pending)
         {
-            var approval = await ws.PendingApprovalForTaskAsync(taskId, startedAt)
-                ?? throw new InvalidOperationException($"Card di approvazione mancante per il task {taskId}.");
-            if (await ws.HandOffApprovalAsync(taskId, approval.CardId))
+            if (await ws.HandOffApprovalAsync(taskId, pending.CardId))
                 await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
                     WorkspaceStore.NoMentions, parentId: task.MessageId);
             return;
