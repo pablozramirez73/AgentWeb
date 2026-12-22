@@ -591,7 +591,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 runs.Started(taskId, job.ChannelId, task.Title, job.Agent);
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
                 // Tutto il workflow sta nel tempo massimo dell'agente che coordina (AgentLimits).
-                result = (await limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
+                async Task<string> RunWorkflowAsync() => (await limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
                     PlanAsync: async token =>
                     {
                         var plan = await PlanAsync(job, task, context, token);
@@ -620,7 +620,29 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         runs.Resuming(taskId);
                         return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
                     }), work), ct)).Trim();
-                // Checkpoint rimasti = fermo su una card di approvazione: il task aspetta la persona, il workflow non è finito.
+                result = await RunWorkflowAsync();
+                while (await workflows.HasCheckpointAsync(taskId, ct))
+                {
+                    var pending = await ws.OpenCardForTaskAsync(taskId, startedAt);
+                    if (pending is null)
+                    {
+                        // La card è stata risposta mentre il workflow si fermava: riprende dal checkpoint.
+                        result = await RunWorkflowAsync();
+                        continue;
+                    }
+                    if (await ws.HandToRequesterAsync(taskId, pending.Question))
+                        await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
+                            WorkspaceStore.NoMentions, parentId: task.MessageId);
+                    // Dopo il passaggio a una persona, una risposta successiva rimette sempre il task in coda.
+                    // Se è arrivata fra la prima lettura e il passaggio, riprendiamo subito il workflow.
+                    if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null)
+                    {
+                        result = await RunWorkflowAsync();
+                        continue;
+                    }
+                    runs.Finished(taskId, WorkflowPhases.Waiting);
+                    return;
+                }
                 runs.Finished(taskId, await workflows.HasCheckpointAsync(taskId, ct) ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
             }
         }
