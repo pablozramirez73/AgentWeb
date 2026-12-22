@@ -100,10 +100,16 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (!NotifyLevels.Values.Contains(level)) throw new ArgumentException(T("ws.badNotifyLevel", level));
         await using var db = await dbf.CreateDbContextAsync();
         await channelCache.EnsureAccessAsync(channelId, user);
-        await db.ChannelNotify.Where(n => n.UserName == user && n.ChannelId == channelId).ExecuteDeleteAsync();
-        if (level == NotifyLevels.Default) return;
-        db.ChannelNotify.Add(new() { UserName = user, ChannelId = channelId, Level = level });
-        await db.SaveChangesAsync();
+        if (level == NotifyLevels.Default)
+        {
+            await db.ChannelNotify.Where(n => n.UserName == user && n.ChannelId == channelId).ExecuteDeleteAsync();
+            return;
+        }
+        // Upsert in un solo statement (come i ReadCursors): niente finestra in cui la preferenza sparisce, niente conflitto di chiave.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ChannelNotify" ("UserName", "ChannelId", "Level") VALUES ({user}, {channelId}, {level})
+            ON CONFLICT ("UserName", "ChannelId") DO UPDATE SET "Level" = EXCLUDED."Level"
+            """);
     }
 
     public async Task MarkThreadReadAsync(int channelId, string user, long rootId, long lastId)
@@ -603,9 +609,13 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await EnsureOwnerAsync(channelId, user);
         var name = settings.Get().EnabledAgentNames().FirstOrDefault(a => a.Equals(agent?.Trim().TrimStart('@'), StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException(T("ws.agentNotFound", agent));
-        if (await db.ChannelAgents.AnyAsync(a => a.ChannelId == channelId && a.AgentName == name)) return;
-        db.ChannelAgents.Add(new() { ChannelId = channelId, AgentName = name, AddedAt = DateTimeOffset.UtcNow });
-        await db.SaveChangesAsync();
+        // Senza maiuscole, come RemoveChannelAgentAsync e ChannelAgentNamesAsync: un agente rinominato solo nelle maiuscole
+        // non si aggiunge due volte. ON CONFLICT: due aggiunte contemporanee (doppio clic, due audit) non diventano un 500.
+        var lower = name.ToLowerInvariant(); // come lower() di Postgres, qualunque sia la cultura del server
+        if (await db.ChannelAgents.AnyAsync(a => a.ChannelId == channelId && a.AgentName.ToLower() == lower)) return;
+        var now = DateTimeOffset.UtcNow;
+        if (await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""INSERT INTO "ChannelAgents" ("ChannelId", "AgentName", "AddedAt") VALUES ({channelId}, {name}, {now}) ON CONFLICT DO NOTHING""") == 0) return;
         channelCache.Invalidate(channelId);
         bus.Publish(new("agents", channelId));
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.addedAgent", user, name));

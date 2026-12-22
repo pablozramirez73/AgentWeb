@@ -61,11 +61,11 @@ public sealed class ToolApprovalTests : IAsyncLifetime
 
     public async Task DisposeAsync() { alice?.Dispose(); app.Dispose(); await mcp.DisposeAsync(); await llm.DisposeAsync(); }
 
-    async Task SetupAsync()
+    async Task SetupAsync(bool trusted = false)
     {
         var settings = new AgentSettings
         {
-            McpServers = [new McpServerConfig { Name = "note", Url = mcp.Url + "/mcp" }],
+            McpServers = [new McpServerConfig { Name = "note", Url = mcp.Url + "/mcp", Trusted = trusted }],
             LocalAgents = [new LocalAgentConfig { Name = "Scrivano", Prompt = "Scrivi note.", Tools = [AgentTools.McpPrefix + "note"],
                 Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = WriteNote } }],
         };
@@ -115,6 +115,20 @@ public sealed class ToolApprovalTests : IAsyncLifetime
         Assert.Contains("nota salvata: ciao", done.Result);
         Assert.Equal(["ciao"], mcp.Calls.ToArray()); // eseguito una volta, con gli argomenti mostrati nella card
         Assert.False(await Runner.HasCheckpointAsync(task.Id, CancellationToken.None));
+    }
+
+    // Server fidato (lo segna un admin): lo strumento parte subito, senza card, come serve ai sotto-compiti paralleli degli audit.
+    [Fact]
+    public async Task TrustedServer_RunsItsToolsWithoutACard()
+    {
+        await SetupAsync(trusted: true);
+        var task = await NewTaskAsync();
+
+        var done = await FinishedAsync(task.Id);
+        Assert.Equal(WorkStatus.Done, done.Status);
+        Assert.Contains("nota salvata: ciao", done.Result);
+        Assert.Equal(["ciao"], mcp.Calls.ToArray());
+        Assert.Empty(await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards") ?? []);
     }
 
     TaskWorkflowRunner Runner => app.Services.GetRequiredService<TaskWorkflowRunner>();
