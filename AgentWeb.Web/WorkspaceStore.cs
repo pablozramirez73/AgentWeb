@@ -895,6 +895,21 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return dto;
     }
 
+    // Dal worker, dopo HandToRequesterAsync: la risposta alla card è arrivata prima del passaggio, quando il task era ancora
+    // "In corso", e quindi nessuno lo ha rimesso in coda. Torna all'agente e "In corso" in un'unica scrittura condizionata.
+    // Null se non è più in attesa della persona: una risposta lo ha già rimesso in coda (ci pensa quel job) o qualcuno lo ha chiuso.
+    public async Task<TaskDto?> ReclaimTaskAsync(int taskId)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var taken = await db.Tasks.Where(t => t.Id == taskId && t.Status == WorkStatus.Todo && !t.AssigneeIsAgent && t.Agent != null)
+            .ExecuteUpdateAsync(u => u.SetProperty(t => t.Assignee, t => t.Agent).SetProperty(t => t.AssigneeIsAgent, true)
+                .SetProperty(t => t.Status, WorkStatus.InProgress).SetProperty(t => t.Result, (string?)null).SetProperty(t => t.UpdatedAt, DateTimeOffset.UtcNow));
+        if (taken == 0) return null;
+        var dto = ToDto(await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId));
+        bus.Publish(new("task", dto.ChannelId, Task: dto));
+        return dto;
+    }
+
     public async Task FinishTaskAsync(int taskId, WorkStatus status, string result)
     {
         await using var db = await dbf.CreateDbContextAsync();

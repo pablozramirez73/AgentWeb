@@ -634,8 +634,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
                             WorkspaceStore.NoMentions, parentId: task.MessageId);
                     // Dopo il passaggio a una persona, una risposta successiva rimette sempre il task in coda.
-                    // Se è arrivata fra la prima lettura e il passaggio, riprendiamo subito il workflow.
-                    if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null)
+                    // Se è arrivata fra la prima lettura e il passaggio, il task torna all'agente e il workflow riprende subito.
+                    // Se non si può riprendere, è già in coda per un altro job o una persona lo ha chiuso: qui non si tocca più.
+                    if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null && await ws.ReclaimTaskAsync(taskId) is not null)
                     {
                         result = await RunWorkflowAsync();
                         continue;
@@ -678,6 +679,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             if (await ws.HandToRequesterAsync(taskId, card.Question))
                 await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
                     WorkspaceStore.NoMentions, parentId: task.MessageId);
+            // Come nel workflow: risposta arrivata fra la lettura della card e il passaggio, il task riparte con la risposta nel contesto.
+            if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null && await ws.ReclaimTaskAsync(taskId) is { } reclaimed)
+                await RunTaskAsync(job, reclaimed, stream, ct);
             return;
         }
         if (result.StartsWith(HandMarker, StringComparison.OrdinalIgnoreCase))

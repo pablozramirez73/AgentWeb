@@ -6,6 +6,7 @@ using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
@@ -154,6 +155,88 @@ public sealed class ToolApprovalTests : IAsyncLifetime
         Assert.Equal(WorkStatus.Done, done.Status);
         Assert.Contains("nota salvata: ciao", done.Result);
         Assert.Equal(["ciao"], mcp.Calls.ToArray());
+    }
+
+    // Esegue answer una volta sola, nell'istante in cui il task passa a chi l'ha chiesto: il passaggio è già nel DB e il worker
+    // non ha ancora ricontrollato la card. Restituisce gli stati del task dal passaggio in poi.
+    ConcurrentQueue<(WorkStatus Status, bool Agent)> OnHandover(Func<int, Task> answer)
+    {
+        var states = new ConcurrentQueue<(WorkStatus, bool)>();
+        var fired = 0;
+        app.Services.GetRequiredService<WorkspaceBus>().Published += e =>
+        {
+            if (e is not { Kind: "task", Task: { } t }) return;
+            var handed = t is { Status: WorkStatus.Todo, AssigneeIsAgent: false };
+            if (!handed && fired == 0) return;
+            states.Enqueue((t.Status, t.AssigneeIsAgent));
+            if (handed && Interlocked.Exchange(ref fired, 1) == 0) answer(t.Id).GetAwaiter().GetResult();
+        };
+        return states;
+    }
+
+    async Task<T> InDbAsync<T>(Func<AppDb, Task<T>> work)
+    {
+        await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync();
+        return await work(db);
+    }
+
+    // La risposta salvata mentre il task era ancora "In corso": chi risponde non lo rimette in coda, tocca al worker.
+    Task ApproveWithoutResumingAsync(int taskId) => InDbAsync(db => db.ActionCards.Where(c => c.TaskId == taskId)
+        .ExecuteUpdateAsync(u => u.SetProperty(c => c.AnsweredBy, "alice@test.it").SetProperty(c => c.AnsweredAt, DateTimeOffset.UtcNow)
+            .SetProperty(c => c.Selected, new List<string> { "Approva" })));
+
+    [Fact]
+    public async Task AnswerJustBeforeTheHandover_TheAgentTakesTheTaskBack_BeforeResuming()
+    {
+        await SetupAsync();
+        var states = OnHandover(ApproveWithoutResumingAsync);
+        var task = await NewTaskAsync();
+
+        var done = await FinishedAsync(task.Id);
+        Assert.Equal((WorkStatus.Done, "Scrivano", true), (done.Status, done.Assignee, done.AssigneeIsAgent));
+        Assert.Contains("nota salvata: ciao", done.Result);
+        Assert.Equal(["ciao"], mcp.Calls.ToArray());
+        // "In corso" dell'agente durante la ripresa: così un riavvio lo recupera e nessuno può chiuderlo intanto.
+        Assert.Equal([(WorkStatus.Todo, false), (WorkStatus.InProgress, true), (WorkStatus.Done, true)], states.ToArray());
+    }
+
+    [Fact]
+    public async Task AnswerJustAfterTheHandover_OnlyTheQueuedJobResumes()
+    {
+        await SetupAsync();
+        var states = OnHandover(async id =>
+        {
+            var card = await InDbAsync(db => db.ActionCards.Where(c => c.TaskId == id).Select(c => c.Id).SingleAsync());
+            await app.Services.GetRequiredService<WorkspaceStore>().AnswerCardAsync(card, "alice@test.it", new CardAnswerRequest(["Approva"], null));
+        });
+        var task = await NewTaskAsync();
+
+        var done = await FinishedAsync(task.Id);
+        Assert.Equal(WorkStatus.Done, done.Status);
+        Assert.Contains("nota salvata: ciao", done.Result);
+        Assert.Equal(["ciao"], mcp.Calls.ToArray());
+        // Rimesso in coda dalla risposta, preso dal suo job, finito una volta.
+        Assert.Equal([(WorkStatus.Todo, false), (WorkStatus.Todo, true), (WorkStatus.InProgress, true), (WorkStatus.Done, true)], states.ToArray());
+    }
+
+    [Fact]
+    public async Task TaskClosedByTheRequesterAtTheHandover_IsNotResumed()
+    {
+        await SetupAsync();
+        OnHandover(async id =>
+        {
+            await ApproveWithoutResumingAsync(id);
+            await app.Services.GetRequiredService<WorkspaceStore>().SetStatusByUserAsync(id, WorkStatus.Done, "alice@test.it");
+        });
+        var task = await NewTaskAsync();
+        await FinishedAsync(task.Id);
+
+        // L'avviso del passaggio esce subito prima del ricontrollo della card: un secondo basta a vedere una ripresa sbagliata.
+        await WaitAsync(async () => (await MessagesAsync()).FirstOrDefault(m => m.Author == "Scrivano" && m.Text.Contains("passa a te")));
+        await Task.Delay(1000);
+        Assert.Empty(mcp.Calls);
+        var closed = await FinishedAsync(task.Id);
+        Assert.Equal((WorkStatus.Done, "alice@test.it", false), (closed.Status, closed.Assignee, closed.AssigneeIsAgent));
     }
 
     [Fact]

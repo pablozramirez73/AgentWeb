@@ -132,6 +132,26 @@ public sealed class ActionCardTests : IAsyncLifetime
         Assert.Contains("«PDF o Markdown?» → Markdown (da alice@test.it)", await app.Services.GetRequiredService<WorkspaceStore>().CardAnswersForTaskAsync(task.Id));
     }
 
+    // Risposta salvata fra la lettura della card e il passaggio del task: chi risponde lo vede ancora "In corso" e non lo rimette
+    // in coda, quindi deve ripartire dal worker. Il finto LLM, ripartito, fa di nuovo la domanda: la seconda card lo dimostra.
+    [Fact]
+    public async Task AnswerJustBeforeTheHandover_DoesNotLeaveTheTaskWaiting()
+    {
+        var dbf = app.Services.GetRequiredService<IDbContextFactory<AppDb>>();
+        var fired = 0;
+        app.Services.GetRequiredService<WorkspaceBus>().Published += e =>
+        {
+            if (e is not { Kind: "task", Task: { Status: WorkStatus.Todo, AssigneeIsAgent: false } t } || Interlocked.Exchange(ref fired, 1) == 1) return;
+            using var db = dbf.CreateDbContext();
+            db.ActionCards.Where(c => c.TaskId == t.Id).ExecuteUpdate(u => u.SetProperty(c => c.AnsweredBy, "alice@test.it")
+                .SetProperty(c => c.AnsweredAt, DateTimeOffset.UtcNow).SetProperty(c => c.Selected, new List<string> { "PDF" }));
+        };
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks/from-text", new { text = "@Cindy prepara il report" })).EnsureSuccessStatusCode();
+
+        var cards = await EventuallyAsync(() => CardsAsync(alice), c => c.Count == 2);
+        Assert.Equal([CardStatus.Answered, CardStatus.Open], cards.Select(c => c.Status));
+    }
+
     [Fact]
     public async Task ChatQuestion_AnyoneInTheChannelAnswers_OnceOnly_AndTheAgentReplies()
     {
