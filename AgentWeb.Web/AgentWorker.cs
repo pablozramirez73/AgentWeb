@@ -571,6 +571,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         var taskId = task.Id;
         string result;
         var startedAt = DateTimeOffset.UtcNow;
+        HashSet<long> decided = []; // card di approvazione la cui risposta è già stata usata dal workflow in questo giro
+        stream.Reset(); // se il task riparte (sotto), l'anteprima del giro precedente si svuota
         try
         {
             var call = new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId);
@@ -614,10 +616,16 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     },
                     // Strumenti da approvare: il workflow aspetta la card nel suo RequestPort e riprende con la decisione.
                     AwaitingApprovalAsync: (since, _) => ws.PendingApprovalForTaskAsync(taskId, since),
-                    DecisionAsync: (cardId, _) => ws.TakeCardApprovalAsync(taskId, cardId),
+                    DecisionAsync: async (cardId, _) =>
+                    {
+                        var answer = await ws.TakeCardApprovalAsync(taskId, cardId);
+                        if (answer is not null) decided.Add(cardId);
+                        return answer;
+                    },
                     ResumeAsync: (decision, token) =>
                     {
                         runs.Resuming(taskId);
+                        stream.Reset();
                         return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
                     }), work), ct)).Trim();
                 result = await RunWorkflowAsync();
@@ -634,8 +642,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
                             WorkspaceStore.NoMentions, parentId: task.MessageId);
                     // Dopo il passaggio a una persona, una risposta successiva rimette sempre il task in coda.
-                    // Se è arrivata fra la prima lettura e il passaggio, riprendiamo subito il workflow.
-                    if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null)
+                    // Se è arrivata fra la prima lettura e il passaggio, il task torna all'agente e il workflow riprende subito.
+                    // Se non si può riprendere, è già in coda per un altro job o una persona lo ha chiuso: qui non si tocca più.
+                    if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null && await ws.ReclaimTaskAsync(taskId) is not null)
                     {
                         result = await RunWorkflowAsync();
                         continue;
@@ -678,6 +687,16 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             if (await ws.HandToRequesterAsync(taskId, card.Question))
                 await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
                     WorkspaceStore.NoMentions, parentId: task.MessageId);
+            // Come nel workflow: risposta arrivata fra la lettura della card e il passaggio, il task riparte con la risposta nel contesto.
+            if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null && await ws.ReclaimTaskAsync(taskId) is { } reclaimed)
+                await RunTaskAsync(job, reclaimed, stream, ct);
+            return;
+        }
+        // Risposta arrivata mentre l'agente scriveva ancora: non l'ha vista, quindi il testo di questo giro non è il risultato.
+        // Il task è ancora suo e "In corso": riparte con la risposta. Ogni ripartenza richiede una nuova risposta di una persona.
+        if (await ws.HasAnsweredCardForTaskAsync(taskId, startedAt, decided))
+        {
+            await RunTaskAsync(job, task, stream, ct);
             return;
         }
         if (result.StartsWith(HandMarker, StringComparison.OrdinalIgnoreCase))

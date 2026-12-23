@@ -107,9 +107,11 @@ public sealed class ActionCardTests : IAsyncLifetime
         var card = Assert.Single(await CardsAsync(alice));
         Assert.Equal((task.Id, "alice@test.it", CardKind.Single, CardStatus.Open, "Cindy"), (card.TaskId, card.Audience, card.Kind, card.Status, card.Author));
         Assert.Equal(["PDF", "Markdown"], card.Options);
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
+        // L'avviso del passaggio esce dopo il salvataggio del task: si aspetta anche quello.
+        bool HandedOver(MessageDto m) => m.ParentId == task.MessageId && m.Text.Contains("passa a te");
+        var messages = await EventuallyAsync(async () => (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!, all => all.Any(HandedOver));
         Assert.Equal((task.MessageId, "PDF o Markdown?"), messages.Where(m => m.Id == card.MessageId).Select(m => (m.ParentId, m.Text)).Single()); // la domanda è nel thread del task
-        Assert.Contains(messages, m => m.ParentId == task.MessageId && m.Text.Contains("passa a te"));
+        Assert.Contains(messages, HandedOver);
 
         // Solo chi ha chiesto il lavoro risponde; le risposte devono essere tra le opzioni.
         Assert.Equal(HttpStatusCode.Forbidden, (await AnswerAsync(bob, card.Id, ["PDF"])).StatusCode);
@@ -130,6 +132,51 @@ public sealed class ActionCardTests : IAsyncLifetime
         await EventuallyAsync(() => Task.FromResult(Calls()), c => c > before);
         Assert.True(Calls() > before);
         Assert.Contains("«PDF o Markdown?» → Markdown (da alice@test.it)", await app.Services.GetRequiredService<WorkspaceStore>().CardAnswersForTaskAsync(task.Id));
+    }
+
+    // Risposta salvata fra la lettura della card e il passaggio del task: chi risponde lo vede ancora "In corso" e non lo rimette
+    // in coda, quindi deve ripartire dal worker. Il finto LLM, ripartito, fa di nuovo la domanda: la seconda card lo dimostra.
+    [Fact]
+    public async Task AnswerJustBeforeTheHandover_DoesNotLeaveTheTaskWaiting()
+    {
+        var dbf = app.Services.GetRequiredService<IDbContextFactory<AppDb>>();
+        var fired = 0;
+        app.Services.GetRequiredService<WorkspaceBus>().Published += e =>
+        {
+            if (e is not { Kind: "task", Task: { Status: WorkStatus.Todo, AssigneeIsAgent: false } t } || Interlocked.Exchange(ref fired, 1) == 1) return;
+            using var db = dbf.CreateDbContext();
+            db.ActionCards.Where(c => c.TaskId == t.Id).ExecuteUpdate(u => u.SetProperty(c => c.AnsweredBy, "alice@test.it")
+                .SetProperty(c => c.AnsweredAt, DateTimeOffset.UtcNow).SetProperty(c => c.Selected, new List<string> { "PDF" }));
+        };
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks/from-text", new { text = "@Cindy prepara il report" })).EnsureSuccessStatusCode();
+
+        var cards = await EventuallyAsync(() => CardsAsync(alice), c => c.Count == 2);
+        Assert.Equal([CardStatus.Answered, CardStatus.Open], cards.Select(c => c.Status));
+    }
+
+    // Risposta mentre l'agente sta ancora lavorando (appena la card compare): il task non si chiude con il testo provvisorio,
+    // riparte e la risposta è nel suo prompt; l'anteprima del primo giro si svuota.
+    [Fact]
+    public async Task AnswerWhileTheAgentIsStillWriting_RestartsTheTaskWithTheAnswer()
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var fired = 0;
+        var cleared = 0;
+        app.Services.GetRequiredService<WorkspaceBus>().Published += e =>
+        {
+            if (e is { Kind: "stream", Agent: "Cindy", Text: "", Offset: 0 }) Interlocked.Increment(ref cleared);
+            if (e is { Kind: "card", Card: { Status: CardStatus.Open } c } && Interlocked.Exchange(ref fired, 1) == 0)
+                store.AnswerCardAsync(c.Id, "alice@test.it", new CardAnswerRequest(["PDF"], null)).GetAwaiter().GetResult();
+        };
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks/from-text", new { text = "@Cindy prepara il report" })).EnsureSuccessStatusCode();
+
+        // Il finto LLM, ripartito, fa di nuovo la domanda: stavolta resta aperta e il task aspetta.
+        var cards = await EventuallyAsync(() => CardsAsync(alice), c => c.Count == 2);
+        Assert.Equal([CardStatus.Answered, CardStatus.Open], cards.Select(c => c.Status));
+        Assert.Contains(llm.PromptsSeen[Ask], p => p.Contains("«PDF o Markdown?» → PDF"));
+        Assert.Equal(1, cleared);
+        var waiting = await EventuallyAsync(async () => (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single(), t => !t.AssigneeIsAgent);
+        Assert.Equal((WorkStatus.Todo, "alice@test.it"), (waiting.Status, waiting.Assignee));
     }
 
     [Fact]
