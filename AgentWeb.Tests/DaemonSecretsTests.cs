@@ -200,7 +200,10 @@ public sealed class DaemonSecretsFlowTests : IAsyncLifetime
         await Until(async () => (card = (await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!.FirstOrDefault()) is not null,
             "la scheda segreto non è arrivata");
         Assert.Equal((CardKind.Secret, "GITHUB_TOKEN", "pc-di-alice", "alice@test.it", task.Id), (card!.Kind, card.SecretName, card.Machine, card.Audience, card.TaskId));
-        var handed = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single();
+        // La scheda compare prima che il task passi alla persona.
+        TaskDto handed = null!;
+        await Until(async () => !(handed = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single()).AssigneeIsAgent,
+            "il task non è passato a chi lo ha chiesto");
         Assert.Equal(("alice@test.it", WorkStatus.Todo), (handed.Assignee, handed.Status)); // il task aspetta il segreto
 
         // Il browser cifra per la chiave della scheda (qui lo stesso formato con il codice C#): al server arriva solo il JWE.

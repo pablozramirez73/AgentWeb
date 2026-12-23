@@ -103,6 +103,21 @@ public sealed class DebateWorkflowTests
         Assert.Equal(("A1", "B1"), (TextOf(0), TextOf(1)));
     }
 
+    // L'indice va su una copia: l'host di MAF sta ancora leggendo gli update originali per comporre la risposta del partecipante,
+    // e scriverci dentro interrompeva ogni tanto il dibattito ("Collection was modified").
+    [Fact]
+    public async Task ParticipantIndex_IsNotWrittenOnTheProvidersUpdates()
+    {
+        var a = new ScriptedLlm("A", properties: true);
+        var updates = await DebateWorkflow.RunAsync([a.As("Alfa")], [new(ChatRole.User, "x")], rounds: 1).ToListAsync();
+
+        Assert.Equal(2, a.Sent.Count);
+        Assert.All(a.Sent, u => Assert.DoesNotContain(DebateWorkflow.ParticipantKey, u.AdditionalProperties!.Keys));
+        // Chi consuma il dibattito vede sia le proprietà del provider sia l'indice.
+        Assert.All(updates.Where(u => u.Text.Length > 0), u => Assert.Equal((0, "x"),
+            ((int)u.AdditionalProperties![DebateWorkflow.ParticipantKey]!, (string)u.AdditionalProperties["provider"]!)));
+    }
+
     // Stato condiviso AG-UI: lo snapshot iniziale più le patch, applicate come fa il client, danno lo stato finale del server.
     [Fact]
     public async Task StateTracker_SnapshotPlusDeltas_RebuildTheServerState()
@@ -212,10 +227,11 @@ public sealed class DebateWorkflowTests
     }
 
     // LLM finto: risponde "<prefisso><n>" in due chunk e registra system prompt e richiesta di ogni turno.
-    sealed class ScriptedLlm(string prefix, string? reasoning = null, bool fail = false) : IChatClient
+    sealed class ScriptedLlm(string prefix, string? reasoning = null, bool fail = false, bool properties = false) : IChatClient
     {
         public List<string> Requests { get; } = [];
         public List<string?> Systems { get; } = [];
+        public List<ChatResponseUpdate> Sent { get; } = []; // gli stessi oggetti consegnati al workflow
 
         public DebateParticipant As(string name) => new(name, null, this);
 
@@ -229,8 +245,15 @@ public sealed class DebateWorkflowTests
             if (fail) throw new InvalidOperationException("LLM giù");
             if (reasoning is not null) yield return new ChatResponseUpdate(ChatRole.Assistant, [new TextReasoningContent(reasoning)]);
             var reply = $"{prefix}{Requests.Count}";
-            yield return new ChatResponseUpdate(ChatRole.Assistant, reply[..1]);
-            yield return new ChatResponseUpdate(null, reply[1..]);
+            yield return Track(new(ChatRole.Assistant, reply[..1]));
+            yield return Track(new(null, reply[1..]));
+        }
+
+        ChatResponseUpdate Track(ChatResponseUpdate update)
+        {
+            if (properties) update.AdditionalProperties = new() { ["provider"] = "x" };
+            Sent.Add(update);
+            return update;
         }
 
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
