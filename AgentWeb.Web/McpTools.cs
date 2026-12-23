@@ -100,7 +100,8 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
             {
                 Volatile.Write(ref taken, 1);
                 if (t.Status == WorkStatus.Done) reply.TrySetResult(t.Result ?? "");
-                else if (t.Status == WorkStatus.Failed) reply.TrySetException(new McpException(T("agent.stuck", t.Id, t.Title, t.Result ?? "")));
+                // Fallito per qualunque motivo (errore del provider, tempo massimo, fermato da una persona): la causa è in Result.
+                else if (t.Status == WorkStatus.Failed) reply.TrySetException(new McpException(T("agent.taskFailed", t.Id, t.Title, t.Result ?? "")));
                 else if (t.Status == WorkStatus.Todo && !t.AssigneeIsAgent) // passato a chi ha chiesto: serve una sua decisione
                     reply.TrySetResult(T("agent.handedOver", t.CreatedBy.Split('@')[0], t.Id, t.Result ?? ""));
                 return;
