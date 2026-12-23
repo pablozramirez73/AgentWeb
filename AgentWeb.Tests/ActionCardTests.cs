@@ -107,9 +107,11 @@ public sealed class ActionCardTests : IAsyncLifetime
         var card = Assert.Single(await CardsAsync(alice));
         Assert.Equal((task.Id, "alice@test.it", CardKind.Single, CardStatus.Open, "Cindy"), (card.TaskId, card.Audience, card.Kind, card.Status, card.Author));
         Assert.Equal(["PDF", "Markdown"], card.Options);
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
+        // L'avviso del passaggio esce dopo il salvataggio del task: si aspetta anche quello.
+        bool HandedOver(MessageDto m) => m.ParentId == task.MessageId && m.Text.Contains("passa a te");
+        var messages = await EventuallyAsync(async () => (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!, all => all.Any(HandedOver));
         Assert.Equal((task.MessageId, "PDF o Markdown?"), messages.Where(m => m.Id == card.MessageId).Select(m => (m.ParentId, m.Text)).Single()); // la domanda è nel thread del task
-        Assert.Contains(messages, m => m.ParentId == task.MessageId && m.Text.Contains("passa a te"));
+        Assert.Contains(messages, HandedOver);
 
         // Solo chi ha chiesto il lavoro risponde; le risposte devono essere tra le opzioni.
         Assert.Equal(HttpStatusCode.Forbidden, (await AnswerAsync(bob, card.Id, ["PDF"])).StatusCode);
