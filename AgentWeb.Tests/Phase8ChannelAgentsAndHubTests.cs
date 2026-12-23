@@ -261,6 +261,18 @@ public sealed class Phase8MigrationTests : IDisposable
 // L'agente che ha bisogno di una decisione passa il task a chi l'ha chiesto; la risposta nel thread glielo restituisce.
 public sealed class TaskHandBackTests
 {
+    // Il worker salva il task e poi pubblica il messaggio: dopo aver visto il task si aspetta anche quello.
+    // Allo scadere restituisce i messaggi letti, così l'asserzione di chi chiama mostra cosa c'era.
+    static async Task<List<MessageDto>> MessagesWithAsync(HttpClient who, int channel, Func<MessageDto, bool> expected)
+    {
+        for (var i = 0; ; i++)
+        {
+            var messages = (await who.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
+            if (i == 100 || messages.Any(expected)) return messages;
+            await Task.Delay(100);
+        }
+    }
+
     [Fact]
     public async Task AgentHandsTaskToRequester_AndAnswerInThreadGivesItBack()
     {
@@ -278,8 +290,8 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && (await Current()).Assignee != "alice@test.it"; i++) await Task.Delay(100);
         var handed = await Current();
         Assert.Equal(("alice@test.it", false, WorkStatus.Todo, "Cindy"), (handed.Assignee, handed.AssigneeIsAgent, handed.Status, handed.Agent));
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
-        Assert.Contains(messages, m => m.ParentId == task.MessageId && m.Text.Contains("passa a te") && m.Text.Contains("PDF o Markdown"));
+        bool HandedOver(MessageDto m) => m.ParentId == task.MessageId && m.Text.Contains("passa a te") && m.Text.Contains("PDF o Markdown");
+        Assert.Contains(await MessagesWithAsync(alice, channel, HandedOver), HandedOver);
 
         (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages", new NewMessageRequest("Markdown", ParentId: task.MessageId))).EnsureSuccessStatusCode();
         for (var i = 0; i < 100 && llm.Requests.Count < 2; i++) await Task.Delay(100);
@@ -352,10 +364,7 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && (await Current()).Status != WorkStatus.Failed; i++) await Task.Delay(100);
         var t = await Current();
         Assert.Equal((WorkStatus.Failed, "Cindy"), (t.Status, t.Assignee));
-        // Il task diventa «Fallito» (HandToRequesterAsync) prima che il worker pubblichi la nota: si aspetta anche il messaggio.
-        async Task<List<MessageDto>> Messages() => (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
-        var messages = await Messages();
-        for (var i = 0; i < 100 && !messages.Any(m => m.Author == "Cindy"); i++) { await Task.Delay(100); messages = await Messages(); }
+        var messages = await MessagesWithAsync(alice, channel, m => m.Author == "Cindy");
         Assert.DoesNotContain(messages, m => m.Text.Contains("passa a te"));
         Assert.Contains(messages, m => m.Author == "Cindy" && m.Text.Contains("PDF o Markdown"));
     }
@@ -377,15 +386,8 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && tasks.Count == 0; i++) { await Task.Delay(100); tasks = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!; }
         var t = Assert.Single(tasks);
         Assert.Equal(("Cindy", "alice@test.it"), (t.Agent, t.CreatedBy)); // la richiesta resta di chi l'ha fatta
-        // La conferma esce dopo la creazione del task (TakeAsTaskAsync): si aspetta anche il messaggio.
         bool Confirmed(MessageDto m) => m.ParentId == t.MessageId && m.Text == $"Lo prendo io come task #{t.Id}.\npreparo la mappa dei moduli";
-        List<MessageDto> messages = [];
-        for (var i = 0; i < 100 && !messages.Any(Confirmed); i++)
-        {
-            if (i > 0) await Task.Delay(100);
-            messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
-        }
-        Assert.Contains(messages, Confirmed);
+        Assert.Contains(await MessagesWithAsync(alice, channel, Confirmed), Confirmed);
     }
 
     // DM con l'agente: rispondere nel thread di un suo task riprende il task, e basta (niente risposta di chat in più).
@@ -431,7 +433,7 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && tasks.Count == 0; i++) { await Task.Delay(100); tasks = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{dm}/tasks"))!; }
         var t = Assert.Single(tasks);
         Assert.Equal(("Cindy", "alice@test.it"), (t.Agent, t.CreatedBy));
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{dm}/messages"))!;
+        var messages = await MessagesWithAsync(alice, dm, m => m.Author == "Cindy");
         Assert.Equal($"Lo prendo io come task #{t.Id}.\npreparo la mappa dei moduli", messages.First(m => m.Author == "Cindy").Text); // non "TASK: …"
     }
 }
