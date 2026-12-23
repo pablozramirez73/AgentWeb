@@ -162,6 +162,13 @@ public sealed partial class WorkspaceStore
         return card is null ? null : ToDto(card, now);
     }
 
+    // Per il worker: una card aperta durante questa esecuzione (since) ha già la risposta, e non è tra quelle già usate (used).
+    public async Task<bool> HasAnsweredCardForTaskAsync(int taskId, DateTimeOffset since, IReadOnlyCollection<long> used)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return await db.ActionCards.AnyAsync(c => c.TaskId == taskId && c.CreatedAt >= since && c.AnsweredBy != null && !used.Contains(c.Id));
+    }
+
     // Per il worker: la risposta a una card di approvazione del task, consumata una volta sola (lo stato si svuota nella
     // stessa scrittura condizionata, così due esecuzioni non riprendono la stessa sessione). Approvato = scelta la prima opzione.
     public async Task<(string State, bool Approved, string By)?> TakeApprovalAsync(int taskId)

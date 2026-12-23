@@ -219,6 +219,25 @@ public sealed class ToolApprovalTests : IAsyncLifetime
         Assert.Equal([(WorkStatus.Todo, false), (WorkStatus.Todo, true), (WorkStatus.InProgress, true), (WorkStatus.Done, true)], states.ToArray());
     }
 
+    // Approvata appena la card compare, prima che il workflow la veda: lo strumento parte lo stesso, una volta sola.
+    [Fact]
+    public async Task ApprovalAnsweredBeforeTheWorkflowSeesTheCard_StillRunsTheTool()
+    {
+        await SetupAsync();
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        app.Services.GetRequiredService<WorkspaceBus>().Published += e =>
+        {
+            if (e is { Kind: "card", Card: { Status: CardStatus.Open } c })
+                store.AnswerCardAsync(c.Id, "alice@test.it", new CardAnswerRequest(["Approva"], null)).GetAwaiter().GetResult();
+        };
+        var task = await NewTaskAsync();
+
+        var done = await FinishedAsync(task.Id);
+        Assert.Equal(WorkStatus.Done, done.Status);
+        Assert.Contains("nota salvata: ciao", done.Result);
+        Assert.Equal(["ciao"], mcp.Calls.ToArray());
+    }
+
     [Fact]
     public async Task TaskClosedByTheRequesterAtTheHandover_IsNotResumed()
     {

@@ -152,6 +152,31 @@ public sealed class ActionCardTests : IAsyncLifetime
         Assert.Equal([CardStatus.Answered, CardStatus.Open], cards.Select(c => c.Status));
     }
 
+    // Risposta mentre l'agente sta ancora lavorando (appena la card compare): il task non si chiude con il testo provvisorio,
+    // riparte e la risposta è nel suo prompt; l'anteprima del primo giro si svuota.
+    [Fact]
+    public async Task AnswerWhileTheAgentIsStillWriting_RestartsTheTaskWithTheAnswer()
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var fired = 0;
+        var cleared = 0;
+        app.Services.GetRequiredService<WorkspaceBus>().Published += e =>
+        {
+            if (e is { Kind: "stream", Agent: "Cindy", Text: "", Offset: 0 }) Interlocked.Increment(ref cleared);
+            if (e is { Kind: "card", Card: { Status: CardStatus.Open } c } && Interlocked.Exchange(ref fired, 1) == 0)
+                store.AnswerCardAsync(c.Id, "alice@test.it", new CardAnswerRequest(["PDF"], null)).GetAwaiter().GetResult();
+        };
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks/from-text", new { text = "@Cindy prepara il report" })).EnsureSuccessStatusCode();
+
+        // Il finto LLM, ripartito, fa di nuovo la domanda: stavolta resta aperta e il task aspetta.
+        var cards = await EventuallyAsync(() => CardsAsync(alice), c => c.Count == 2);
+        Assert.Equal([CardStatus.Answered, CardStatus.Open], cards.Select(c => c.Status));
+        Assert.Contains(llm.PromptsSeen[Ask], p => p.Contains("«PDF o Markdown?» → PDF"));
+        Assert.Equal(1, cleared);
+        var waiting = await EventuallyAsync(async () => (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single(), t => !t.AssigneeIsAgent);
+        Assert.Equal((WorkStatus.Todo, "alice@test.it"), (waiting.Status, waiting.Assignee));
+    }
+
     [Fact]
     public async Task ChatQuestion_AnyoneInTheChannelAnswers_OnceOnly_AndTheAgentReplies()
     {
