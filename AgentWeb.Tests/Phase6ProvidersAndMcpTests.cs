@@ -79,6 +79,10 @@ public sealed class FakeLlm : IAsyncDisposable
             // "prende": in chat prende la richiesta come task (il prompt di chat spiega il marcatore "TASK:"), nel task risponde.
             if (model == "prende")
                 return Completion(model, userText.Contains("\"TASK:\"") ? "TASK: lo faccio io" : "risultato del task", "stop", null);
+            // "prende-rotto": prende la richiesta come task, poi il provider va in errore (400: il client non riprova).
+            if (model == "prende-rotto")
+                return userText.Contains("\"TASK:\"") ? Completion(model, "TASK: lo faccio io", "stop", null)
+                    : Results.Json(new { error = new { message = "modello non disponibile", type = "invalid_request_error" } }, statusCode: 400);
             return Completion(model, model == "capo" ? $"sintesi: {toolResult}" : reply, "stop", null);
         });
         app.MapGet("/v1/models", () => Results.Json(new { data = new[] { new { id = "modello-b" }, new { id = "modello-a" } } }));
@@ -416,6 +420,27 @@ public sealed class Phase6AgentsTests : IAsyncLifetime
         var task = Assert.Single(await ws.GetTasksAsync(lavoro.Id, "alice@test.it"));
         Assert.Equal((WorkStatus.Done, "risultato del task"), (task.Status, task.Result));
         Assert.Contains(await ws.LatestMessagesAsync(lavoro.Id, 10), m => m.ParentId == task.MessageId && m.Text.StartsWith(T("agent.takesTask", task.Id)));
+    }
+
+    // Il task preso dall'agente fallisce per un errore del provider: il client riceve la causa vera, non «mi serve una decisione».
+    [Fact]
+    public async Task McpAskAgent_WhenTheTaskFails_ReportsTheRealCause()
+    {
+        app.Services.GetRequiredService<AgentSettingsStore>().Update(s => { s.FindLocal("Esperto")!.Llm.DefaultModel = "prende-rotto"; return true; });
+        await using var mcp = await McpAsync(await TokenAsync("alice@test.it"));
+        using var alice = await app.LoginAsync("alice@test.it");
+        var lavoro = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest("lavoro"))).Content.ReadFromJsonAsync<ChannelDto>())!;
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{lavoro.Id}/agents", new { name = "Esperto" })).EnsureSuccessStatusCode();
+
+        var answer = await mcp.CallToolAsync("ask_agent", new Dictionary<string, object?>
+            { ["agent"] = "Esperto", ["channel"] = "lavoro", ["question"] = "scrivi un'analisi", ["timeout_seconds"] = 60 });
+
+        Assert.True(answer.IsError);
+        var task = Assert.Single(await app.Services.GetRequiredService<WorkspaceStore>().GetTasksAsync(lavoro.Id, "alice@test.it"));
+        Assert.Equal(WorkStatus.Failed, task.Status);
+        Assert.Contains("modello non disponibile", task.Result);
+        Assert.Contains(T("agent.taskFailed", task.Id, task.Title, task.Result!), Text(answer));
+        Assert.DoesNotContain("decisione", Text(answer));
     }
 
     // Coda degli agenti piena: ask_agent dà errore e nel thread della domanda resta la spiegazione, come per una @menzione.

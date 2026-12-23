@@ -9,6 +9,7 @@ using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Tests;
 
@@ -226,6 +227,26 @@ public sealed class DaemonSecretsFlowTests : IAsyncLifetime
         // Sul computer: il valore c'è, solo per Dev, in un file leggibile solo dall'utente.
         Assert.Equal(Token, new SecretVault(CliDir).For("Dev")["GITHUB_TOKEN"]);
         Assert.DoesNotContain(Token, daemonLog.ToString());
+    }
+
+    // Task chiesto da un agente: nessuna persona può compilare la scheda. Il task fallisce e nel canale c'è la causa vera.
+    [Fact]
+    public async Task SecretCardThatCannotBeCreated_FailsTheTask_WithTheRealCauseInTheChannel()
+    {
+        Assert.Equal(0, await CliApp.RunAsync(["login", "--email", "alice@test.it", "--password-stdin"], Env(TestApp.Password)));
+        daemon = Task.Run(() => CliApp.RunAsync(["daemon", "--runtime", $"dev={script}", "--machine", "pc-di-alice"], Env(cancel: stop.Token)));
+        await Until(async () => (await alice.GetFromJsonAsync<List<MachineDto>>("/api/daemon/machines"))!.Count == 1, "il daemon non si è registrato");
+        var channel = await ChannelAsync();
+
+        var task = (await app.Services.GetRequiredService<WorkspaceStore>().CreateTaskByAgentAsync(channel, "Server", "aggiorna le dipendenze", "", "Dev", 5))!;
+        MessageDto? told = null;
+        await Until(async () => (told = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!
+            .FirstOrDefault(m => m.Author == "Dev" && m.Text.Contains($"#{task.Id}"))) is not null, "l'esito del task non è nel canale\n" + daemonLog);
+
+        var failed = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single(t => t.Id == task.Id);
+        Assert.Equal((WorkStatus.Failed, T("card.err.agentRequester", task.Id, "Server")), (failed.Status, failed.Result));
+        Assert.Equal(T("agent.taskFailed", task.Id, task.Title, failed.Result!), told!.Text);
+        Assert.Empty((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!);
     }
 
     [Fact]

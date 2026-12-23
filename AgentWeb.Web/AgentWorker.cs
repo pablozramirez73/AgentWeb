@@ -676,7 +676,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             catch (ArgumentException ex) // computer senza chiave o task chiesto da un agente: il task si ferma con il motivo
             {
                 await ws.FinishTaskAsync(taskId, WorkStatus.Failed, ex.Message);
-                await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("agent.stuck", task.Id, task.Title, ex.Message), WorkspaceStore.NoMentions, parentId: task.MessageId);
+                await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("agent.taskFailed", task.Id, task.Title, ex.Message), WorkspaceStore.NoMentions, parentId: task.MessageId);
                 return;
             }
         }
