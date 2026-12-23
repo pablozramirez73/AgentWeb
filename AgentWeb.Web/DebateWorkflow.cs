@@ -75,9 +75,11 @@ public static class DebateWorkflow
             switch (evt)
             {
                 case AgentResponseUpdateEvent e:
-                    var update = e.Update.AsChatResponseUpdate();
+                    // Una copia, con proprietà sue: l'update è lo stesso oggetto che l'host di MAF sta ancora raccogliendo per comporre
+                    // la risposta del partecipante. Scriverci dentro mentre lo legge interrompe il dibattito ("Collection was modified").
+                    var update = e.Update.AsChatResponseUpdate().Clone();
                     if (ParticipantIndex(e.Update.AgentId ?? e.ExecutorId, participants.Count) is { } index)
-                        (update.AdditionalProperties ??= [])[ParticipantKey] = index;
+                        update.AdditionalProperties = new(update.AdditionalProperties ?? []) { [ParticipantKey] = index };
                     yield return update;
                     break;
                 case ExecutorFailedEvent { Data: { } ex }:
