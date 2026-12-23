@@ -377,8 +377,15 @@ public sealed class TaskHandBackTests
         for (var i = 0; i < 100 && tasks.Count == 0; i++) { await Task.Delay(100); tasks = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!; }
         var t = Assert.Single(tasks);
         Assert.Equal(("Cindy", "alice@test.it"), (t.Agent, t.CreatedBy)); // la richiesta resta di chi l'ha fatta
-        var messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
-        Assert.Contains(messages, m => m.ParentId == t.MessageId && m.Text == $"Lo prendo io come task #{t.Id}.\npreparo la mappa dei moduli");
+        // La conferma esce dopo la creazione del task (TakeAsTaskAsync): si aspetta anche il messaggio.
+        bool Confirmed(MessageDto m) => m.ParentId == t.MessageId && m.Text == $"Lo prendo io come task #{t.Id}.\npreparo la mappa dei moduli";
+        List<MessageDto> messages = [];
+        for (var i = 0; i < 100 && !messages.Any(Confirmed); i++)
+        {
+            if (i > 0) await Task.Delay(100);
+            messages = (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!;
+        }
+        Assert.Contains(messages, Confirmed);
     }
 
     // DM con l'agente: rispondere nel thread di un suo task riprende il task, e basta (niente risposta di chat in più).
