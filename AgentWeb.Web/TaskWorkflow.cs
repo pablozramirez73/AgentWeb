@@ -120,6 +120,10 @@ public static class TaskWorkflow
     }
 }
 
+// Come è finito un giro del workflow. Waiting: fermo su una card di approvazione (Text è quanto scritto fin lì), altrimenti
+// Text è il risultato. Lo dice il workflow, non la presenza dei checkpoint: possono restare se la cancellazione fallisce.
+public sealed record TaskWorkflowResult(string Text, bool Waiting);
+
 // Esegue il workflow di un task con i checkpoint su Postgres. Se il task ha un checkpoint (server spento a metà, o in
 // attesa di un'approvazione) riprende da lì; altrimenti parte da capo. Checkpoint cancellati quando il workflow finisce o
 // fallisce; restano se il lavoro viene interrotto (spegnimento del server o pulsante Ferma: lì li cancella AgentWorker con
@@ -131,7 +135,7 @@ public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<Ta
     enum Stop { Output, Waiting, Stale, Nothing }
     sealed record Outcome(Stop Stop, string? Text = null);
 
-    public async Task<string> RunAsync(int taskId, TaskWorkflowSteps steps, CancellationToken ct)
+    public async Task<TaskWorkflowResult> RunAsync(int taskId, TaskWorkflowSteps steps, CancellationToken ct)
     {
         var session = TaskWorkflow.SessionId(taskId);
         steps = Linked(steps, ct);
@@ -164,7 +168,7 @@ public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<Ta
             }
             // In attesa dell'approvazione i checkpoint restano: la risposta alla card fa ripartire il task da lì.
             if (outcome.Stop == Stop.Output) await ForgetAsync(taskId);
-            return outcome.Text ?? "";
+            return new(outcome.Text ?? "", outcome.Stop == Stop.Waiting);
         }
         catch (Exception) when (!ct.IsCancellationRequested)
         {

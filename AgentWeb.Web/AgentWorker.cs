@@ -593,7 +593,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 runs.Started(taskId, job.ChannelId, task.Title, job.Agent);
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
                 // Tutto il workflow sta nel tempo massimo dell'agente che coordina (AgentLimits).
-                async Task<string> RunWorkflowAsync() => (await limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
+                Task<TaskWorkflowResult> RunWorkflowAsync() => limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
                     PlanAsync: async token =>
                     {
                         var plan = await PlanAsync(job, task, context, token);
@@ -627,15 +627,15 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         runs.Resuming(taskId);
                         stream.Reset();
                         return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
-                    }), work), ct)).Trim();
-                result = await RunWorkflowAsync();
-                while (await workflows.HasCheckpointAsync(taskId, ct))
+                    }), work), ct);
+                var outcome = await RunWorkflowAsync();
+                while (outcome.Waiting)
                 {
                     var pending = await ws.OpenCardForTaskAsync(taskId, startedAt);
                     if (pending is null)
                     {
                         // La card è stata risposta mentre il workflow si fermava: riprende dal checkpoint.
-                        result = await RunWorkflowAsync();
+                        outcome = await RunWorkflowAsync();
                         continue;
                     }
                     if (await ws.HandToRequesterAsync(taskId, pending.Question))
@@ -646,13 +646,14 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     // Se non si può riprendere, è già in coda per un altro job o una persona lo ha chiuso: qui non si tocca più.
                     if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null && await ws.ReclaimTaskAsync(taskId) is not null)
                     {
-                        result = await RunWorkflowAsync();
+                        outcome = await RunWorkflowAsync();
                         continue;
                     }
                     runs.Finished(taskId, WorkflowPhases.Waiting);
                     return;
                 }
-                runs.Finished(taskId, await workflows.HasCheckpointAsync(taskId, ct) ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
+                result = outcome.Text.Trim();
+                runs.Finished(taskId, WorkflowPhases.Succeeded);
             }
         }
         catch (Exception) when (ct.IsCancellationRequested)

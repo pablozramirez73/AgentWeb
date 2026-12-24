@@ -136,7 +136,7 @@ public sealed class TasksPageTests
     }
 
     // Come la BlazorWebView dell'app: @rendermode della pagina non conta, il componente si crea e basta.
-    sealed class PageRenderer(IServiceProvider services) : StaticHtmlRenderer(services, NullLoggerFactory.Instance)
+    internal sealed class PageRenderer(IServiceProvider services) : StaticHtmlRenderer(services, NullLoggerFactory.Instance)
     {
         protected override IComponent ResolveComponentForRenderMode(Type componentType, int? parentComponentId, IComponentActivator componentActivator, IComponentRenderMode renderMode) =>
             componentActivator.CreateInstance(componentType);
