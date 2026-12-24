@@ -871,6 +871,7 @@
   "task.status.Failed": "Fallito",
   "task.status.InProgress": "In corso",
   "task.status.Todo": "Da fare",
+  "task.status.unknown": "Sconosciuto",
   "tasks.agentMove": "I task degli agenti si spostano solo in Backlog, Da fare o Chiuso, e non mentre ci lavorano.",
   "tasks.agentStarts": "agente (inizia subito)",
   "tasks.all": "Tutti",

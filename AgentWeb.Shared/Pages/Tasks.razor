@@ -223,8 +223,9 @@ else
         new(WorkStatus.Backlog, "Backlog"), new(WorkStatus.Todo, T("task.status.Todo")), new(WorkStatus.InProgress, T("task.status.InProgress")),
         new(WorkStatus.Done, T("task.status.Done")), new(WorkStatus.Closed, T("task.status.Closed")),
     ];
-    static WorkStatus Column(WorkStatus s) => s == WorkStatus.Failed ? WorkStatus.Closed : s; // i falliti stanno tra i chiusi, in rosso
-    static string Label(WorkStatus s) => s == WorkStatus.Failed ? T("task.status.Failed") : Columns.First(c => c.Status == s).Label;
+    // I falliti stanno tra i chiusi, in rosso; anche gli stati sconosciuti, così sulla board si vedono e si possono spostare.
+    static WorkStatus Column(WorkStatus s) => s == WorkStatus.Failed ? WorkStatus.Closed : TaskStatusText.Known(s);
+    static string Label(WorkStatus s) => TaskStatusText.Label(s);
 
     List<TaskDto> tasks = [];
     List<ChannelDto> channels = [];
@@ -253,7 +254,7 @@ else
             var q = query.Trim();
             var list = Scoped.Where(t =>
                 (channelFilter.Count == 0 || channelFilter.Contains(t.ChannelId.ToString()))
-                && (statusFilter.Count == 0 || statusFilter.Contains(t.Status.ToString()))
+                && (statusFilter.Count == 0 || statusFilter.Contains(TaskStatusText.Known(t.Status).ToString()))
                 && (creatorFilter.Count == 0 || creatorFilter.Contains(t.CreatedBy))
                 && (assigneeFilter.Count == 0 || assigneeFilter.Contains(t.Assignee ?? ""))
                 && (q.Length == 0 || t.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || t.Description.Contains(q, StringComparison.OrdinalIgnoreCase) || $"#{t.Id}" == q));

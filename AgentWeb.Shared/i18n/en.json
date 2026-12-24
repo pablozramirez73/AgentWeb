@@ -871,6 +871,7 @@
   "task.status.Failed": "Failed",
   "task.status.InProgress": "In progress",
   "task.status.Todo": "To do",
+  "task.status.unknown": "Unknown",
   "tasks.agentMove": "Agent tasks can only be moved to Backlog, To do or Closed, and not while the agent is working on them.",
   "tasks.agentStarts": "agent (starts right away)",
   "tasks.all": "All",
