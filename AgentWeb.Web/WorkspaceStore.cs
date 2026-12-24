@@ -858,7 +858,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var t = await db.Tasks.FindAsync(taskId);
         if (t is null || !await channelCache.CanAccessAsync(t.ChannelId, user)) throw new KeyNotFoundException(T("nf.task", taskId));
         if (status == t.Status) return;
-        if (status == WorkStatus.Failed) throw new ArgumentException(T("ws.statusNotAllowed"));
+        // Il JSON dell'API accetta anche un numero qualsiasi: uno stato che non esiste non si salva.
+        if (status == WorkStatus.Failed || !Enum.IsDefined(status)) throw new ArgumentException(T("ws.statusNotAllowed"));
         // Gli agenti gestiscono da soli "In corso" e "Fatto"; mentre ci lavorano il task non si sposta.
         if (t.AssigneeIsAgent && status is WorkStatus.InProgress or WorkStatus.Done) throw new ArgumentException(T("ws.agentTasksCloseThemselves"));
         if (t.AssigneeIsAgent && t.Status == WorkStatus.InProgress) throw new ArgumentException(T("ws.agentWorking", t.Assignee));

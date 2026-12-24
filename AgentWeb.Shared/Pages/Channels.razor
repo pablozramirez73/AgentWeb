@@ -1344,7 +1344,7 @@
 
     static string ShortName(string user) => user.Split('@')[0];
 
-    static string Label(WorkStatus s) => s == WorkStatus.Backlog ? "Backlog" : T("task.status." + s);
+    static string Label(WorkStatus s) => TaskStatusText.Label(s);
 
     public async ValueTask DisposeAsync()
     {
