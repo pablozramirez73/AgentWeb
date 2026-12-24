@@ -132,6 +132,24 @@ public sealed class ToolApprovalTests : IAsyncLifetime
         Assert.Empty(await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards") ?? []);
     }
 
+    // Checkpoint rimasti perché la cancellazione è fallita: il workflow è finito, quindi il risultato vale e non si riesegue.
+    [Fact]
+    public async Task CheckpointsThatCannotBeDeleted_DoNotLoseTheResult_NorRunTheWorkAgain()
+    {
+        await SetupAsync(trusted: true);
+        await InDbAsync(db => db.Database.ExecuteSqlRawAsync("""
+            CREATE FUNCTION keep_checkpoints() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cancellazione non riuscita'; END $$;
+            CREATE TRIGGER keep_checkpoints BEFORE DELETE ON "WorkflowCheckpoints" FOR EACH ROW EXECUTE FUNCTION keep_checkpoints();
+            """));
+        var task = await NewTaskAsync();
+
+        var done = await FinishedAsync(task.Id);
+        Assert.True(await Runner.HasCheckpointAsync(task.Id, CancellationToken.None)); // il guasto c'è stato davvero
+        Assert.Equal(WorkStatus.Done, done.Status);
+        Assert.Contains("nota salvata: ciao", done.Result);
+        Assert.Equal(["ciao"], mcp.Calls.ToArray());
+    }
+
     TaskWorkflowRunner Runner => app.Services.GetRequiredService<TaskWorkflowRunner>();
 
     // Il task è passato a chi l'ha chiesto e il suo workflow ha i checkpoint (salvati a fine superstep, dopo la card).

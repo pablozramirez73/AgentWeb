@@ -80,7 +80,7 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public Task<string> WhoAmIAsync() => UserAsync();
     public async Task<ActivityDto> GetActivityAsync() => await store.GetActivityAsync(await UserAsync(), activity);
     public async Task<List<WorkflowRunDto>> GetWorkflowsAsync() => await store.GetWorkflowsAsync(await UserAsync(), workflows);
-    public Task<WorkflowGraphDto> GetWorkflowGraphAsync() => Task.FromResult(WorkflowGraph.ForTasks);
+    public Task<WorkflowGraphDto?> GetWorkflowGraphAsync() => Task.FromResult<WorkflowGraphDto?>(WorkflowGraph.ForTasks);
     public async Task<List<DebateRunDto>> GetDebatesAsync() => debates.Snapshot(await UserAsync());
     public async Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) =>
         await audits.StartAsync(request.ChannelId, await UserAsync(), (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole), request.Target);
