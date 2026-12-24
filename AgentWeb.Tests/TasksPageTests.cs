@@ -56,6 +56,34 @@ public sealed class TasksPageTests
         Assert.DoesNotContain("stats.status.", html);
     }
 
+    [Theory]
+    [InlineData(WorkStatus.Todo, false)]
+    [InlineData(WorkStatus.InProgress, false)]
+    [InlineData(WorkStatus.Done, true)]
+    [InlineData(WorkStatus.Failed, true)]
+    [InlineData(WorkStatus.Backlog, true)]
+    [InlineData(WorkStatus.Closed, true)]
+    [InlineData(Unknown, true)]
+    public void CanReopen_EverythingNotAlreadyOpen_UnknownIncluded(WorkStatus status, bool expected) =>
+        Assert.Equal(expected, TaskStatusText.CanReopen(status));
+
+    // Il pulsante "Riapri" su un task salvato con uno stato sconosciuto deve funzionare anche sul server.
+    [Fact]
+    public async Task Api_ReopensATaskWithAnUnknownStatus()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync(Me);
+        using var alice = await app.LoginAsync(Me);
+        var channel = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new { name = "stati" })).Content.ReadFromJsonAsync<ChannelDto>())!.Id;
+        var task = (await (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks", new NewTaskRequest("t", "", null))).Content.ReadFromJsonAsync<TaskDto>())!;
+        await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync();
+        await db.Tasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u.SetProperty(t => t.Status, Unknown));
+
+        (await alice.PostAsJsonAsync($"/api/workspace/tasks/{task.Id}/status", new { status = WorkStatus.Todo })).EnsureSuccessStatusCode();
+
+        Assert.Equal(WorkStatus.Todo, (await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == task.Id)).Status);
+    }
+
     [Fact]
     public void EveryKnownStatus_HasALabel() =>
         Assert.All(Enum.GetValues<WorkStatus>(), s => Assert.DoesNotContain("task.status", TaskStatusText.Label(s)));

@@ -11,4 +11,7 @@ public static class TaskStatusText
 
     // Stato con cui board e filtri trattano il task: uno sconosciuto sta tra i chiusi, dove si vede e si può spostare.
     public static WorkStatus Known(WorkStatus s) => Enum.IsDefined(s) ? s : WorkStatus.Closed;
+
+    // "Riapri" (torna "Da fare") nell'elenco del canale: per tutto ciò che non è già da fare o in corso.
+    public static bool CanReopen(WorkStatus s) => Known(s) is WorkStatus.Done or WorkStatus.Failed or WorkStatus.Closed or WorkStatus.Backlog;
 }

@@ -622,7 +622,7 @@
                                 {
                                     <button class="btn btn-outline-success btn-sm" @onclick="() => SetStatusAsync(t, WorkStatus.Done)">@T("task.status.Done")</button>
                                 }
-                                @if (t.Status is WorkStatus.Done or WorkStatus.Failed or WorkStatus.Closed or WorkStatus.Backlog)
+                                @if (TaskStatusText.CanReopen(t.Status))
                                 {
                                     <button class="btn btn-outline-secondary btn-sm" @onclick="() => SetStatusAsync(t, WorkStatus.Todo)">@T("ch.reopen")</button>
                                 }
