@@ -8,4 +8,7 @@ public static class TaskStatusText
 {
     public static string Label(WorkStatus s) =>
         s == WorkStatus.Backlog ? "Backlog" : T(Enum.IsDefined(s) ? $"task.status.{s}" : "task.status.unknown");
+
+    // Stato con cui board e filtri trattano il task: uno sconosciuto sta tra i chiusi, dove si vede e si può spostare.
+    public static WorkStatus Known(WorkStatus s) => Enum.IsDefined(s) ? s : WorkStatus.Closed;
 }

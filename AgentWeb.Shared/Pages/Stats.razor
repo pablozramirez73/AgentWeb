@@ -159,5 +159,5 @@
     static string Num(long n) => n >= 1_000_000 ? $"{n / 1_000_000.0:0.#} M" : n >= 10_000 ? $"{n / 1000.0:0.#} k" : n.ToString("N0");
     static string Secs(double s) => s >= 60 ? $"{s / 60:0.#} min" : $"{s:0.#} s";
     static string Date(DateOnly d) => $"{d.Day} {T("stats.months").Split(',')[d.Month - 1]}";
-    static string Status(WorkStatus s) => T("stats.status." + s);
+    static string Status(WorkStatus s) => T(Enum.IsDefined(s) ? $"stats.status.{s}" : "task.status.unknown");
 }

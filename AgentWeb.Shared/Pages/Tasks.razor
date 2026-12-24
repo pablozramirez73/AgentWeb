@@ -224,7 +224,7 @@ else
         new(WorkStatus.Done, T("task.status.Done")), new(WorkStatus.Closed, T("task.status.Closed")),
     ];
     // I falliti stanno tra i chiusi, in rosso; anche gli stati sconosciuti, così sulla board si vedono e si possono spostare.
-    static WorkStatus Column(WorkStatus s) => s == WorkStatus.Failed || !Enum.IsDefined(s) ? WorkStatus.Closed : s;
+    static WorkStatus Column(WorkStatus s) => s == WorkStatus.Failed ? WorkStatus.Closed : TaskStatusText.Known(s);
     static string Label(WorkStatus s) => TaskStatusText.Label(s);
 
     List<TaskDto> tasks = [];
@@ -254,7 +254,7 @@ else
             var q = query.Trim();
             var list = Scoped.Where(t =>
                 (channelFilter.Count == 0 || channelFilter.Contains(t.ChannelId.ToString()))
-                && (statusFilter.Count == 0 || statusFilter.Contains(t.Status.ToString()))
+                && (statusFilter.Count == 0 || statusFilter.Contains(TaskStatusText.Known(t.Status).ToString()))
                 && (creatorFilter.Count == 0 || creatorFilter.Contains(t.CreatedBy))
                 && (assigneeFilter.Count == 0 || assigneeFilter.Contains(t.Assignee ?? ""))
                 && (q.Length == 0 || t.Title.Contains(q, StringComparison.OrdinalIgnoreCase) || t.Description.Contains(q, StringComparison.OrdinalIgnoreCase) || $"#{t.Id}" == q));

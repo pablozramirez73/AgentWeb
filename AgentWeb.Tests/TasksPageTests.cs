@@ -27,12 +27,33 @@ public sealed class TasksPageTests
     [InlineData(null)] // sito: board
     public async Task UnknownStatus_IsShown_AndTheOtherTasksToo(string? platform)
     {
-        var html = await RenderAsync(platform, [Item(1, "Task normale", WorkStatus.Todo), Item(2, "Task strano", Unknown)]);
+        var html = await RenderAsync<Tasks>(platform, [Item(1, "Task normale", WorkStatus.Todo), Item(2, "Task strano", Unknown)]);
 
         Assert.Contains("Task normale", html);
         Assert.Contains("Task strano", html);
         Assert.Contains("Sconosciuto", html);
         Assert.DoesNotContain("Caricamento", html);
+    }
+
+    // Il filtro "Chiuso" trova anche lo stato sconosciuto, che la board mostra tra i chiusi; gli altri filtri no.
+    [Theory]
+    [InlineData(WorkStatus.Closed, true)]
+    [InlineData(WorkStatus.Todo, false)]
+    public async Task StatusFilter_TreatsAnUnknownStatusAsClosed(WorkStatus filter, bool shown)
+    {
+        var html = await RenderAsync<FilteredTasks>("iOS", [Item(2, "Task strano", Unknown)],
+            new() { [nameof(FilteredTasks.Status)] = filter.ToString() });
+
+        Assert.Equal(shown, html.Contains("Task strano"));
+    }
+
+    [Fact]
+    public async Task Stats_ShowAnUnknownStatusByName()
+    {
+        var html = await RenderAsync<Stats>(null, [Item(2, "Task strano", Unknown)]);
+
+        Assert.Contains("Sconosciuto", html);
+        Assert.DoesNotContain("stats.status.", html);
     }
 
     [Fact]
@@ -57,15 +78,23 @@ public sealed class TasksPageTests
 
     static TaskDto Item(int id, string title, WorkStatus status) => new(id, 1, title, "", null, false, status, null, Me, DateTimeOffset.UtcNow);
 
-    static async Task<string> RenderAsync(string? platform, List<TaskDto> tasks)
+    // La pagina con una casella del filtro per stato già scelta (il renderer statico non ha clic).
+    sealed class FilteredTasks : Tasks
+    {
+        [Parameter] public string Status { get; set; } = "";
+        protected override void OnParametersSet() =>
+            ((HashSet<string>)typeof(Tasks).GetField("statusFilter", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(this)!).Add(Status);
+    }
+
+    static async Task<string> RenderAsync<TPage>(string? platform, List<TaskDto> tasks, Dictionary<string, object>? parameters = null) where TPage : IComponent
     {
         var ws = DispatchProxy.Create<IWorkspaceClient, FakeWorkspace>();
         ((FakeWorkspace)(object)ws).Tasks = tasks;
-        await using var services = new ServiceCollection().AddSingleton(ws).BuildServiceProvider();
+        await using var services = new ServiceCollection().AddSingleton(ws).AddSingleton<NavigationManager, FakeNavigation>().BuildServiceProvider();
         await using var renderer = new PageRenderer(services);
         return await renderer.Dispatcher.InvokeAsync(async () =>
         {
-            RenderFragment page = b => { b.OpenComponent<Tasks>(0); b.CloseComponent(); };
+            RenderFragment page = b => { b.OpenComponent<TPage>(0); b.AddMultipleAttributes(1, parameters); b.CloseComponent(); };
             var root = renderer.BeginRenderingComponent(typeof(CascadingValue<NativeShell?>), ParameterView.FromDictionary(new Dictionary<string, object?>
             {
                 ["Value"] = platform is null ? null : new NativeShell(platform),
@@ -85,6 +114,11 @@ public sealed class TasksPageTests
             componentActivator.CreateInstance(componentType);
     }
 
+    sealed class FakeNavigation : NavigationManager
+    {
+        public FakeNavigation() => Initialize("http://localhost/", "http://localhost/");
+    }
+
     public class FakeWorkspace : DispatchProxy
     {
         public List<TaskDto> Tasks { get; set; } = [];
@@ -94,6 +128,8 @@ public sealed class TasksPageTests
             nameof(IWorkspaceClient.WhoAmIAsync) => Later(Me),
             nameof(IWorkspaceClient.GetChannelsAsync) => Later(new List<ChannelDto> { new(1, "generale") }),
             nameof(IWorkspaceClient.GetAllTasksAsync) => Later(Tasks),
+            nameof(IWorkspaceClient.GetStatsAsync) => Later(new StatsDto(7, [new(DateOnly.FromDateTime(DateTime.UtcNow), 1, 0, 1, 1, 1)], [], [], [],
+                [.. Tasks.GroupBy(t => t.Status).Select(g => new StatusCountDto(g.Key, g.Count()))])),
             _ => throw new NotSupportedException(method.Name),
         };
 
