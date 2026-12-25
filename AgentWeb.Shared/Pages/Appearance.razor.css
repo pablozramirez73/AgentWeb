@@ -4,7 +4,7 @@
 .theme-option:hover { transform: translateY(-3px); box-shadow: var(--shadow); }
 .theme-option:hover { border-color: var(--border-strong); }
 .theme-option.selected { border-color: var(--ink); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink) 22%, transparent); }
-.theme-option:has(input:focus-visible) { box-shadow: 0 0 0 4px var(--focus); }
+.theme-option:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
 .theme-option input { position: absolute; opacity: 0; pointer-events: none; }
 .theme-preview { display: grid; grid-template-columns: 1fr 2fr; grid-template-rows: 1fr 1fr; gap: 4px; height: 70px; padding: 6px; border-radius: var(--radius-sm); margin-bottom: .45rem; border: 1px solid var(--border); } /* concentrico: 28px − 12px di padding */
 .theme-preview span { border-radius: var(--r-xs); } /* concentrico: 16px − 6px di padding */

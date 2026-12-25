@@ -7,7 +7,7 @@ Tre aspetti, stessi componenti:
 
 ## Sito web: guscio "Carbone"
 Cornice quasi nera, superfici grafite, **giallo limone** come accento, dettagli in **monospace** (stato, handle, conteggi, orari). Raggi stretti: riquadri, non pillole (`--pill: 6px` sul sito). Tema scuro e chiaro, dal sistema o da Impostazioni → Aspetto.
-- **Token** (scuro / chiaro): `--chrome` `#141414`/`#F5F4F0` (barra in alto e binario), `--sidebar` `#191919`/`#FAF9F6`, `--bg` `#1E1E1E`/`#FFFFFF`, `--highlight` `#F5C84B`/`#F2C230` con testo `--on-highlight` scuro, `--accent-2` azzurro per i non letti, `--link` per i link (nel chiaro il giallo è solo riempimento).
+- **Token** (scuro / chiaro): `--chrome` `#141414`/`#F5F4F0` (barra in alto e binario), `--sidebar` `#191919`/`#FAF9F6`, `--bg` `#1E1E1E`/`#FFFFFF`, `--border` `#7A7A7A`/`#848179` e `--chrome-border` `#707070`/`#807D75` (≥ 3:1 su tutte le superfici), `--highlight` `#F5C84B`/`#F2C230` con testo `--on-highlight` scuro, `--accent-2` azzurro per i non letti, `--link` per i link (nel chiaro il giallo è solo riempimento), `--focus` `#F5C84B`/`#8A6400`.
 - **Barra in alto**: area di lavoro (quadrato giallo + nome), avanti/indietro, ricerca globale ⌘K al centro, attività (campanella), utente.
 - **Binario**: sole icone (nome come `title` e testo per i lettori di schermo); voce attiva = tessera gialla con bordo scuro; impostazioni in fondo.
 - **Elenco** (`.channels`): sezioni Canali e Messaggi diretti con titolo comprimibile, conteggio in monospace, "+" per un nuovo canale; voce attiva gialla.
@@ -41,26 +41,32 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 | `--surface-2` | `#F3E8FF` | Lilac Frost: contenitori tinti, hover, squircle delle icone |
 | `--surface-3` | `#E9D5FF` | Stato premuto o selezionato |
 | `--mint-milk` / `--peach-cream` | `#ECFDF5` / `#FFF1F2` | Fondi di successo ed errore, tile bento |
-| `--border` / `--border-strong` | `rgba(168,85,247,.14)` / `.30` | Bordo "candito" |
+| `--border` / `--border-strong` | `#866EA8` / `#6D5494` | Bordo "candito" (WCAG 2.2 SC 1.4.11: ≥ 3:1 su sfondo, card e lilla) |
 | `--text` | `#1E1633` | Titoli e testo principale (17:1 sul crema) |
-| `--muted` | `#645B7C` | Etichette secondarie (AA: 6.2:1 sul crema, 5.3:1 sul lilla) |
+| `--muted` | `#645B7C` | Etichette secondarie (AA: ≥ 4.5:1 su tutte le superfici, senza riduzioni di `opacity`) |
 | `--ink` / `--ink-hover` | `#9333EA` / `#7E22CE` | Primario Bubblegum Violet (testo bianco 5.4:1 / 7:1) |
 | `--accent-2` | `#F472B6` | Pink Marshmallow |
-| `--peach` · `--mint` · `--lemon` · `--sky` | `#FF8A7A` · `#34D399` · `#FACC15` · `#38BDF8` | Accenti per stati, grafici e badge (testo `--on-pastel`) |
-| `--success` · `--danger` · `--warning` · `--info` | `#047857` · `#BE123C` · `#B45309` · `#0284C7` | Testo di stato: AA su bianco e sui fondi pastello |
+| `--agent-a` / `--agent-b` | `#7E22CE` / `#BE185D` | Gradiente avatar agenti e marchio login (≥ 6:1 con testo bianco) |
+| `--focus` | `#7C3AED` | Contorno di focus nativo (≥ 4.5:1 su `--bg`, `--surface`, `--chrome`) |
+| `--peach` · `--mint` · `--lemon` · `--sky` | `#FF8A7A` · `#34D399` · `#FACC15` · `#38BDF8` | Accenti per riempimenti pastello e fasi (testo sempre `--on-pastel`, ≥ 4.5:1) |
+| `--success` · `--danger` · `--warning` · `--info` | `#047857` · `#BE123C` · `#9A4506` · `#0369A1` | Testo, badge e pallini di stato: WCAG 2.2 AA (≥ 4.5:1) su bianco e sui fondi tinti |
 
-**Tema scuro** ("uva notturna"): stessi token con valori scuri, attivo con `prefers-color-scheme: dark` o `data-theme="dark"`. Il primario diventa `#C084FC`, con testo `#1E1633`.
+**Tema scuro** ("uva notturna"): stessi token con valori scuri, attivo con `prefers-color-scheme: dark` o `data-theme="dark"`. Il primario diventa `#C084FC` (testo `#1E1633`), i bordi `#8E7EC0` / `#A99AD6` (≥ 3:1), il focus `#D8B4FE`. I badge `.badge.bg-warning` e `.badge.bg-info` usano testo chiaro (`--warning` / `--info`) su fondo scuro tinto.
 
-**Colori degli stati dei task** (pallini `.sq`):
+**Regole WCAG 2.2 AA sui token**:
+- Testo normale ≥ 4.5:1 (SC 1.4.3 / G18), testo grande ≥ 3:1 (G145). Non applicare riduzioni di `opacity` a testo secondario (`--muted`), segnaposto (`::placeholder`) o nodi saltati.
+- Bordi dei controlli, icone SVG, pallini di stato, archi del grafo e indicatori di focus ≥ 3:1 (SC 1.4.11) su tutte le superfici adiacenti (`--bg`, `--surface`, `--surface-2`, `--chrome`).
+
+**Colori degli stati dei task** (pallini `.sq`, ≥ 3:1 su `--surface` e `--surface-2`):
 
 | Stato | Colore |
 |---|---|
-| Da fare | pesca |
-| In corso | cielo |
-| Fatto | menta |
-| Chiuso | lilla spento |
+| Da fare | `--warning` |
+| In corso | `--info` |
+| Fatto | `--success` |
+| Chiuso | `--muted` |
 | Fallito | `--danger` |
-| Backlog | solo contorno |
+| Backlog | solo contorno (`--muted`) |
 
 ## Raggi
 
@@ -93,7 +99,7 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 - **Pressione**: `scale(.95)`.
 - **Tab attiva**: animazione `pill-in`.
 - **Nuovi elementi**: `.fade-in`, che sale con la molla.
-- **Focus**: anello morbido `box-shadow: 0 0 0 4px var(--focus)` (purple-400/40). Segue il raggio dell'elemento.
+- **Focus (WCAG 2.2 SC 2.4.7, 1.4.11, G195, C40)**: indicatore a due colori con `outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg);`. L'`outline` nativo segue `border-radius` in tutti i browser moderni e resta visibile in Windows Forced Colors mode (dove `box-shadow` viene rimosso). Non usare `outline: none` sui selettori `:focus-visible` (per input interni a contenitori `:focus-within`, usare `outline: 2px solid transparent` come fallback Forced-Colors-safe e applicare l'`outline` visibile al contenitore).
 
 ## Classi riutilizzabili
 
@@ -111,13 +117,13 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 - [ ] Contenitore principale con `--radius-lg` e `--shadow`; ciò che sta dentro con il raggio concentrico.
 - [ ] Interattivi a pillola, con `transition: transform .35s var(--spring)`, hover sollevato e `:active` con `scale(.95)`.
 - [ ] Testo con `--text`/`--muted`; sui pastelli vivaci `--on-pastel`.
-- [ ] Focus visibile (l'anello globale basta, se non lo togli).
+- [ ] Focus visibile: niente `outline: none` su `:focus-visible`, usa l'`outline` nativo a due colori (`--focus` + `--bg`) compatibile con Forced Colors.
 - [ ] A 390px di larghezza nessuno scroll orizzontale.
 
 ## App per iPhone e Android (layout "nativo")
 Su iPhone/iPad e Android l'app MAUI ha l'aspetto di un'app di messaggistica nativa; il sito usa il guscio "Carbone".
 - **Quando**: `AppRoot` passa a cascata `NativeShell` (`AgentWeb.Shared/Services/NativeShell.cs`); con `UsesMobileLayout` (iOS o Android) le pagine condivise disegnano il markup da telefono. Lo script in `AgentWeb/wwwroot/index.html` mette `class="ios"` (e su Android anche `android`) su `<html>` prima del primo disegno.
-- **Stile**: tutto in `AgentWeb/wwwroot/ios.css`, solo sotto `html.ios`. Ridefinisce i token: carbone caldo (`#231C16`) nel tema scuro, bianco nel chiaro, primario neutro (niente viola), badge corallo.
+- **Stile**: tutto in `AgentWeb/wwwroot/ios.css`, solo sotto `html.ios`. Ridefinisce i token: carbone caldo (`#231C16`) nel tema scuro, bianco nel chiaro, primario neutro (niente viola), bordi `#867E77`/`#6E665E` (chiaro) e `#8E8276`/`#A89C90` (scuro), badge non letti corallo `#C83E30` con testo `#FFFFFF` (≥ 5.1:1), focus `#3A322B` (chiaro) e `#F3EFEA` (scuro).
 - **Struttura**: tab bar in basso (Canali, Messaggi, Attività, Task, Dibattito, Altro); elenco canali a tutto schermo; la conversazione copre lo schermo con barra in alto (indietro · nome · task · menu "…" con Cerca, Memoria e file, Dettagli e impostazioni), messaggi piatti con avatar squircle e compositore in basso (galleria, fotocamera, documento, "Come task", invia).
 - **Task**: testata pesca a tutta larghezza (`--ios-band`) con titolo, conteggio e "+"; barra Miei/Tutti · cerca · "…" (ordinamento); filtri a pillola scorrevoli che si aprono come foglio in basso; elenco a sezioni "Assegnati a te", "Creati da te" (e "Altri" con Tutti) con righe `#id titolo` e sotto canale · assegnatario · stato · quando. Il dettaglio si apre come foglio dal basso. Niente board su iPhone.
 - **Tastiera**: la conversazione segue `visualViewport` (`--vvh`/`--vvt`), così il compositore resta sopra la tastiera. Va verificato sul device.
