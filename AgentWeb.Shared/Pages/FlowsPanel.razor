@@ -105,7 +105,7 @@ else
         try
         {
             await Ws.DeleteFlowAsync(f.Id);
-            flows.Remove(f);
+            flows.RemoveAll(x => x.Id == f.Id); // per id: intanto l'elenco può essere stato ricaricato
             notice = T("flow.deleted", f.Name);
         }
         catch (Exception ex) { error = ex.GetBaseException().Message; }

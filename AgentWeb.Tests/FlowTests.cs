@@ -185,10 +185,10 @@ public sealed class FlowApiTests
     static readonly SaveFlowRequest Release = new("Rilascio", "Dalla bozza alla nota", "Capo",
         [[new("Alfa", "scrivi la bozza"), new("Beta", "cerca i rischi")], [new("Gamma", "rivedi tutto")]]);
 
-    static async Task<TestApp> AppAsync(FakeLlm llm, string coordinatorModel = "m-capo")
+    static async Task<TestApp> AppAsync(FakeLlm llm, string coordinatorModel = "m-capo", string betaModel = "m-beta")
     {
         var app = new TestApp();
-        LocalAgentConfig Agent(string name) => new() { Name = name, Prompt = $"Sei {name}.", Tools = [AgentTools.Ask], Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = name == "Capo" ? coordinatorModel : "m-" + name.ToLowerInvariant() } };
+        LocalAgentConfig Agent(string name) => new() { Name = name, Prompt = $"Sei {name}.", Tools = [AgentTools.Ask], Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = name == "Capo" ? coordinatorModel : name == "Beta" ? betaModel : "m-" + name.ToLowerInvariant() } };
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"),
             JsonSerializer.Serialize(new AgentSettings { LocalAgents = [Agent("Capo"), Agent("Alfa"), Agent("Beta"), Agent("Gamma")] }));
         await app.CreateUserAsync(Alice);
@@ -327,6 +327,27 @@ public sealed class FlowApiTests
         (await alice.PostAsJsonAsync($"/api/workspace/cards/{second.Id}/answer", new CardAnswerRequest(["PDF"], null))).EnsureSuccessStatusCode();
         for (var i = 0; i < 300 && llm.PromptsSeen["m-alfa"].Count == 1; i++) await Task.Delay(100);
         Assert.Contains("Risposte alle tue domande", llm.PromptsSeen["m-alfa"].ElementAt(1));
+    }
+
+    // Un passo fallito non vale come risultato: dopo la risposta si riprova, insieme alle fasi che hanno lavorato sul suo errore.
+    [Fact]
+    public async Task AFailedStep_IsRetried_WithThePhasesAfterIt_ButNotTheOnesThatSucceeded()
+    {
+        const string asks = """tool:ask_question:{"question":"PDF o Markdown?","options":["PDF","Markdown"],"allowOther":false}""", broken = "prende-rotto";
+        await using var llm = await FakeLlm.StartAsync("contributo");
+        using var app = await AppAsync(llm, asks, broken);
+        using var alice = await app.LoginAsync(Alice);
+        var flow = await ReadAsync<FlowDto>(await alice.PostAsJsonAsync("/api/workspace/flows", Release));
+        var channel = await ChannelAsync(alice, "rilasci", false, "Capo", "Alfa", "Beta", "Gamma");
+        await ReadAsync<TaskDto>(await alice.PostAsJsonAsync($"/api/workspace/flows/{flow.Id}/run", new RunFlowRequest(channel, "versione 1.2")));
+        await TaskAsync(alice, channel, t => t.Assignee == Alice);
+        var card = Assert.Single((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!);
+        var before = llm.PromptsSeen[asks].Count;
+
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Markdown"], null))).EnsureSuccessStatusCode();
+        for (var i = 0; i < 300 && llm.PromptsSeen[asks].Count == before; i++) await Task.Delay(100);
+
+        Assert.Equal((1, 2, 2), (llm.PromptsSeen["m-alfa"].Count, llm.PromptsSeen[broken].Count, llm.PromptsSeen["m-gamma"].Count));
     }
 
     // Un'altra richiesta elimina il flusso fra la lettura e la scrittura (qui un trigger che annulla la scrittura): 404, non 500.

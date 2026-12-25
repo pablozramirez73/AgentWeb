@@ -820,7 +820,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return plan is null ? null : JsonSerializer.Deserialize<List<Subtask>>(plan);
     }
 
-    // I risultati delle fasi già concluse, se il task riprende dopo essersi fermato su una persona (vuoto = niente da riusare).
+    // I passi del flusso già riusciti, se il task riprende dopo essersi fermato su una persona (vuoto = niente da riusare).
     public async Task<IReadOnlyList<SubtaskResult>> FlowResultsAsync(int taskId, CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
@@ -828,11 +828,13 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return results is null ? [] : JsonSerializer.Deserialize<List<SubtaskResult>>(results) ?? [];
     }
 
-    public async Task SaveFlowResultsAsync(int taskId, IReadOnlyList<SubtaskResult> results, CancellationToken ct)
+    // Aggiunge un passo riuscito. In una sola istruzione: i passi di una fase finiscono in parallelo e non devono sovrascriversi.
+    public async Task AddFlowResultAsync(int taskId, SubtaskResult result, CancellationToken ct)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var json = JsonSerializer.Serialize(results);
-        await db.Tasks.Where(t => t.Id == taskId).ExecuteUpdateAsync(u => u.SetProperty(t => t.FlowResults, json), ct);
+        var json = JsonSerializer.Serialize(new[] { result });
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE "Tasks" SET "FlowResults" = COALESCE("FlowResults", '[]'::jsonb) || {json}::jsonb WHERE "Id" = {taskId}""", ct);
     }
 
     // flow: i passi di un flusso riutilizzabile, che diventano il piano fisso del task.

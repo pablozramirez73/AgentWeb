@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
 using System.Text.Json;
@@ -284,8 +285,13 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     // ma fuori da un giro del modello, quindi senza una sessione di chi coordina da mettere in pausa. Se il delegato vuole
     // uno strumento da approvare la risposta lo dice, e chi coordina può chiederlo di nuovo con ask_agent nella composizione.
     // context: altro materiale per il delegato (es. i risultati delle fasi prima di un flusso), che non si ripete nel canale.
-    public async Task<string> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct, string context = "") =>
-        await DelegateAsync(store.Get(), self, target, question, call, await ws.ChannelAgentNamesAsync(call.ChannelId), new PendingDelegation(), ct, context);
+    // Answered: il delegato ha risposto davvero; false se Text spiega perché non l'ha fatto (errore, approvazione, non nel canale).
+    public async Task<(string Text, bool Answered)> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct, string context = "")
+    {
+        var delegation = new PendingDelegation();
+        var text = await DelegateAsync(store.Get(), self, target, question, call, await ws.ChannelAgentNamesAsync(call.ChannelId), delegation, ct, context);
+        return (text, delegation.Answered);
+    }
 
     async Task<string> DelegateAsync(AgentSettings s, string self, string target, string question, AgentCall call, List<string> team,
         PendingDelegation pause, CancellationToken ct, string context = "")
@@ -302,8 +308,10 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         {
             var prompt = T("agent.prompt.delegate", name, self, question + context, await ws.TranscriptAsync(call.ChannelId));
             var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1, token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }), ct);
-            if (answer.Length == 0) answer = T("agent.noAnswer");
+            var answered = answer.Length > 0;
+            if (!answered) answer = T("agent.noAnswer");
             await ws.PostAsync(call.ChannelId, name, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
+            pause.Answered = answered;
             return answer;
         }
         // Il delegato aspetta un'approvazione: il giro di questo agente si chiude qui (Terminate) e RunLocalAsync risale la catena.
@@ -351,6 +359,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     {
         (IReadOnlyList<PausedAgent> Chain, string CallId)? value;
         readonly Lock gate = new();
+
+        public bool Answered { get; set; } // letto solo da ConsultAsync, che ne crea una per ogni delega
 
         public (IReadOnlyList<PausedAgent> Chain, string CallId)? Value { get { lock (gate) return value; } }
 
@@ -602,7 +612,10 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 startedAt = DateTimeOffset.UtcNow;
                 // Task nato da un flusso: i passi sono quelli del flusso, fase per fase, non scelti dal modello.
                 var flow = await ws.FlowPlanAsync(taskId, ct);
-                var saved = flow is null ? [] : await ws.FlowResultsAsync(taskId, ct);
+                // I passi riusciti prima che il task si fermasse su una persona: quegli agenti non rifanno il lavoro. Un passo si salva solo
+                // se sono riusciti anche tutti quelli delle fasi prima: altrimenti ha lavorato su un errore e va rifatto con loro.
+                var succeeded = new ConcurrentDictionary<(int Stage, string Agent), string>((flow is null ? [] : await ws.FlowResultsAsync(taskId, ct))
+                    .Select(r => KeyValuePair.Create((r.Subtask!.Stage, r.Subtask.Agent), r.Answer ?? "")));
                 List<int>? stages = flow?.CountBy(s => s.Stage).OrderBy(g => g.Key).Select(g => g.Value).ToList();
                 runs.Started(taskId, job.ChannelId, task.Title, job.Agent, flow, stages is null ? null : WorkflowGraph.ForStages(stages));
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
@@ -617,16 +630,22 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     ConsultAsync: async (subtask, token) =>
                     {
                         runs.SubtaskStarted(taskId, subtask);
-                        // Passo già concluso prima che il task si fermasse su una persona: il risultato c'è, l'agente non lo rifà.
-                        var answer = saved.FirstOrDefault(r => r.Subtask is { } s && s.Stage == subtask.Stage && s.Agent == subtask.Agent)?.Answer
-                            ?? await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token, flow is null ? "" : FlowContext(task, subtask.Earlier, answers));
+                        if (!succeeded.TryGetValue((subtask.Stage, subtask.Agent), out var answer))
+                        {
+                            (answer, var answered) = await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token,
+                                flow is null ? "" : FlowContext(task, subtask.Earlier, answers));
+                            if (answered && flow is not null && flow.Where(s => s.Stage < subtask.Stage).All(s => succeeded.ContainsKey((s.Stage, s.Agent))))
+                            {
+                                await ws.AddFlowResultAsync(taskId, new(0, subtask, answer), token);
+                                succeeded[(subtask.Stage, subtask.Agent)] = answer;
+                            }
+                        }
                         runs.SubtaskDone(taskId, subtask, answer);
                         return answer;
                     },
                     ComposeAsync: async (results, token) =>
                     {
                         runs.Composing(taskId);
-                        if (flow is not null) await ws.SaveFlowResultsAsync(taskId, results, token);
                         var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description, context + Subtasks(results),
                             await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
                         return await runtime.AskAsync(job.Agent, prompt, token, call, stream);

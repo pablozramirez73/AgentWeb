@@ -169,7 +169,7 @@ public sealed class TaskEntity
     public long? MessageId { get; set; } // messaggio da cui nasce: il suo thread è la conversazione del task
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
     public string? FlowPlan { get; set; } // nato da un flusso: copia dei passi (List<Subtask> in JSON), il piano fisso del suo workflow
-    // I risultati di tutte le fasi (List<SubtaskResult> in JSON) finché il task non si chiude: se riprende dopo la risposta di una
+    // I passi riusciti (List<SubtaskResult> in JSON) finché il task non si chiude: se riprende dopo la risposta di una
     // persona, gli agenti dei passi non rifanno il lavoro.
     public string? FlowResults { get; set; }
 }
