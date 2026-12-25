@@ -27,7 +27,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     public const int MaxDelegationDepth = 2; // A chiede a B, B può chiedere a C; C non delega oltre (niente catene infinite)
 
     // stream: se c'è, la risposta di un agente locale arriva a pezzi nel canale mentre la scrive (daemon e A2A restano interi).
-    public async Task<string> AskAsync(string agent, string prompt, CancellationToken ct, AgentCall? call = null, AgentStream? stream = null)
+    // needsInput: chiamato se il testo non è una risposta ma la domanda di un agente remoto che aspetta un chiarimento.
+    public async Task<string> AskAsync(string agent, string prompt, CancellationToken ct, AgentCall? call = null, AgentStream? stream = null, Action? needsInput = null)
     {
         var s = store.Get();
         if (s.FindLocal(agent) is { DaemonOwner: { } owner } onDaemon)
@@ -45,6 +46,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         {
             var reply = await peers.AskAsync(remote, prompt, ConversationKey(call), ct, resumable: call is not { Depth: > 0 });
             if (!reply.NeedsInput) return reply.Text.Trim();
+            needsInput?.Invoke();
             // L'agente remoto aspetta una risposta. Nel suo task: il task passa a chi l'ha chiesto e, alla sua risposta nel thread,
             // torna qui e continua lo stesso task A2A. Altrove (risposta in chat, delega): la sua domanda è la risposta.
             return call is { TaskId: not null, Depth: 0 } ? T("agent.handMarker") + " " + reply.Text.Trim() : T("conn.needsInput", reply.Text.Trim());
@@ -285,7 +287,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     // ma fuori da un giro del modello, quindi senza una sessione di chi coordina da mettere in pausa. Se il delegato vuole
     // uno strumento da approvare la risposta lo dice, e chi coordina può chiederlo di nuovo con ask_agent nella composizione.
     // context: altro materiale per il delegato (es. i risultati delle fasi prima di un flusso), che non si ripete nel canale.
-    // Answered: il delegato ha risposto davvero; false se Text spiega perché non l'ha fatto (errore, approvazione, non nel canale).
+    // Answered: il delegato ha risposto davvero; false se Text spiega perché non l'ha fatto (errore, approvazione, domanda, non nel canale).
     public async Task<(string Text, bool Answered)> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct, string context = "")
     {
         var delegation = new PendingDelegation();
@@ -307,9 +309,11 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         try
         {
             var prompt = T("agent.prompt.delegate", name, self, question + context, await ws.TranscriptAsync(call.ChannelId));
-            var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1, token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }), ct);
-            var answered = answer.Length > 0;
-            if (!answered) answer = T("agent.noAnswer");
+            var asksBack = false;
+            var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1,
+                token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }, needsInput: () => asksBack = true), ct);
+            var answered = answer.Length > 0 && !asksBack;
+            if (answer.Length == 0) answer = T("agent.noAnswer");
             await ws.PostAsync(call.ChannelId, name, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
             pause.Answered = answered;
             return answer;
@@ -614,8 +618,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 var flow = await ws.FlowPlanAsync(taskId, ct);
                 // I passi riusciti prima che il task si fermasse su una persona: quegli agenti non rifanno il lavoro. Un passo si salva solo
                 // se sono riusciti anche tutti quelli delle fasi prima: altrimenti ha lavorato su un errore e va rifatto con loro.
-                var succeeded = new ConcurrentDictionary<(int Stage, string Agent), string>((flow is null ? [] : await ws.FlowResultsAsync(taskId, ct))
-                    .Select(r => KeyValuePair.Create((r.Subtask!.Stage, r.Subtask.Agent), r.Answer ?? "")));
+                var succeeded = new ConcurrentDictionary<(int Stage, string Agent), string>();
+                if (flow is not null)
+                    foreach (var done in await ws.FlowResultsAsync(taskId, ct)) succeeded[(done.Subtask!.Stage, done.Subtask.Agent)] = done.Answer ?? ""; // doppione: vale l'ultimo
                 List<int>? stages = flow?.CountBy(s => s.Stage).OrderBy(g => g.Key).Select(g => g.Value).ToList();
                 runs.Started(taskId, job.ChannelId, task.Title, job.Agent, flow, stages is null ? null : WorkflowGraph.ForStages(stages));
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.

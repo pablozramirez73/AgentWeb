@@ -185,12 +185,16 @@ public sealed class FlowApiTests
     static readonly SaveFlowRequest Release = new("Rilascio", "Dalla bozza alla nota", "Capo",
         [[new("Alfa", "scrivi la bozza"), new("Beta", "cerca i rischi")], [new("Gamma", "rivedi tutto")]]);
 
-    static async Task<TestApp> AppAsync(FakeLlm llm, string coordinatorModel = "m-capo", string betaModel = "m-beta")
+    static async Task<TestApp> AppAsync(FakeLlm llm, string coordinatorModel = "m-capo", string betaModel = "m-beta", string? remoteBeta = null)
     {
         var app = new TestApp();
         LocalAgentConfig Agent(string name) => new() { Name = name, Prompt = $"Sei {name}.", Tools = [AgentTools.Ask], Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = name == "Capo" ? coordinatorModel : name == "Beta" ? betaModel : "m-" + name.ToLowerInvariant() } };
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"),
-            JsonSerializer.Serialize(new AgentSettings { LocalAgents = [Agent("Capo"), Agent("Alfa"), Agent("Beta"), Agent("Gamma")] }));
+            JsonSerializer.Serialize(new AgentSettings
+            {
+                LocalAgents = [Agent("Capo"), Agent("Alfa"), Agent("Gamma"), .. remoteBeta is null ? new[] { Agent("Beta") } : []],
+                A2AAgents = remoteBeta is null ? [] : [new() { Name = "Beta", Url = remoteBeta }],
+            }));
         await app.CreateUserAsync(Alice);
         await app.CreateUserAsync(Bob);
         await app.CreateUserAsync(Admin, admin: true);
@@ -310,6 +314,9 @@ public sealed class FlowApiTests
         await TaskAsync(alice, channel, t => t.Assignee == Alice); // ferma sulla domanda
         var card = Assert.Single((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!);
         var before = llm.PromptsSeen[asks].Count;
+        // Un passo registrato due volte (es. due server che si sovrappongono al riavvio) non impedisce la ripresa.
+        await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync("""UPDATE "Tasks" SET "FlowResults" = "FlowResults" || "FlowResults" """);
 
         (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Markdown"], null))).EnsureSuccessStatusCode();
         for (var i = 0; i < 300 && llm.PromptsSeen[asks].Count == before; i++) await Task.Delay(100);
@@ -329,17 +336,22 @@ public sealed class FlowApiTests
         Assert.Contains("Risposte alle tue domande", llm.PromptsSeen["m-alfa"].ElementAt(1));
     }
 
-    // Un passo fallito non vale come risultato: dopo la risposta si riprova, insieme alle fasi che hanno lavorato sul suo errore.
-    [Fact]
-    public async Task AFailedStep_IsRetried_WithThePhasesAfterIt_ButNotTheOnesThatSucceeded()
+    // Un passo fallito, o un agente remoto che ha risposto con una domanda, non vale come risultato: dopo la risposta si riprova,
+    // insieme alle fasi che hanno lavorato su quel testo.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepWithoutAnAnswer_IsRetried_WithThePhasesAfterIt_ButNotTheOnesThatSucceeded(bool remote)
     {
         const string asks = """tool:ask_question:{"question":"PDF o Markdown?","options":["PDF","Markdown"],"allowOther":false}""", broken = "prende-rotto";
         await using var llm = await FakeLlm.StartAsync("contributo");
-        using var app = await AppAsync(llm, asks, broken);
+        await using var a2a = await FakeA2A.StartAsync();
+        using var app = await AppAsync(llm, asks, broken, remote ? a2a.Url : null);
+        int Beta() => remote ? a2a.Seen.Count : llm.PromptsSeen[broken].Count;
         using var alice = await app.LoginAsync(Alice);
         var flow = await ReadAsync<FlowDto>(await alice.PostAsJsonAsync("/api/workspace/flows", Release));
         var channel = await ChannelAsync(alice, "rilasci", false, "Capo", "Alfa", "Beta", "Gamma");
-        await ReadAsync<TaskDto>(await alice.PostAsJsonAsync($"/api/workspace/flows/{flow.Id}/run", new RunFlowRequest(channel, "versione 1.2")));
+        await ReadAsync<TaskDto>(await alice.PostAsJsonAsync($"/api/workspace/flows/{flow.Id}/run", new RunFlowRequest(channel, "chiedimi la versione")));
         await TaskAsync(alice, channel, t => t.Assignee == Alice);
         var card = Assert.Single((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!);
         var before = llm.PromptsSeen[asks].Count;
@@ -347,7 +359,7 @@ public sealed class FlowApiTests
         (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Markdown"], null))).EnsureSuccessStatusCode();
         for (var i = 0; i < 300 && llm.PromptsSeen[asks].Count == before; i++) await Task.Delay(100);
 
-        Assert.Equal((1, 2, 2), (llm.PromptsSeen["m-alfa"].Count, llm.PromptsSeen[broken].Count, llm.PromptsSeen["m-gamma"].Count));
+        Assert.Equal((1, 2, 2), (llm.PromptsSeen["m-alfa"].Count, Beta(), llm.PromptsSeen["m-gamma"].Count));
     }
 
     // Un'altra richiesta elimina il flusso fra la lettura e la scrittura (qui un trigger che annulla la scrittura): 404, non 500.
