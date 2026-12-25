@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentWeb.Web.Migrations;
 
 [DbContext(typeof(AppDb))]
-[Migration("20261225010224_SavedFlows")]
-partial class _20261225010224_SavedFlows
+[Migration("20261225012121_SavedFlows")]
+partial class _20261225012121_SavedFlows
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -842,6 +842,9 @@ partial class _20261225010224_SavedFlows
                     .HasColumnType("text");
 
                 b.Property<string>("FlowPlan")
+                    .HasColumnType("jsonb");
+
+                b.Property<string>("FlowResults")
                     .HasColumnType("jsonb");
 
                 b.Property<long?>("MessageId")

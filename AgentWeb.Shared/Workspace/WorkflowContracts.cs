@@ -49,8 +49,9 @@ public static class WorkflowNodeStates
     // La fase del flusso a cui si è arrivati: la prima con un passo non concluso (le fasi dopo non sono ancora partite).
     static int CurrentStage(WorkflowRunDto r) => r.Subtasks.Where(s => !s.Done).Select(s => s.Stage).DefaultIfEmpty(int.MaxValue).Min();
 
-    // Un passo di una fase che non è ancora partita.
-    public static bool NotStarted(WorkflowRunDto r, WorkflowSubtaskDto s) => !s.Done && s.Stage > CurrentStage(r);
+    // Un passo di una fase che non è ancora partita. In un flusso i passi si conoscono già durante il piano.
+    public static bool NotStarted(WorkflowRunDto r, WorkflowSubtaskDto s) =>
+        !s.Done && (s.Stage > CurrentStage(r) || r.Graph is not null && r.Phase == WorkflowPhases.Plan);
 
     public static string Of(WorkflowRunDto r, string node)
     {
@@ -70,7 +71,7 @@ public static class WorkflowNodeStates
             {
                 var s = r.Subtasks[slot];
                 if (s.Done) return Done;
-                if (at <= 0 && r.Graph is not null || NotStarted(r, s)) return Idle; // flusso: i passi si conoscono prima che partano
+                if (NotStarted(r, s)) return Idle;
                 return r.Phase == WorkflowPhases.Subtasks ? Current() : Done;
             }
             // Slot senza lavoro: dopo il piano non riceve nulla. In un workflow ripreso non si sa cosa è girato prima.

@@ -9,7 +9,7 @@ namespace AgentWeb.Web;
 // ciclo (resume → approval) sono "Back" e non contano per gli strati.
 public static class WorkflowGraph
 {
-    // Il workflow dei task ha sempre la stessa forma: si costruisce una volta, con passi che non vengono mai eseguiti.
+    // Il workflow dei task senza flusso ha sempre la stessa forma: si costruisce una volta (i flussi: ForStages), con passi che non vengono mai eseguiti.
     static readonly TaskWorkflowSteps NeverRun = new(
         _ => throw new NotSupportedException(),
         (_, _) => throw new NotSupportedException(),

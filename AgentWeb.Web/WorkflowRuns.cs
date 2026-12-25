@@ -5,7 +5,8 @@ namespace AgentWeb.Web;
 // Stato dei workflow MAF dei task (TaskWorkflow) per la pagina Orchestrazioni: in corso e ultimi conclusi.
 // AgentWorker lo aggiorna a ogni passo (piano, sotto-compito iniziato e concluso, composizione, esito).
 // shortcut: in memoria e per replica, come "in corso" e "recenti" di AgentActivity. Un riavvio azzera lo storico; un workflow
-// ripreso da un checkpoint ricompare come "ripreso" con i soli sotto-compiti eseguiti dopo la ripresa.
+// ripreso da un checkpoint ricompare come "ripreso" con i soli sotto-compiti eseguiti dopo la ripresa;
+// un flusso ripreso elenca invece tutti i suoi passi, quelli delle fasi già concluse come fatti.
 public sealed class WorkflowRuns(TimeProvider time)
 {
     public const int KeepFinished = 50;

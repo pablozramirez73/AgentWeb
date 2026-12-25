@@ -69,16 +69,21 @@ else
     int channel;
     string input = "";
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    // Anche da Orchestrations quando si torna sulla scheda: un errore passeggero o un canale nuovo non chiedono di riaprire la pagina.
+    public async Task LoadAsync()
     {
         try
         {
             flows = await Ws.GetFlowsAsync();
             agents = await Ws.GetAgentsAsync();
             channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
+            error = null;
         }
         catch (Exception ex) { error = ex.GetBaseException().Message; }
         loading = false;
+        StateHasChanged();
     }
 
     void Edit(FlowDto? flow)

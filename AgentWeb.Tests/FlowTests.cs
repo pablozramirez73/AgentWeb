@@ -1,12 +1,14 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
+using System.Reflection;
 using System.Text.Json;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Pages;
 using AgentWeb.Shared.Workspace;
 using AgentWeb.Web;
 using Microsoft.AspNetCore.Components;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 using static AgentWeb.Shared.Workspace.WorkflowNodeStates;
@@ -143,6 +145,8 @@ public sealed class FlowWorkflowTests
         runs.Started(1, 1, "t", "Capo", Steps, g);
         string[] States() => [.. For(runs.Snapshot(_ => true).Single(), g).Values];
         Assert.Equal([Running, Idle, Idle, Idle, Idle, Idle, Idle, Idle, Idle, Idle, Idle], States());
+        var planning = runs.Snapshot(_ => true).Single();
+        Assert.All(planning.Subtasks, s => Assert.True(NotStarted(planning, s))); // l'elenco dei passi dice lo stesso del grafo
 
         runs.Planned(1, Steps);
         runs.SubtaskDone(1, Steps[0], "A");
@@ -181,10 +185,10 @@ public sealed class FlowApiTests
     static readonly SaveFlowRequest Release = new("Rilascio", "Dalla bozza alla nota", "Capo",
         [[new("Alfa", "scrivi la bozza"), new("Beta", "cerca i rischi")], [new("Gamma", "rivedi tutto")]]);
 
-    static async Task<TestApp> AppAsync(FakeLlm llm)
+    static async Task<TestApp> AppAsync(FakeLlm llm, string coordinatorModel = "m-capo")
     {
         var app = new TestApp();
-        LocalAgentConfig Agent(string name) => new() { Name = name, Prompt = $"Sei {name}.", Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = "m-" + name.ToLowerInvariant() } };
+        LocalAgentConfig Agent(string name) => new() { Name = name, Prompt = $"Sei {name}.", Tools = [AgentTools.Ask], Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = name == "Capo" ? coordinatorModel : "m-" + name.ToLowerInvariant() } };
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"),
             JsonSerializer.Serialize(new AgentSettings { LocalAgents = [Agent("Capo"), Agent("Alfa"), Agent("Beta"), Agent("Gamma")] }));
         await app.CreateUserAsync(Alice);
@@ -268,12 +272,7 @@ public sealed class FlowApiTests
         Assert.Equal(("Rilascio", "versione 1.2", "Capo"), (task.Title, task.Description, task.Assignee));
         (await alice.DeleteAsync($"/api/workspace/flows/{flow.Id}")).EnsureSuccessStatusCode(); // il lavoro ha la sua copia dei passi
 
-        TaskDto done = task;
-        for (var i = 0; i < 300 && done.Status is not (WorkStatus.Done or WorkStatus.Failed); i++)
-        {
-            await Task.Delay(100);
-            done = (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single();
-        }
+        var done = await TaskAsync(alice, channel, t => t.Status is WorkStatus.Done or WorkStatus.Failed);
         Assert.Equal((WorkStatus.Done, "contributo"), (done.Status, done.Result));
 
         // I passi del flusso, non un piano del modello: chi coordina è chiamato una volta sola, per comporre.
@@ -290,6 +289,73 @@ public sealed class FlowApiTests
         Assert.Equal((WorkflowPhases.Succeeded, false), (wf.Status, wf.Resumed));
         Assert.Equal([("Alfa", 0, true), ("Beta", 0, true), ("Gamma", 1, true)], wf.Subtasks.Select(s => (s.Agent, s.Stage, s.Done)));
         Assert.Contains(wf.Graph!.Nodes, n => n.Id == "gather-1");
+
+        // Riaperto da una persona: il flusso si rifà davvero, non riusa i risultati di prima.
+        (await alice.PostAsJsonAsync($"/api/workspace/tasks/{task.Id}/status", new { status = WorkStatus.Todo })).EnsureSuccessStatusCode();
+        await TaskAsync(alice, channel, t => t.Status is WorkStatus.Done or WorkStatus.Failed);
+        Assert.Equal((2, 2, 2), (llm.PromptsSeen["m-alfa"].Count, llm.PromptsSeen["m-beta"].Count, llm.PromptsSeen["m-gamma"].Count));
+    }
+
+    // Chi coordina fa una domanda componendo: dopo la risposta riprende solo la composizione, gli agenti delle fasi non rifanno il lavoro.
+    [Fact]
+    public async Task AnsweringTheCoordinator_DoesNotRunThePhasesAgain()
+    {
+        const string asks = """tool:ask_question:{"question":"PDF o Markdown?","options":["PDF","Markdown"],"allowOther":false}""";
+        await using var llm = await FakeLlm.StartAsync("contributo");
+        using var app = await AppAsync(llm, asks);
+        using var alice = await app.LoginAsync(Alice);
+        var flow = await ReadAsync<FlowDto>(await alice.PostAsJsonAsync("/api/workspace/flows", Release));
+        var channel = await ChannelAsync(alice, "rilasci", false, "Capo", "Alfa", "Beta", "Gamma");
+        await ReadAsync<TaskDto>(await alice.PostAsJsonAsync($"/api/workspace/flows/{flow.Id}/run", new RunFlowRequest(channel, "versione 1.2")));
+        await TaskAsync(alice, channel, t => t.Assignee == Alice); // ferma sulla domanda
+        var card = Assert.Single((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!);
+        var before = llm.PromptsSeen[asks].Count;
+
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Markdown"], null))).EnsureSuccessStatusCode();
+        for (var i = 0; i < 300 && llm.PromptsSeen[asks].Count == before; i++) await Task.Delay(100);
+
+        var again = llm.PromptsSeen[asks].ElementAt(before);
+        Assert.Contains("Markdown", again);
+        Assert.Contains("[Gamma] rivedi tutto\ncontributo", again); // i risultati delle fasi ci sono ancora
+        Assert.Equal((1, 1, 1), (llm.PromptsSeen["m-alfa"].Count, llm.PromptsSeen["m-beta"].Count, llm.PromptsSeen["m-gamma"].Count));
+
+        // Se invece le fasi vanno rifatte (qui senza i risultati salvati), ogni agente riceve anche la risposta già data.
+        await TaskAsync(alice, channel, t => t.Assignee == Alice);
+        await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+            await db.Tasks.ExecuteUpdateAsync(u => u.SetProperty(t => t.FlowResults, (string?)null));
+        var second = (await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!.Single(c => c.Status == CardStatus.Open);
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{second.Id}/answer", new CardAnswerRequest(["PDF"], null))).EnsureSuccessStatusCode();
+        for (var i = 0; i < 300 && llm.PromptsSeen["m-alfa"].Count == 1; i++) await Task.Delay(100);
+        Assert.Contains("Risposte alle tue domande", llm.PromptsSeen["m-alfa"].ElementAt(1));
+    }
+
+    // Un'altra richiesta elimina il flusso fra la lettura e la scrittura (qui un trigger che annulla la scrittura): 404, non 500.
+    [Fact]
+    public async Task AFlowThatDisappearsMeanwhile_IsNotFound()
+    {
+        await using var llm = await FakeLlm.StartAsync("ok");
+        using var app = await AppAsync(llm);
+        using var alice = await app.LoginAsync(Alice);
+        var url = $"/api/workspace/flows/{(await ReadAsync<FlowDto>(await alice.PostAsJsonAsync("/api/workspace/flows", Release))).Id}";
+        await using (var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync())
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION gone() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END';
+                CREATE TRIGGER gone BEFORE UPDATE OR DELETE ON "SavedFlows" FOR EACH ROW EXECUTE FUNCTION gone();
+                """);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await alice.DeleteAsync(url)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await alice.PutAsJsonAsync(url, Release with { Name = "Altro" })).StatusCode);
+    }
+
+    static async Task<TaskDto> TaskAsync(HttpClient http, int channel, Func<TaskDto, bool> ready)
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            var t = (await http.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single();
+            if (ready(t)) return t;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("Il task non è arrivato allo stato atteso.");
     }
 
     // La pagina: il pulsante per crearne una nuova c'è subito, e scheda, editor e avvio funzionano con l'API vera.
@@ -315,6 +381,66 @@ public sealed class FlowApiTests
         Assert.Equal("Altro", (await ws.SaveFlowAsync(flow.Id, Release with { Name = "Altro" })).Name);
         await ws.DeleteFlowAsync(flow.Id);
         Assert.Contains("Nessun flusso salvato", await RenderAsync<FlowsPanel>(ws));
+    }
+
+    // Primo caricamento della scheda fallito: tornandoci si riprova, senza riaprire la pagina.
+    [Fact]
+    public async Task Page_ReloadsTheFlows_WhenTheTabIsOpenedAgain()
+    {
+        var server = new FlakyServer();
+        await using var ws = new RemoteWorkspaceClient(new HttpClient(server) { BaseAddress = new("http://localhost/") });
+        await using var services = new ServiceCollection().AddSingleton<IWorkspaceClient>(ws).BuildServiceProvider();
+        await using var renderer = new TasksPageTests.PageRenderer(services);
+        await renderer.Dispatcher.InvokeAsync(async () =>
+        {
+            CapturedPage? page = null;
+            var root = renderer.BeginRenderingComponent(typeof(CapturedPage), ParameterView.FromDictionary(new Dictionary<string, object?> { ["Ready"] = (Action<CapturedPage>)(p => page = p) }));
+            await root.QuiescenceTask;
+            string Html() { using var text = new StringWriter(); root.WriteHtmlTo(text); return WebUtility.HtmlDecode(text.ToString()); }
+
+            await page!.OpenAsync("flows");
+            for (var i = 0; i < 50 && server.Asked == 0; i++) await Task.Delay(20);
+            Assert.Equal(1, server.Asked);
+            Assert.DoesNotContain("Salvato prima", Html());
+
+            await page.OpenAsync("workflows");
+            await page.OpenAsync("flows");
+            Assert.Contains("Salvato prima", Html());
+        });
+    }
+
+    sealed class CapturedPage : Orchestrations
+    {
+        [Parameter] public Action<CapturedPage>? Ready { get; set; }
+
+        protected override async Task OnInitializedAsync()
+        {
+            await base.OnInitializedAsync();
+            Ready!(this);
+        }
+
+        public async Task OpenAsync(string tab)
+        {
+            await (Task)typeof(Orchestrations).GetMethod("SelectAsync", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(this, [tab])!;
+            StateHasChanged();
+        }
+    }
+
+    sealed class FlakyServer : HttpMessageHandler
+    {
+        public int Asked { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/api/workspace/flows" when Asked++ == 0 => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable),
+            "/api/workspace/flows" => Ok(new List<FlowDto> { new(1, "Salvato prima", "", "Capo", Release.Phases, Alice, DateTimeOffset.UtcNow, true) }),
+            "/api/workspace/agents" => Ok(new List<string> { "Capo" }),
+            "/api/workspace/workflows" => Ok(new List<WorkflowRunDto>()),
+            "/api/workspace/channels" => Ok(new List<ChannelDto>()),
+            _ => new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request },
+        });
+
+        static HttpResponseMessage Ok<T>(T body) => new(HttpStatusCode.OK) { Content = JsonContent.Create(body) };
     }
 
     static async Task<string> RenderAsync<TComponent>(IWorkspaceClient ws, Dictionary<string, object?>? parameters = null) where TComponent : IComponent

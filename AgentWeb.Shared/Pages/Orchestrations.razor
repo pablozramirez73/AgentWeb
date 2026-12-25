@@ -26,7 +26,7 @@
     else if (tab == "workflows") { @Workflows() }
     else if (tab == "start") { @Start() }
     @* Resta in pagina anche dietro le altre schede: un flusso che si sta scrivendo non va perso. *@
-    @if (flowsOpened) { <div hidden="@(tab != "flows")"><FlowsPanel OnStarted="FlowStartedAsync" /></div> }
+    @if (flowsOpened) { <div hidden="@(tab != "flows")"><FlowsPanel @ref="flowsPanel" OnStarted="FlowStartedAsync" /></div> }
 </div>
 
 @code {
@@ -34,6 +34,7 @@
     const int MaxDescription = 4000; // come la descrizione di un task
 
     string tab = "workflows";
+    FlowsPanel? flowsPanel;
     bool loading = true, busy, flowsOpened;
     string? error, loadError, notice; // error: dell'ultima azione; loadError: dell'ultimo caricamento
     List<WorkflowRunDto> runs = [];
@@ -81,6 +82,7 @@
         notice = error = null;
         flowsOpened |= id == "flows";
         await LoadAsync();
+        if (id == "flows" && flowsPanel is not null) await flowsPanel.LoadAsync(); // la prima volta si carica da sé
     }
 
     async Task FlowStartedAsync(string message)

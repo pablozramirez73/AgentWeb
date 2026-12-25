@@ -820,6 +820,21 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return plan is null ? null : JsonSerializer.Deserialize<List<Subtask>>(plan);
     }
 
+    // I risultati delle fasi già concluse, se il task riprende dopo essersi fermato su una persona (vuoto = niente da riusare).
+    public async Task<IReadOnlyList<SubtaskResult>> FlowResultsAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var results = await db.Tasks.Where(t => t.Id == taskId).Select(t => t.FlowResults).FirstOrDefaultAsync(ct);
+        return results is null ? [] : JsonSerializer.Deserialize<List<SubtaskResult>>(results) ?? [];
+    }
+
+    public async Task SaveFlowResultsAsync(int taskId, IReadOnlyList<SubtaskResult> results, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var json = JsonSerializer.Serialize(results);
+        await db.Tasks.Where(t => t.Id == taskId).ExecuteUpdateAsync(u => u.SetProperty(t => t.FlowResults, json), ct);
+    }
+
     // flow: i passi di un flusso riutilizzabile, che diventano il piano fisso del task.
     public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest req, string user, IReadOnlyList<Subtask>? flow = null)
     {
@@ -879,7 +894,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var result = status == WorkStatus.Todo ? null : t.Result;
         var now = DateTimeOffset.UtcNow;
         var changed = await db.Tasks.Where(x => x.Id == taskId && x.Status == observed)
-            .ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status).SetProperty(x => x.Result, result).SetProperty(x => x.UpdatedAt, now));
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status).SetProperty(x => x.Result, result).SetProperty(x => x.UpdatedAt, now)
+                .SetProperty(x => x.FlowResults, (string?)null)); // riaperto da una persona: il flusso si rifà da capo
         if (changed == 0)
             throw new ArgumentException(t.AssigneeIsAgent ? T("ws.agentWorking", t.Assignee) : T("ws.taskChanged"));
         t.Status = status; t.Result = result; t.UpdatedAt = now;
@@ -925,7 +941,9 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task FinishTaskAsync(int taskId, WorkStatus status, string result)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        if (await db.Tasks.FindAsync(taskId) is { } t) await SaveStatusAsync(db, t, status, result);
+        if (await db.Tasks.FindAsync(taskId) is not { } t) return;
+        t.FlowResults = null; // lavoro chiuso: se si riapre, il flusso si rifà
+        await SaveStatusAsync(db, t, status, result);
     }
 
     // All'avvio: i task rimasti "In corso" (server spento a metà) tornano "Da fare" e si rimettono in coda.

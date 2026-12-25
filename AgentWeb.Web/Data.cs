@@ -169,6 +169,9 @@ public sealed class TaskEntity
     public long? MessageId { get; set; } // messaggio da cui nasce: il suo thread è la conversazione del task
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
     public string? FlowPlan { get; set; } // nato da un flusso: copia dei passi (List<Subtask> in JSON), il piano fisso del suo workflow
+    // I risultati di tutte le fasi (List<SubtaskResult> in JSON) finché il task non si chiude: se riprende dopo la risposta di una
+    // persona, gli agenti dei passi non rifanno il lavoro.
+    public string? FlowResults { get; set; }
 }
 
 // Flusso riutilizzabile (FlowStore). Phases: List<List<FlowStepDto>> in JSON.
@@ -409,6 +412,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<WorkflowCheckpointEntity>().HasIndex(c => new { c.SessionId, c.CheckpointId }).IsUnique();
         b.Entity<WorkflowCheckpointEntity>().HasIndex(c => new { c.SessionId, c.Id }); // indice della sessione in ordine di commit
         b.Entity<TaskEntity>().Property(t => t.FlowPlan).HasColumnType("jsonb");
+        b.Entity<TaskEntity>().Property(t => t.FlowResults).HasColumnType("jsonb");
         b.Entity<SavedFlowEntity>().Property(f => f.Name).HasMaxLength(FlowRules.MaxName);
         b.Entity<SavedFlowEntity>().Property(f => f.Description).HasMaxLength(FlowRules.MaxDescription);
         b.Entity<SavedFlowEntity>().Property(f => f.Coordinator).HasMaxLength(FlowRules.MaxAgent);

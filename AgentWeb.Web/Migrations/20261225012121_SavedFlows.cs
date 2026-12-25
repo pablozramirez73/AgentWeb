@@ -7,13 +7,19 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentWeb.Web.Migrations;
 
 /// <inheritdoc />
-public partial class _20261225010224_SavedFlows : Migration
+public partial class _20261225012121_SavedFlows : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.AddColumn<string>(
             name: "FlowPlan",
+            table: "Tasks",
+            type: "jsonb",
+            nullable: true);
+
+        migrationBuilder.AddColumn<string>(
+            name: "FlowResults",
             table: "Tasks",
             type: "jsonb",
             nullable: true);
@@ -45,6 +51,10 @@ public partial class _20261225010224_SavedFlows : Migration
 
         migrationBuilder.DropColumn(
             name: "FlowPlan",
+            table: "Tasks");
+
+        migrationBuilder.DropColumn(
+            name: "FlowResults",
             table: "Tasks");
     }
 }

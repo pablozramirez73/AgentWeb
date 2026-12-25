@@ -31,7 +31,7 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, WorkspaceStore ws, I
         (f.Name, f.Description, f.Coordinator) = (r.Name, r.Description!, r.Coordinator);
         f.Phases = JsonSerializer.Serialize(r.Phases, Json);
         f.UpdatedAt = DateTimeOffset.UtcNow;
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, f.Id, ct);
         log.LogInformation("Flusso {Flow} salvato ({Phases} fasi)", f.Id, r.Phases.Count);
         return ToDto(f, user, isAdmin);
     }
@@ -40,7 +40,7 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, WorkspaceStore ws, I
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
         db.SavedFlows.Remove(await EditableAsync(db, id, user, isAdmin, ct));
-        await db.SaveChangesAsync(ct);
+        await SaveAsync(db, id, ct);
         log.LogInformation("Flusso {Flow} eliminato", id);
     }
 
@@ -55,6 +55,13 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, WorkspaceStore ws, I
             .Where(a => !team.Contains(a, StringComparer.OrdinalIgnoreCase)).ToList();
         if (missing.Count > 0) throw new ArgumentException(T("flow.err.notInChannel", string.Join(", ", missing)));
         return await ws.CreateTaskAsync(request.ChannelId, new NewTaskRequest(f.Name, request.Input ?? "", f.Coordinator), user, steps);
+    }
+
+    // Eliminato da un'altra richiesta dopo la lettura: non esiste più (404), non un errore del server.
+    static async Task SaveAsync(AppDb db, int id, CancellationToken ct)
+    {
+        try { await db.SaveChangesAsync(ct); }
+        catch (DbUpdateConcurrencyException) { throw new KeyNotFoundException(T("nf.flow", id)); }
     }
 
     static async Task<SavedFlowEntity> EditableAsync(AppDb db, int id, string user, bool isAdmin, CancellationToken ct)

@@ -551,10 +551,12 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     static string Answers(IReadOnlyList<SubtaskResult> results) =>
         string.Join("\n\n", results.Select(r => $"[{r.Subtask!.Agent}] {r.Subtask.Question}\n{r.Answer}"));
 
-    // Cosa riceve ogni passo di un flusso oltre alle sue istruzioni: il testo di partenza e i risultati delle fasi precedenti.
-    static string FlowContext(TaskDto task, IReadOnlyList<SubtaskResult> earlier) =>
+    // Cosa riceve ogni passo di un flusso oltre alle sue istruzioni: il testo di partenza, i risultati delle fasi precedenti e
+    // le risposte già date dalle persone alle schede del task.
+    static string FlowContext(TaskDto task, IReadOnlyList<SubtaskResult> earlier, string answers) =>
         (task.Description.Length == 0 ? "" : T("agent.prompt.flowInput", task.Description))
-        + (earlier.Count == 0 ? "" : T("agent.prompt.flowEarlier", Answers(earlier)));
+        + (earlier.Count == 0 ? "" : T("agent.prompt.flowEarlier", Answers(earlier)))
+        + (answers.Length == 0 ? "" : "\n\n" + T("agent.prompt.taskAnswers", answers));
 
     async Task RunTaskAsync(AgentJob job, int taskId, AgentStops.Scope stop, CancellationToken ct)
     {
@@ -600,6 +602,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 startedAt = DateTimeOffset.UtcNow;
                 // Task nato da un flusso: i passi sono quelli del flusso, fase per fase, non scelti dal modello.
                 var flow = await ws.FlowPlanAsync(taskId, ct);
+                var saved = flow is null ? [] : await ws.FlowResultsAsync(taskId, ct);
                 List<int>? stages = flow?.CountBy(s => s.Stage).OrderBy(g => g.Key).Select(g => g.Value).ToList();
                 runs.Started(taskId, job.ChannelId, task.Title, job.Agent, flow, stages is null ? null : WorkflowGraph.ForStages(stages));
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
@@ -614,13 +617,16 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     ConsultAsync: async (subtask, token) =>
                     {
                         runs.SubtaskStarted(taskId, subtask);
-                        var answer = await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token, flow is null ? "" : FlowContext(task, subtask.Earlier));
+                        // Passo già concluso prima che il task si fermasse su una persona: il risultato c'è, l'agente non lo rifà.
+                        var answer = saved.FirstOrDefault(r => r.Subtask is { } s && s.Stage == subtask.Stage && s.Agent == subtask.Agent)?.Answer
+                            ?? await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token, flow is null ? "" : FlowContext(task, subtask.Earlier, answers));
                         runs.SubtaskDone(taskId, subtask, answer);
                         return answer;
                     },
                     ComposeAsync: async (results, token) =>
                     {
                         runs.Composing(taskId);
+                        if (flow is not null) await ws.SaveFlowResultsAsync(taskId, results, token);
                         var prompt = T("agent.prompt.task", job.Agent, task.Id, task.Title, task.Description, context + Subtasks(results),
                             await ws.TranscriptAsync(job.ChannelId), await TeamAsync(job.Agent, job.ChannelId), HandMarker) + SecretHint(job.Agent);
                         return await runtime.AskAsync(job.Agent, prompt, token, call, stream);
