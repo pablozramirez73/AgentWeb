@@ -439,6 +439,14 @@ public sealed class FlowApiTests
             await page.OpenAsync("workflows");
             await page.OpenAsync("flows");
             Assert.Contains("Salvato prima", Html());
+
+            // Il canale scelto non c'è più: la scelta passa a uno che esiste, invece di far fallire l'avvio.
+            var panel = typeof(Orchestrations).GetField("flowsPanel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
+            var chosen = typeof(FlowsPanel).GetField("channel", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Assert.Equal(1, chosen.GetValue(panel));
+            server.Channels = [new(2, "nuovo")];
+            await page.OpenAsync("flows");
+            Assert.Equal(2, chosen.GetValue(panel));
         });
     }
 
@@ -462,6 +470,7 @@ public sealed class FlowApiTests
     sealed class FlakyServer : HttpMessageHandler
     {
         public int Asked { get; private set; }
+        public List<ChannelDto> Channels { get; set; } = [new(1, "vecchio")];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => Task.FromResult(request.RequestUri!.AbsolutePath switch
         {
@@ -469,7 +478,7 @@ public sealed class FlowApiTests
             "/api/workspace/flows" => Ok(new List<FlowDto> { new(1, "Salvato prima", "", "Capo", Release.Phases, Alice, DateTimeOffset.UtcNow, true) }),
             "/api/workspace/agents" => Ok(new List<string> { "Capo" }),
             "/api/workspace/workflows" => Ok(new List<WorkflowRunDto>()),
-            "/api/workspace/channels" => Ok(new List<ChannelDto>()),
+            "/api/workspace/channels" => Ok(Channels),
             _ => new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request },
         });
 

@@ -79,6 +79,7 @@ else
             flows = await Ws.GetFlowsAsync();
             agents = await Ws.GetAgentsAsync();
             channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
+            if (!channels.Any(c => c.Id == channel)) channel = channels.FirstOrDefault()?.Id ?? 0; // quello scelto può non esserci più
             error = null;
         }
         catch (Exception ex) { error = ex.GetBaseException().Message; }
@@ -115,7 +116,6 @@ else
     void OpenStarter(FlowDto f)
     {
         (starting, deleting, input, notice, error) = (f.Id, 0, "", null, null);
-        if (channel == 0) channel = channels.FirstOrDefault()?.Id ?? 0;
     }
 
     RenderFragment Starter(FlowDto f) =>
