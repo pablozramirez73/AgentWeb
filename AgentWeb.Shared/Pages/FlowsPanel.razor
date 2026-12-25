@@ -7,7 +7,7 @@
 @if (loading) { <p class="muted">@T("common.loading")</p> }
 else if (editing)
 {
-    <FlowEditor @key="edited" Flow="edited" Agents="agents" OnSaved="Saved" OnCancel="() => editing = false" />
+    <FlowEditor @key="edited" Flow="edited" Agents="agents" OnSaved="Saved" OnCancel="CloseEditorAsync" />
 }
 else
 {
@@ -91,6 +91,13 @@ else
     {
         (edited, editing, starting, deleting) = (flow, true, 0, 0);
         notice = error = null;
+    }
+
+    // Si rilegge l'elenco: riaprendo un flusso che altri hanno modificato si parte dalla loro versione.
+    Task CloseEditorAsync()
+    {
+        editing = false;
+        return LoadAsync();
     }
 
     void Saved(FlowDto saved)

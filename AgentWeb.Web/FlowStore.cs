@@ -25,13 +25,20 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, WorkspaceStore ws, I
         var r = FlowRules.Normalize(request);
         if (FlowRules.Validate(r) is { Count: > 0 } errors) throw new ArgumentException(string.Join(" ", errors));
         await using var db = await dbf.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         SavedFlowEntity f;
-        if (id is { } existing) f = await EditableAsync(db, existing, user, isAdmin, ct);
+        if (id is { } existing)
+        {
+            f = await EditableAsync(db, existing, user, isAdmin, ct);
+            if (r.UpdatedAt is { } opened && opened != f.UpdatedAt) throw new ArgumentException(T("flow.err.changed"));
+        }
         else db.SavedFlows.Add(f = new SavedFlowEntity { CreatedBy = user });
         (f.Name, f.Description, f.Coordinator) = (r.Name, r.Description!, r.Coordinator);
         f.Phases = JsonSerializer.Serialize(r.Phases, Json);
-        f.UpdatedAt = DateTimeOffset.UtcNow;
+        var now = DateTimeOffset.UtcNow;
+        f.UpdatedAt = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMicrosecond)); // la precisione di Postgres: chi salva riceve la stessa data che si rilegge
         await SaveAsync(db, f.Id, ct);
+        await tx.CommitAsync(ct);
         log.LogInformation("Flusso {Flow} salvato ({Phases} fasi)", f.Id, r.Phases.Count);
         return ToDto(f, user, isAdmin);
     }
@@ -39,8 +46,10 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, WorkspaceStore ws, I
     public async Task DeleteAsync(int id, string user, bool isAdmin, CancellationToken ct = default)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         db.SavedFlows.Remove(await EditableAsync(db, id, user, isAdmin, ct));
         await SaveAsync(db, id, ct);
+        await tx.CommitAsync(ct);
         log.LogInformation("Flusso {Flow} eliminato", id);
     }
 
@@ -64,9 +73,10 @@ public sealed class FlowStore(IDbContextFactory<AppDb> dbf, WorkspaceStore ws, I
         catch (DbUpdateConcurrencyException) { throw new KeyNotFoundException(T("nf.flow", id)); }
     }
 
+    // FOR UPDATE (nella transazione di chi chiama): due modifiche insieme si mettono in fila e la seconda vede la prima.
     static async Task<SavedFlowEntity> EditableAsync(AppDb db, int id, string user, bool isAdmin, CancellationToken ct)
     {
-        var f = await db.SavedFlows.FirstOrDefaultAsync(x => x.Id == id, ct) ?? throw new KeyNotFoundException(T("nf.flow", id));
+        var f = (await db.SavedFlows.FromSql($"""SELECT * FROM "SavedFlows" WHERE "Id" = {id} FOR UPDATE""").ToListAsync(ct)).FirstOrDefault() ?? throw new KeyNotFoundException(T("nf.flow", id));
         return CanEdit(f, user, isAdmin) ? f : throw new UnauthorizedAccessException(T("flow.err.notYours"));
     }
 

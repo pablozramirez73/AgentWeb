@@ -363,6 +363,28 @@ public sealed class FlowApiTests
         Assert.Equal((1, 2, 2), (llm.PromptsSeen["m-alfa"].Count, Beta(), llm.PromptsSeen["m-gamma"].Count));
     }
 
+    // Due persone aprono lo stesso flusso: chi salva per ultimo non cancella in silenzio il lavoro dell'altro.
+    [Fact]
+    public async Task SavingOverANewerVersion_IsRefused()
+    {
+        await using var llm = await FakeLlm.StartAsync("ok");
+        using var app = await AppAsync(llm);
+        using var alice = await app.LoginAsync(Alice);
+        var opened = await ReadAsync<FlowDto>(await alice.PostAsJsonAsync("/api/workspace/flows", Release));
+        var url = $"/api/workspace/flows/{opened.Id}";
+        SaveFlowRequest From(FlowDto version, string name) => Release with { Name = name, UpdatedAt = version.UpdatedAt };
+
+        // Insieme, dalla stessa versione: ne passa una sola.
+        var both = await Task.WhenAll(alice.PutAsJsonAsync(url, From(opened, "Uno")), alice.PutAsJsonAsync(url, From(opened, "Due")));
+        Assert.Equal([HttpStatusCode.OK, HttpStatusCode.BadRequest], both.Select(r => r.StatusCode).Order());
+        var winner = await ReadAsync<FlowDto>(both.Single(r => r.IsSuccessStatusCode));
+        var listed = (await alice.GetFromJsonAsync<List<FlowDto>>("/api/workspace/flows"))!.Single();
+        Assert.Equal((winner.Name, winner.UpdatedAt), (listed.Name, listed.UpdatedAt));
+
+        // Riaperto sulla versione nuova, si salva.
+        Assert.Equal("Tre", (await ReadAsync<FlowDto>(await alice.PutAsJsonAsync(url, From(listed, "Tre")))).Name);
+    }
+
     // Un'altra richiesta elimina il flusso fra la lettura e la scrittura (qui un trigger che annulla la scrittura): 404, non 500.
     [Fact]
     public async Task AFlowThatDisappearsMeanwhile_IsNotFound()

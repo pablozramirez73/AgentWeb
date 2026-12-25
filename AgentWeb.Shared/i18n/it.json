@@ -1131,6 +1131,7 @@
   "flow.err.coordinatorInPhase": "Fase {0}: {1} coordina già il flusso, scegli un altro agente.",
   "flow.err.agentTwice": "Fase {0}: {1} compare due volte. Unisci le istruzioni o usa un'altra fase.",
   "flow.err.notInChannel": "Nel canale mancano questi agenti: {0}. Aggiungili dal canale o scegline un altro.",
+  "flow.err.changed": "Qualcuno ha salvato un'altra versione di questo flusso. Annulla e riaprilo per modificare quella nuova.",
   "flow.err.notYours": "Questo flusso lo può modificare solo chi l'ha creato o un admin.",
   "nf.flow": "Flusso {0} inesistente.",
   "agent.prompt.flowInput": "\n\nTesto di partenza del lavoro:\n{0}",

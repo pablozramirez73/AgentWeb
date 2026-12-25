@@ -10,7 +10,8 @@ public sealed record FlowStepDto(string Agent, string Instructions);
 public sealed record FlowDto(int Id, string Name, string Description, string Coordinator, List<List<FlowStepDto>> Phases, string CreatedBy,
     DateTimeOffset UpdatedAt, bool CanEdit);
 
-public sealed record SaveFlowRequest(string Name, string? Description, string Coordinator, List<List<FlowStepDto>> Phases);
+// UpdatedAt: la versione che si sta modificando; se intanto qualcuno ne ha salvata un'altra si rifiuta (null = nessun controllo).
+public sealed record SaveFlowRequest(string Name, string? Description, string Coordinator, List<List<FlowStepDto>> Phases, DateTimeOffset? UpdatedAt = null);
 
 // Input: il testo di partenza di questa esecuzione (diventa la descrizione del task).
 public sealed record RunFlowRequest(int ChannelId, string? Input);
@@ -23,7 +24,7 @@ public static class FlowRules
 
     // Spazi e "@" tolti, null sostituiti: la stessa forma per il controllo e per il salvataggio.
     public static SaveFlowRequest Normalize(SaveFlowRequest? r) => new((r?.Name ?? "").Trim(), (r?.Description ?? "").Trim(), Agent(r?.Coordinator),
-        [.. (r?.Phases ?? []).Select(p => (p ?? []).Select(s => new FlowStepDto(Agent(s?.Agent), (s?.Instructions ?? "").Trim())).ToList())]);
+        [.. (r?.Phases ?? []).Select(p => (p ?? []).Select(s => new FlowStepDto(Agent(s?.Agent), (s?.Instructions ?? "").Trim())).ToList())], r?.UpdatedAt);
 
     // Gli errori di un flusso già normalizzato, pronti da mostrare: gli stessi nell'editor e sul server.
     public static List<string> Validate(SaveFlowRequest r)

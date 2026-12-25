@@ -1131,6 +1131,7 @@
   "flow.err.coordinatorInPhase": "Phase {0}: {1} already coordinates the flow, choose another agent.",
   "flow.err.agentTwice": "Phase {0}: {1} appears twice. Merge the instructions or use another phase.",
   "flow.err.notInChannel": "These agents are not in the channel: {0}. Add them from the channel or choose another one.",
+  "flow.err.changed": "Someone saved another version of this flow. Cancel and reopen it to edit the new one.",
   "flow.err.notYours": "Only the flow's creator or an admin can change it.",
   "nf.flow": "Flow {0} does not exist.",
   "agent.prompt.flowInput": "\n\nStarting text of the work:\n{0}",

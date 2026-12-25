@@ -118,7 +118,7 @@
     {
         if (busy) return;
         var request = FlowRules.Normalize(new(name, description, coordinator,
-            [.. phases.Select(p => p.Steps.Select(s => new FlowStepDto(s.Agent, s.Instructions)).ToList())]));
+            [.. phases.Select(p => p.Steps.Select(s => new FlowStepDto(s.Agent, s.Instructions)).ToList())], Flow?.UpdatedAt));
         errors = FlowRules.Validate(request);
         if (errors.Count > 0) return;
         busy = true;
