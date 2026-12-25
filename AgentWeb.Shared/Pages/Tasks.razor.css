@@ -14,10 +14,10 @@
 .seg button:active { transform: scale(.95); }
 .seg button.on { background: var(--ink); color: var(--ink-contrast); box-shadow: 0 8px 18px -8px color-mix(in srgb, var(--ink) 75%, transparent); }
 .search, .sort, .dd > summary, .status-pick { display: inline-flex; align-items: center; gap: .4rem; border: 1px solid var(--border); border-radius: var(--pill); background: var(--surface); padding: .38rem .65rem; }
-.search:focus-within, .sort:focus-within { border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus); }
+.search:focus-within, .sort:focus-within { border-color: var(--ink); outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
 .search svg, .sort svg { width: 1rem; height: 1rem; stroke: var(--ink); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.search input { border: 0; outline: none; background: transparent; color: var(--text); width: 14rem; }
-.sort select, .status-pick select { border: 0; outline: none; background: transparent; color: var(--text); font-weight: 600; cursor: pointer; }
+.search input { border: 0; outline: 2px solid transparent; background: transparent; color: var(--text); width: 14rem; }
+.sort select, .status-pick select { border: 0; outline: 2px solid transparent; background: transparent; color: var(--text); font-weight: 600; cursor: pointer; }
 .clear { font-weight: 600; text-decoration: none; color: var(--text); }
 .new { font-weight: 600; }
 
@@ -37,10 +37,10 @@
 .sq { width: .7rem; height: .7rem; border-radius: var(--pill); flex: 0 0 auto; display: inline-block; }
 .st-Backlog { border: 1.5px solid var(--muted); }
 /* Pastelli vivaci: pesca = da fare, cielo = in corso, menta = fatto, lilla = chiuso, rosa acceso = fallito */
-.st-Todo { background: var(--peach); }
-.st-InProgress { background: var(--sky); }
-.st-Done { background: var(--mint); }
-.st-Closed { background: color-mix(in srgb, var(--muted) 55%, var(--surface)); }
+.st-Todo { background: var(--warning); }
+.st-InProgress { background: var(--info); }
+.st-Done { background: var(--success); }
+.st-Closed { background: var(--muted); }
 .st-Failed { background: var(--danger); }
 .status-pick.failed { border-color: var(--danger); }
 .status-pick { padding: .2rem .5rem; font-size: .85rem; }

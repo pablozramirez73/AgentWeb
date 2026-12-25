@@ -12,8 +12,8 @@
 
 .n-idle rect { fill: var(--surface); }
 .n-idle text { fill: var(--muted); }
-.n-skipped rect { fill: var(--surface); stroke-dasharray: 2 4; opacity: .55; }
-.n-skipped text { fill: var(--muted); opacity: .7; }
+.n-skipped rect { fill: var(--surface); stroke-dasharray: 2 4; }
+.n-skipped text { fill: var(--muted); }
 .n-done rect { fill: var(--mint); stroke: var(--mint); }
 .n-done text, .n-running text { fill: var(--on-pastel); }
 .n-running rect { fill: var(--sky); stroke: var(--sky); animation: wf-pulse 1.6s ease-in-out infinite; }
