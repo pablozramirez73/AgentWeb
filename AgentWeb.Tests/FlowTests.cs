@@ -322,7 +322,7 @@ public sealed class FlowApiTests
         for (var i = 0; i < 300 && llm.PromptsSeen[asks].Count == before; i++) await Task.Delay(100);
 
         var again = llm.PromptsSeen[asks].ElementAt(before);
-        Assert.Contains("Markdown", again);
+        Assert.Contains("«PDF o Markdown?» → Markdown", again); // la risposta, non solo la domanda
         Assert.Contains("[Gamma] rivedi tutto\ncontributo", again); // i risultati delle fasi ci sono ancora
         Assert.Equal((1, 1, 1), (llm.PromptsSeen["m-alfa"].Count, llm.PromptsSeen["m-beta"].Count, llm.PromptsSeen["m-gamma"].Count));
 
@@ -444,9 +444,15 @@ public sealed class FlowApiTests
             var panel = typeof(Orchestrations).GetField("flowsPanel", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
             var chosen = typeof(FlowsPanel).GetField("channel", BindingFlags.Instance | BindingFlags.NonPublic)!;
             Assert.Equal(1, chosen.GetValue(panel));
+            await page.OpenAsync("start");
+            Assert.Equal((1, 1), (Chosen("jobChannel"), Chosen("auditChannel")));
             server.Channels = [new(2, "nuovo")];
             await page.OpenAsync("flows");
             Assert.Equal(2, chosen.GetValue(panel));
+            await page.OpenAsync("start");
+            Assert.Equal((2, 2), (Chosen("jobChannel"), Chosen("auditChannel")));
+
+            int Chosen(string field) => (int)typeof(Orchestrations).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
         });
     }
 
