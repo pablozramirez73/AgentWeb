@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Pages;
@@ -452,6 +453,18 @@ public sealed class FlowApiTests
             await page.OpenAsync("start");
             Assert.Equal((2, 2), (Chosen("jobChannel"), Chosen("auditChannel")));
 
+            // Mentre una richiesta è in corso non si annulla né si apre altro: il flusso partirebbe comunque.
+            await page.OpenAsync("flows");
+            foreach (var (starting, deleting, buttons) in new[] { (0, 0, 4), (1, 0, 3), (0, 1, 4) })
+            {
+                Set("starting", starting); Set("deleting", deleting); Set("busy", true);
+                await ((FlowsPanel)panel).LoadAsync();
+                var shown = Regex.Matches(Html()[Html().IndexOf("flows-bar", StringComparison.Ordinal)..], "<button[^>]*>");
+                Assert.Equal(buttons, shown.Count);
+                Assert.All(shown, b => Assert.Contains(" disabled", b.Value));
+            }
+
+            void Set(string field, object value) => typeof(FlowsPanel).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(panel, value);
             int Chosen(string field) => (int)typeof(Orchestrations).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(page)!;
         });
     }
