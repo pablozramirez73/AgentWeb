@@ -1,0 +1,147 @@
+@* La scheda Flussi di Orchestrazioni: elenco dei flussi salvati, editor, avvio in un canale. *@
+@inject IWorkspaceClient Ws
+
+@if (error is not null) { <div class="alert alert-danger py-2" role="alert">@error</div> }
+@if (notice is not null) { <div class="alert alert-success py-2" role="status">@notice</div> }
+
+@if (loading) { <p class="muted">@T("common.loading")</p> }
+else if (editing)
+{
+    <FlowEditor @key="edited" Flow="edited" Agents="agents" OnSaved="Saved" OnCancel="() => editing = false" />
+}
+else
+{
+    <div class="flows-bar"><button class="btn btn-primary btn-sm" @onclick="() => Edit(null)">+ @T("flow.new")</button></div>
+    @if (flows.Count == 0 && error is null)
+    {
+        <div class="flows-empty"><p>@T("flow.none")</p><p class="muted">@T("flow.none.help")</p></div>
+    }
+    <div class="flows">
+        @foreach (var f in flows)
+        {
+            <article class="flow" @key="f.Id">
+                <h3>@f.Name</h3>
+                @if (f.Description.Length > 0) { <p class="muted">@f.Description</p> }
+                <ol class="flow-summary">
+                    @for (var i = 0; i < f.Phases.Count; i++)
+                    {
+                        <li><span class="muted">@T("orch.stage", i + 1)</span> @string.Join(" + ", f.Phases[i].Select(s => s.Agent))</li>
+                    }
+                    <li><span class="muted">@T("orch.phase.compose")</span> @f.Coordinator</li>
+                </ol>
+                <details class="flow-graph"><summary>@T("orch.graph.show")</summary><WorkflowGraphView Graph="FlowPreview.Of(f)" States="[]" /></details>
+                @if (starting == f.Id) { @Starter(f) }
+                else
+                {
+                    <div class="flow-actions">
+                        @if (f.CanEdit)
+                        {
+                            @if (deleting == f.Id)
+                            {
+                                <button class="btn btn-outline-danger btn-sm" disabled="@busy" @onclick="() => DeleteAsync(f)">@T("flow.delete.confirm")</button>
+                                <button class="btn btn-outline-secondary btn-sm" @onclick="() => deleting = 0">@T("common.cancel")</button>
+                            }
+                            else
+                            {
+                                <button class="btn btn-outline-secondary btn-sm" @onclick="() => deleting = f.Id">@T("flow.delete")</button>
+                                <button class="btn btn-outline-secondary btn-sm" @onclick="() => Edit(f)">@T("flow.modify")</button>
+                            }
+                        }
+                        <button class="btn btn-primary btn-sm" @onclick="() => OpenStarter(f)">@T("flow.run")</button>
+                    </div>
+                }
+                <p class="mono muted">@f.CreatedBy.Split('@')[0] · @f.UpdatedAt.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</p>
+            </article>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public EventCallback<string> OnStarted { get; set; } // il messaggio da mostrare: chi ospita passa ai workflow
+
+    bool loading = true, editing, busy;
+    string? error, notice;
+    List<FlowDto> flows = [];
+    List<string> agents = [];
+    List<ChannelDto> channels = [];
+    FlowDto? edited;
+    int starting, deleting; // id del flusso in avvio e di quello di cui si chiede conferma (0 = nessuno)
+    int channel;
+    string input = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            flows = await Ws.GetFlowsAsync();
+            agents = await Ws.GetAgentsAsync();
+            channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        loading = false;
+    }
+
+    void Edit(FlowDto? flow)
+    {
+        (edited, editing, starting, deleting) = (flow, true, 0, 0);
+        notice = error = null;
+    }
+
+    void Saved(FlowDto saved)
+    {
+        editing = false;
+        notice = T("flow.saved", saved.Name);
+        flows = [.. flows.Where(f => f.Id != saved.Id).Append(saved).OrderBy(f => f.Name, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
+    async Task DeleteAsync(FlowDto f)
+    {
+        (busy, notice, error) = (true, null, null);
+        try
+        {
+            await Ws.DeleteFlowAsync(f.Id);
+            flows.Remove(f);
+            notice = T("flow.deleted", f.Name);
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { (busy, deleting) = (false, 0); }
+    }
+
+    void OpenStarter(FlowDto f)
+    {
+        (starting, deleting, input, notice, error) = (f.Id, 0, "", null, null);
+        if (channel == 0) channel = channels.FirstOrDefault()?.Id ?? 0;
+    }
+
+    RenderFragment Starter(FlowDto f) =>
+        @<form class="flow-start" @onsubmit="() => StartAsync(f)" @onsubmit:preventDefault>
+            @if (channels.Count == 0) { <p class="muted">@T("orch.noChannels")</p> }
+            else
+            {
+                <label class="form-label" for="flow-channel">@T("audit.channel")</label>
+                <select id="flow-channel" class="form-select" @bind="channel">
+                    @foreach (var c in channels) { <option value="@c.Id">#@c.Name</option> }
+                </select>
+                <label class="form-label" for="flow-input">@T("flow.input")</label>
+                <textarea id="flow-input" class="form-control" rows="4" maxlength="@FlowRules.MaxInput" placeholder="@T("flow.input.placeholder")" @bind="input"></textarea>
+            }
+            <div class="flow-actions">
+                <button type="button" class="btn btn-outline-secondary btn-sm" @onclick="() => starting = 0">@T("common.cancel")</button>
+                <button type="submit" class="btn btn-primary btn-sm" disabled="@(busy || channel == 0)">@T("flow.run")</button>
+            </div>
+        </form>;
+
+    async Task StartAsync(FlowDto f)
+    {
+        if (busy) return;
+        (busy, error) = (true, null);
+        try
+        {
+            var task = await Ws.RunFlowAsync(f.Id, new(channel, input.Trim()));
+            starting = 0;
+            await OnStarted.InvokeAsync(T("flow.started", f.Name, task.Id, f.Coordinator));
+        }
+        catch (Exception ex) { error = ex.GetBaseException().Message; }
+        finally { busy = false; }
+    }
+}

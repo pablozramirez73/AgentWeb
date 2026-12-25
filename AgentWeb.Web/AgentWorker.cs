@@ -283,11 +283,12 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     // Sotto-compito del workflow di un task (TaskWorkflow): come una chiamata ask_agent di self (domanda e risposta nel canale),
     // ma fuori da un giro del modello, quindi senza una sessione di chi coordina da mettere in pausa. Se il delegato vuole
     // uno strumento da approvare la risposta lo dice, e chi coordina può chiederlo di nuovo con ask_agent nella composizione.
-    public async Task<string> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct) =>
-        await DelegateAsync(store.Get(), self, target, question, call, await ws.ChannelAgentNamesAsync(call.ChannelId), new PendingDelegation(), ct);
+    // context: altro materiale per il delegato (es. i risultati delle fasi prima di un flusso), che non si ripete nel canale.
+    public async Task<string> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct, string context = "") =>
+        await DelegateAsync(store.Get(), self, target, question, call, await ws.ChannelAgentNamesAsync(call.ChannelId), new PendingDelegation(), ct, context);
 
     async Task<string> DelegateAsync(AgentSettings s, string self, string target, string question, AgentCall call, List<string> team,
-        PendingDelegation pause, CancellationToken ct)
+        PendingDelegation pause, CancellationToken ct, string context = "")
     {
         var name = team.FirstOrDefault(n => n.Equals(target.TrimStart('@'), StringComparison.OrdinalIgnoreCase));
         if (name is null) return T("agent.notInChannel", target, Directory(s, self, team));
@@ -299,7 +300,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         await ws.PostAsync(call.ChannelId, self, AuthorKind.Agent, T("agent.asks", name, question), WorkspaceStore.NoMentions);
         try
         {
-            var prompt = T("agent.prompt.delegate", name, self, question, await ws.TranscriptAsync(call.ChannelId));
+            var prompt = T("agent.prompt.delegate", name, self, question + context, await ws.TranscriptAsync(call.ChannelId));
             var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1, token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }), ct);
             if (answer.Length == 0) answer = T("agent.noAnswer");
             await ws.PostAsync(call.ChannelId, name, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
@@ -545,8 +546,15 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
     }
 
-    static string Subtasks(IReadOnlyList<SubtaskResult> results) => results.Count == 0 ? ""
-        : T("agent.prompt.taskSubtasks", string.Join("\n\n", results.Select(r => $"[{r.Subtask!.Agent}] {r.Subtask.Question}\n{r.Answer}")));
+    static string Subtasks(IReadOnlyList<SubtaskResult> results) => results.Count == 0 ? "" : T("agent.prompt.taskSubtasks", Answers(results));
+
+    static string Answers(IReadOnlyList<SubtaskResult> results) =>
+        string.Join("\n\n", results.Select(r => $"[{r.Subtask!.Agent}] {r.Subtask.Question}\n{r.Answer}"));
+
+    // Cosa riceve ogni passo di un flusso oltre alle sue istruzioni: il testo di partenza e i risultati delle fasi precedenti.
+    static string FlowContext(TaskDto task, IReadOnlyList<SubtaskResult> earlier) =>
+        (task.Description.Length == 0 ? "" : T("agent.prompt.flowInput", task.Description))
+        + (earlier.Count == 0 ? "" : T("agent.prompt.flowEarlier", Answers(earlier)));
 
     async Task RunTaskAsync(AgentJob job, int taskId, AgentStops.Scope stop, CancellationToken ct)
     {
@@ -590,20 +598,23 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 var answers = await ws.CardAnswersForTaskAsync(taskId);
                 var context = (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers));
                 startedAt = DateTimeOffset.UtcNow;
-                runs.Started(taskId, job.ChannelId, task.Title, job.Agent);
+                // Task nato da un flusso: i passi sono quelli del flusso, fase per fase, non scelti dal modello.
+                var flow = await ws.FlowPlanAsync(taskId, ct);
+                List<int>? stages = flow?.CountBy(s => s.Stage).OrderBy(g => g.Key).Select(g => g.Value).ToList();
+                runs.Started(taskId, job.ChannelId, task.Title, job.Agent, flow, stages is null ? null : WorkflowGraph.ForStages(stages));
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
                 // Tutto il workflow sta nel tempo massimo dell'agente che coordina (AgentLimits).
                 Task<TaskWorkflowResult> RunWorkflowAsync() => limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
                     PlanAsync: async token =>
                     {
-                        var plan = await PlanAsync(job, task, context, token);
+                        var plan = flow ?? await PlanAsync(job, task, context, token);
                         runs.Planned(taskId, plan);
                         return plan;
                     },
                     ConsultAsync: async (subtask, token) =>
                     {
                         runs.SubtaskStarted(taskId, subtask);
-                        var answer = await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token);
+                        var answer = await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token, flow is null ? "" : FlowContext(task, subtask.Earlier));
                         runs.SubtaskDone(taskId, subtask, answer);
                         return answer;
                     },
@@ -627,7 +638,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                         runs.Resuming(taskId);
                         stream.Reset();
                         return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
-                    }), work), ct);
+                    },
+                    Stages: stages), work), ct);
                 var outcome = await RunWorkflowAsync();
                 while (outcome.Waiting)
                 {

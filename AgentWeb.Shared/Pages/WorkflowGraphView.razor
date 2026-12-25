@@ -95,6 +95,8 @@
     {
         if (id.StartsWith(WorkflowNodeStates.SubtaskPrefix, StringComparison.Ordinal) && int.TryParse(id.AsSpan(WorkflowNodeStates.SubtaskPrefix.Length), out var slot))
             return T("orch.node.subtask", slot + 1);
+        if (id.StartsWith(WorkflowNodeStates.GatherPrefix, StringComparison.Ordinal) && int.TryParse(id.AsSpan(WorkflowNodeStates.GatherPrefix.Length), out var stage))
+            return T("orch.node.gatherStage", stage + 1);
         return id switch
         {
             "plan" or "gather" or "compose" or "approval" or "resume" => T("orch.node." + id),

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -811,7 +812,16 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return (await db.Tasks.Where(t => t.ChannelId == channelId).OrderBy(t => t.Id).ToListAsync()).Select(ToDto).ToList();
     }
 
-    public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest req, string user)
+    // I passi del flusso da cui nasce il task (FlowStore.RunAsync), null per ogni altro task.
+    public async Task<IReadOnlyList<Subtask>?> FlowPlanAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var plan = await db.Tasks.Where(t => t.Id == taskId).Select(t => t.FlowPlan).FirstOrDefaultAsync(ct);
+        return plan is null ? null : JsonSerializer.Deserialize<List<Subtask>>(plan);
+    }
+
+    // flow: i passi di un flusso riutilizzabile, che diventano il piano fisso del task.
+    public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest req, string user, IReadOnlyList<Subtask>? flow = null)
     {
         var title = Required(req.Title, 200, "field.title");
         var description = (req.Description ?? "").Trim();
@@ -832,6 +842,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         {
             ChannelId = channelId, Title = title, Description = description, Assignee = assignee, AssigneeIsAgent = isAgent, Agent = isAgent ? assignee : null,
             Status = WorkStatus.Todo, CreatedBy = user, UpdatedAt = DateTimeOffset.UtcNow,
+            FlowPlan = flow is null ? null : JsonSerializer.Serialize(flow),
         };
         db.Tasks.Add(t);
         await db.SaveChangesAsync();

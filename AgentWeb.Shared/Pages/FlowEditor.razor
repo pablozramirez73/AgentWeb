@@ -1,0 +1,129 @@
+@* Editor di un flusso riutilizzabile: nome, chi coordina e le fasi in sequenza, ognuna con uno o più agenti in parallelo.
+   L'anteprima è il grafo che ne esce. Gli errori sono quelli di FlowRules, gli stessi del server. *@
+@inject IWorkspaceClient Ws
+
+<form class="flow-editor" @onsubmit="SaveAsync" @onsubmit:preventDefault>
+    <h3>@T(Flow is null ? "flow.new" : "flow.edit")</h3>
+    <p class="muted small mb-0">@T("flow.shared")</p>
+    <div class="flow-fields">
+        <div>
+            <label class="form-label" for="flow-name">@T("flow.name")</label>
+            <input id="flow-name" class="form-control" maxlength="@FlowRules.MaxName" placeholder="@T("flow.name.placeholder")" @bind="name" />
+        </div>
+        <div>
+            <label class="form-label" for="flow-coordinator">@T("orch.job.agent")</label>
+            <select id="flow-coordinator" class="form-select" @bind="coordinator">@AgentOptions(coordinator)</select>
+            <p class="muted small mb-0">@T("flow.coordinator.help")</p>
+        </div>
+        <div class="wide">
+            <label class="form-label" for="flow-description">@T("field.description")</label>
+            <input id="flow-description" class="form-control" maxlength="@FlowRules.MaxDescription" placeholder="@T("flow.description.placeholder")" @bind="description" />
+        </div>
+    </div>
+
+    <div class="flow-body">
+        <ol class="flow-phases">
+            @for (var p = 0; p < phases.Count; p++)
+            {
+                var phase = phases[p];
+                var n = p + 1;
+                <li class="flow-phase" @key="phase">
+                    <header>
+                        <strong>@T("orch.stage", n)</strong>
+                        <button type="button" class="btn btn-icon ms-auto" title="@T("flow.moveUp", n)" aria-label="@T("flow.moveUp", n)" disabled="@(n == 1)" @onclick="() => Move(phase, -1)">↑</button>
+                        <button type="button" class="btn btn-icon" title="@T("flow.moveDown", n)" aria-label="@T("flow.moveDown", n)" disabled="@(n == phases.Count)" @onclick="() => Move(phase, 1)">↓</button>
+                        <button type="button" class="btn btn-icon" title="@T("flow.removePhase", n)" aria-label="@T("flow.removePhase", n)" disabled="@(phases.Count == 1)" @onclick="() => phases.Remove(phase)">×</button>
+                    </header>
+                    <div class="flow-steps">
+                        @foreach (var step in phase.Steps)
+                        {
+                            <div class="flow-step" @key="step">
+                                <div class="flow-step-agent">
+                                    <select class="form-select" aria-label="@T("field.agent")" @bind="step.Agent">@AgentOptions(step.Agent)</select>
+                                    @if (phase.Steps.Count > 1)
+                                    {
+                                        <button type="button" class="btn btn-icon" title="@T("flow.removeStep", n)" aria-label="@T("flow.removeStep", n)" @onclick="() => phase.Steps.Remove(step)">×</button>
+                                    }
+                                </div>
+                                <textarea class="form-control" rows="3" maxlength="@FlowRules.MaxInstructions" aria-label="@T("flow.instructions")"
+                                          placeholder="@T("flow.instructions.placeholder")" @bind="step.Instructions"></textarea>
+                            </div>
+                        }
+                    </div>
+                    @if (phase.Steps.Count < FlowRules.MaxParallel)
+                    {
+                        <button type="button" class="btn btn-outline-secondary btn-sm align-self-start" @onclick="() => phase.Steps.Add(new())">+ @T("flow.addAgent")</button>
+                    }
+                </li>
+            }
+        </ol>
+        <aside class="flow-preview" aria-label="@T("flow.preview")">
+            <span class="muted small">@T("flow.preview")</span>
+            <WorkflowGraphView Graph="FlowPreview.Of(coordinator, [.. phases.Select(p => p.Steps.Select(s => s.Agent).ToList())])" States="[]" />
+        </aside>
+    </div>
+    @if (phases.Count < FlowRules.MaxPhases)
+    {
+        <button type="button" class="btn btn-outline-secondary btn-sm align-self-start" @onclick="() => phases.Add(new())">+ @T("flow.addPhase")</button>
+    }
+
+    @if (errors.Count > 0)
+    {
+        <div class="alert alert-danger py-2 mb-0" role="alert">@foreach (var e in errors) { <div>@e</div> }</div>
+    }
+    <div class="flow-foot">
+        <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@busy" @onclick="OnCancel">@T("common.cancel")</button>
+        <button type="submit" class="btn btn-primary btn-sm" disabled="@busy">@T("common.save")</button>
+    </div>
+</form>
+
+@code {
+    [Parameter] public FlowDto? Flow { get; set; } // null = nuovo
+    [Parameter, EditorRequired] public List<string> Agents { get; set; } = [];
+    [Parameter] public EventCallback<FlowDto> OnSaved { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    sealed class Step { public string Agent = "", Instructions = ""; }
+    sealed class Phase { public List<Step> Steps = [new()]; }
+
+    string name = "", description = "", coordinator = "";
+    List<Phase> phases = [new()];
+    List<string> errors = [];
+    bool busy;
+
+    // Una volta sola: chi ospita l'editor ne crea uno nuovo (@key) per ogni flusso aperto.
+    protected override void OnInitialized()
+    {
+        if (Flow is not { } f) return;
+        (name, description, coordinator) = (f.Name, f.Description, f.Coordinator);
+        phases = [.. f.Phases.Select(p => new Phase { Steps = [.. p.Select(s => new Step { Agent = s.Agent, Instructions = s.Instructions })] })];
+    }
+
+    // Un agente salvato nel flusso ma non più disponibile resta visibile, invece di sparire dalla scelta.
+    RenderFragment AgentOptions(string current) => __builder =>
+    {
+        <option value="">@T("flow.chooseAgent")</option>
+        if (current.Length > 0 && !Agents.Contains(current)) { <option value="@current">@T("flow.agentGone", current)</option> }
+        foreach (var a in Agents) { <option value="@a">@a</option> }
+    };
+
+    void Move(Phase phase, int by)
+    {
+        var i = phases.IndexOf(phase);
+        if (i + by < 0 || i + by >= phases.Count) return;
+        (phases[i], phases[i + by]) = (phases[i + by], phases[i]);
+    }
+
+    async Task SaveAsync()
+    {
+        if (busy) return;
+        var request = FlowRules.Normalize(new(name, description, coordinator,
+            [.. phases.Select(p => p.Steps.Select(s => new FlowStepDto(s.Agent, s.Instructions)).ToList())]));
+        errors = FlowRules.Validate(request);
+        if (errors.Count > 0) return;
+        busy = true;
+        try { await OnSaved.InvokeAsync(await Ws.SaveFlowAsync(Flow?.Id, request)); }
+        catch (Exception ex) { errors = [ex.GetBaseException().Message]; }
+        finally { busy = false; }
+    }
+}

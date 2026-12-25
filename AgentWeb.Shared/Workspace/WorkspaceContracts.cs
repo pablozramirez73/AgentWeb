@@ -156,6 +156,10 @@ public interface IWorkspaceClient
     Task<WorkflowGraphDto?> GetWorkflowGraphAsync(); // struttura (nodi e archi) del workflow MAF dei task, uguale per tutti; null = server più vecchio, senza grafo
     Task<List<DebateRunDto>> GetDebatesAsync(); // dibattiti in corso e recenti avviati da chi guarda
     Task<AuditRunDto> StartAuditAsync(StartAuditRequest request); // crea se mancano i revisori e avvia l'audit come task
+    Task<List<FlowDto>> GetFlowsAsync(); // flussi riutilizzabili, di tutti
+    Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow); // id null = nuovo; ArgumentException con gli errori se non è valido
+    Task DeleteFlowAsync(int id);
+    Task<TaskDto> RunFlowAsync(int id, RunFlowRequest request); // il task, affidato a chi coordina
     Task<StatsDto> GetStatsAsync(int days); // token, errori e lavori degli ultimi giorni, solo nei canali visibili
     Task<AgentLogDto> GetAgentLogAsync(string agent, int days); // lavori e messaggi di un agente, solo nei canali visibili
     Task<List<FeedItemDto>> GetFeedAsync(); // inbox della pagina Attività, più recenti per primi

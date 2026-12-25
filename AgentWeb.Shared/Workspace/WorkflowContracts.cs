@@ -6,10 +6,11 @@ namespace AgentWeb.Shared.Workspace;
 // AfterApproval: ripartito dalla risposta a una card di approvazione (gira l'esecutore "resume" dopo il RequestPort).
 public sealed record WorkflowRunDto(int TaskId, int ChannelId, string Title, string Coordinator, DateTimeOffset StartedAt,
     DateTimeOffset? FinishedAt, string Phase, string Status, bool Resumed, List<WorkflowSubtaskDto> Subtasks, string? Error = null, string ChannelName = "",
-    bool AfterApproval = false);
+    bool AfterApproval = false, WorkflowGraphDto? Graph = null); // Graph: solo per i flussi, che hanno un grafo loro; null = quello di ogni task
 
 // Un sotto-compito affidato a un agente del canale. Answer: l'inizio della risposta (la risposta intera è nel canale).
-public sealed record WorkflowSubtaskDto(string Agent, string Question, bool Done, string? Answer = null);
+// Stage: la fase del flusso (da 0); senza flusso è sempre 0.
+public sealed record WorkflowSubtaskDto(string Agent, string Question, bool Done, string? Answer = null, int Stage = 0);
 
 public static class WorkflowPhases
 {
@@ -33,16 +34,23 @@ public static class WorkflowGraphKinds
 
 // Lo stato di ogni nodo del grafo del workflow di un task, ricavato da fasi e sotto-compiti di WorkflowRunDto.
 // Gli id sono quelli di TaskWorkflow (AgentWeb.Web): "plan", "subtask-{n}", "gather", "compose", "approval", "resume".
+// In un flusso con più fasi "subtask-{n}" conta attraverso le fasi e ogni fase dopo la prima ha la sua raccolta, "gather-{fase}".
 public static class WorkflowNodeStates
 {
     public const string Idle = "idle", Running = "running", Done = "done", Waiting = "waiting", Skipped = "skipped", Halted = "halted";
-    public const string SubtaskPrefix = "subtask-";
+    public const string SubtaskPrefix = "subtask-", GatherPrefix = "gather-";
     public const string DebateHost = "GroupChatHost"; // l'esecutore di MAF che dà la parola nel group chat del dibattito
 
     static readonly string[] Order = [WorkflowPhases.Plan, WorkflowPhases.Subtasks, WorkflowPhases.Compose, WorkflowPhases.Done];
 
     public static Dictionary<string, string> For(WorkflowRunDto run, WorkflowGraphDto graph) =>
         graph.Nodes.ToDictionary(n => n.Id, n => Of(run, n.Id));
+
+    // La fase del flusso a cui si è arrivati: la prima con un passo non concluso (le fasi dopo non sono ancora partite).
+    static int CurrentStage(WorkflowRunDto r) => r.Subtasks.Where(s => !s.Done).Select(s => s.Stage).DefaultIfEmpty(int.MaxValue).Min();
+
+    // Un passo di una fase che non è ancora partita.
+    public static bool NotStarted(WorkflowRunDto r, WorkflowSubtaskDto s) => !s.Done && s.Stage > CurrentStage(r);
 
     public static string Of(WorkflowRunDto r, string node)
     {
@@ -58,14 +66,24 @@ public static class WorkflowNodeStates
 
         if (node.StartsWith(SubtaskPrefix, StringComparison.Ordinal) && int.TryParse(node.AsSpan(SubtaskPrefix.Length), out var slot))
         {
-            if (slot < r.Subtasks.Count) return r.Subtasks[slot].Done ? Done : r.Phase == WorkflowPhases.Subtasks ? Current() : Done;
+            if (slot < r.Subtasks.Count)
+            {
+                var s = r.Subtasks[slot];
+                if (s.Done) return Done;
+                if (at <= 0 && r.Graph is not null || NotStarted(r, s)) return Idle; // flusso: i passi si conoscono prima che partano
+                return r.Phase == WorkflowPhases.Subtasks ? Current() : Done;
+            }
             // Slot senza lavoro: dopo il piano non riceve nulla. In un workflow ripreso non si sa cosa è girato prima.
             return at <= 0 || r.Resumed || r.AfterApproval ? Idle : Skipped;
         }
+        // Raccolta di una fase intermedia: fatta quando si è passati alla fase dopo.
+        bool Passed(int stage) => at >= 2 || r.Subtasks.Any(s => s.Stage > stage) && CurrentStage(r) > stage;
+        if (node.StartsWith(GatherPrefix, StringComparison.Ordinal) && int.TryParse(node.AsSpan(GatherPrefix.Length), out var gathered))
+            return Passed(gathered) ? Done : Idle;
         return node switch
         {
             "plan" => Phase(WorkflowPhases.Plan),
-            "gather" => at >= 2 ? Done : Idle,
+            "gather" => Passed(0) ? Done : Idle,
             "compose" => r.AfterApproval ? Done : Phase(WorkflowPhases.Compose),
             "approval" => r.Status == WorkflowPhases.Waiting ? Waiting : r.AfterApproval ? Done : Idle,
             "resume" => !r.AfterApproval ? Idle : r.Status == WorkflowPhases.Waiting ? Done : Phase(WorkflowPhases.Compose),

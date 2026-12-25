@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261130080744_DaemonSecrets";
+    public override string LastMigrationId => "20261225010224_SavedFlows";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -675,14 +675,14 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
                 b.HasIndex("ChannelId", "Id");
 
-                var rootsIndex = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
-                    .HasFilter("\"ParentId\" IS NULL");
-
-                NpgsqlIndexBuilderExtensions.IncludeProperties(rootsIndex, new[] { "Author", "Kind" });
-
                 b.HasIndex("ChannelId", "Author", "ClientId")
                     .IsUnique()
                     .HasFilter("\"ClientId\" IS NOT NULL");
+
+                var index0 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
+                    .HasFilter("\"ParentId\" IS NULL");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "Author", "Kind" });
 
                 b.ToTable("Messages");
             });
@@ -775,6 +775,46 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.ToTable("ReadCursors");
             });
 
+        modelBuilder.Entity("AgentWeb.Web.SavedFlowEntity", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("integer");
+
+                NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(id);
+
+                b.Property<string>("Coordinator")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("CreatedBy")
+                    .IsRequired()
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<string>("Description")
+                    .IsRequired()
+                    .HasMaxLength(500)
+                    .HasColumnType("character varying(500)");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<string>("Phases")
+                    .IsRequired()
+                    .HasColumnType("jsonb");
+
+                b.Property<DateTimeOffset>("UpdatedAt")
+                    .HasColumnType("timestamp with time zone");
+
+                b.HasKey("Id");
+
+                b.ToTable("SavedFlows");
+            });
+
         modelBuilder.Entity("AgentWeb.Web.TaskEntity", b =>
             {
                 var id = b.Property<int>("Id")
@@ -802,6 +842,9 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.Property<string>("Description")
                     .IsRequired()
                     .HasColumnType("text");
+
+                b.Property<string>("FlowPlan")
+                    .HasColumnType("jsonb");
 
                 b.Property<long?>("MessageId")
                     .HasColumnType("bigint");

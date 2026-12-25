@@ -20,6 +20,7 @@ public sealed class WorkflowRuns(TimeProvider time)
         public string Phase = WorkflowPhases.Plan, Status = WorkflowPhases.Running;
         public bool Resumed, AfterApproval;
         public string? Error;
+        public WorkflowGraphDto? Graph; // solo per i flussi
         public readonly List<WorkflowSubtaskDto> Subtasks = [];
     }
 
@@ -27,14 +28,16 @@ public sealed class WorkflowRuns(TimeProvider time)
     readonly Dictionary<int, Entry> running = [];
     readonly LinkedList<Entry> finished = new();
 
-    public void Started(int taskId, int channelId, string title, string coordinator)
+    // flow: i passi di un flusso, noti già prima del piano (anche quando riprende da un checkpoint), con il suo grafo.
+    public void Started(int taskId, int channelId, string title, string coordinator, IReadOnlyList<Subtask>? flow = null, WorkflowGraphDto? graph = null)
     {
         lock (gate)
         {
             // Ripreso dopo una card di approvazione: la voce conclusa ("in attesa") lascia il posto a quella nuova.
             for (var n = finished.First; n is not null; n = n.Next)
                 if (n.Value.TaskId == taskId) { finished.Remove(n); break; }
-            running[taskId] = new(taskId, channelId, title, coordinator, time.GetUtcNow());
+            var entry = running[taskId] = new(taskId, channelId, title, coordinator, time.GetUtcNow()) { Graph = graph };
+            entry.Subtasks.AddRange((flow ?? []).Select(ToDto));
         }
     }
 
@@ -43,7 +46,7 @@ public sealed class WorkflowRuns(TimeProvider time)
     {
         e.Phase = subtasks.Count > 0 ? WorkflowPhases.Subtasks : WorkflowPhases.Compose;
         e.Subtasks.Clear();
-        e.Subtasks.AddRange(subtasks.Select(s => new WorkflowSubtaskDto(s.Agent, s.Question, false)));
+        e.Subtasks.AddRange(subtasks.Select(ToDto));
     });
 
     // Un sotto-compito che parte senza un piano visto qui è un workflow ripreso da un checkpoint.
@@ -51,14 +54,15 @@ public sealed class WorkflowRuns(TimeProvider time)
     {
         if (e.Phase == WorkflowPhases.Plan) e.Resumed = true;
         e.Phase = WorkflowPhases.Subtasks;
-        if (Find(e, subtask) < 0) e.Subtasks.Add(new(subtask.Agent, subtask.Question, false));
+        CompleteBefore(e, subtask.Stage);
+        if (Find(e, subtask) < 0) e.Subtasks.Add(ToDto(subtask));
     });
 
     public void SubtaskDone(int taskId, Subtask subtask, string answer) => Update(taskId, e =>
     {
         var preview = answer.Length <= AnswerPreview ? answer : answer[..AnswerPreview] + "…";
         var i = Find(e, subtask);
-        if (i < 0) e.Subtasks.Add(new(subtask.Agent, subtask.Question, true, preview));
+        if (i < 0) e.Subtasks.Add(ToDto(subtask) with { Done = true, Answer = preview });
         else e.Subtasks[i] = e.Subtasks[i] with { Done = true, Answer = preview };
     });
 
@@ -66,6 +70,7 @@ public sealed class WorkflowRuns(TimeProvider time)
     {
         if (e.Phase == WorkflowPhases.Plan) e.Resumed = true;
         e.Phase = WorkflowPhases.Compose;
+        CompleteBefore(e, int.MaxValue);
     });
 
     // La risposta a una card di approvazione fa ripartire il workflow dal RequestPort: gira l'esecutore "resume".
@@ -73,6 +78,7 @@ public sealed class WorkflowRuns(TimeProvider time)
     {
         e.Phase = WorkflowPhases.Compose;
         e.AfterApproval = true;
+        CompleteBefore(e, int.MaxValue);
     });
 
     // status: WorkflowPhases.Succeeded, Waiting (card di approvazione aperta), Failed o Stopped.
@@ -104,9 +110,18 @@ public sealed class WorkflowRuns(TimeProvider time)
         lock (gate) if (running.TryGetValue(taskId, out var e)) change(e);
     }
 
+    // Una fase parte solo quando le precedenti sono concluse: in un flusso ripreso da un checkpoint i loro passi sono già fatti.
+    static void CompleteBefore(Entry e, int stage)
+    {
+        for (var i = 0; i < e.Subtasks.Count; i++)
+            if (e.Subtasks[i].Stage < stage && !e.Subtasks[i].Done) e.Subtasks[i] = e.Subtasks[i] with { Done = true };
+    }
+
+    static WorkflowSubtaskDto ToDto(Subtask s) => new(s.Agent, s.Question, false, Stage: s.Stage);
+
     static int Find(Entry e, Subtask s) =>
-        e.Subtasks.FindIndex(x => x.Agent.Equals(s.Agent, StringComparison.OrdinalIgnoreCase) && x.Question == s.Question);
+        e.Subtasks.FindIndex(x => x.Stage == s.Stage && x.Agent.Equals(s.Agent, StringComparison.OrdinalIgnoreCase) && x.Question == s.Question);
 
     static WorkflowRunDto ToDto(Entry e) =>
-        new(e.TaskId, e.ChannelId, e.Title, e.Coordinator, e.StartedAt, e.FinishedAt, e.Phase, e.Status, e.Resumed, [.. e.Subtasks], e.Error, AfterApproval: e.AfterApproval);
+        new(e.TaskId, e.ChannelId, e.Title, e.Coordinator, e.StartedAt, e.FinishedAt, e.Phase, e.Status, e.Resumed, [.. e.Subtasks], e.Error, AfterApproval: e.AfterApproval, Graph: e.Graph);
 }

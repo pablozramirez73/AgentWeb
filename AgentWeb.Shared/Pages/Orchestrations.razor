@@ -6,7 +6,7 @@
 <PageTitle>@T("nav.orchestrations") · AgentWeb</PageTitle>
 
 @* Orchestrazioni: i task degli agenti come workflow MAF (piano → sotto-compiti in parallelo → composizione), in corso e recenti,
-   e l'avvio di un lavoro orchestrato o di un audit del codice. Solo i canali che vedi. *@
+   i flussi riutilizzabili (FlowsPanel) e l'avvio di un lavoro orchestrato o di un audit del codice. Solo i canali che vedi. *@
 <div class="orch-page">
     <header class="orch-head">
         <h2>@T("nav.orchestrations")</h2>
@@ -16,6 +16,7 @@
                 <button role="tab" aria-selected="@(tab == id ? "true" : "false")" class="@(tab == id ? "on" : "")" @onclick="() => SelectAsync(id)">@T(key)</button>
             }
         </div>
+        @if (tab == "workflows") { <button class="btn btn-primary btn-sm" @onclick="@(() => SelectAsync("start"))">+ @T("orch.new")</button> }
     </header>
 
     @if ((error ?? loadError) is { } shownError) { <div class="alert alert-danger py-2" role="alert">@shownError</div> }
@@ -23,15 +24,17 @@
 
     @if (loading) { <p class="text-muted">@T("common.loading")</p> }
     else if (tab == "workflows") { @Workflows() }
-    else { @Start() }
+    else if (tab == "start") { @Start() }
+    @* Resta in pagina anche dietro le altre schede: un flusso che si sta scrivendo non va perso. *@
+    @if (flowsOpened) { <div hidden="@(tab != "flows")"><FlowsPanel OnStarted="FlowStartedAsync" /></div> }
 </div>
 
 @code {
-    static readonly (string Id, string Key)[] Tabs = [("workflows", "orch.workflows"), ("start", "orch.start")];
+    static readonly (string Id, string Key)[] Tabs = [("workflows", "orch.workflows"), ("flows", "orch.flows"), ("start", "orch.start")];
     const int MaxDescription = 4000; // come la descrizione di un task
 
     string tab = "workflows";
-    bool loading = true, busy;
+    bool loading = true, busy, flowsOpened;
     string? error, loadError, notice; // error: dell'ultima azione; loadError: dell'ultimo caricamento
     List<WorkflowRunDto> runs = [];
     List<DebateRunDto> debates = [];
@@ -76,7 +79,14 @@
     {
         tab = id;
         notice = error = null;
+        flowsOpened |= id == "flows";
         await LoadAsync();
+    }
+
+    async Task FlowStartedAsync(string message)
+    {
+        await SelectAsync("workflows");
+        notice = message;
     }
 
     async Task LoadAsync()
@@ -92,7 +102,7 @@
                     catch (Exception ex) when (ex is not OperationCanceledException) { } // errore passeggero: il disegno arriva con il prossimo aggiornamento
                 try { debates = await Ws.GetDebatesAsync(); } catch (Exception ex) when (ex is not OperationCanceledException) { debates = []; }
             }
-            else
+            else if (tab == "start")
             {
                 channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
                 if (jobChannel == 0) jobChannel = channels.FirstOrDefault()?.Id ?? 0;
@@ -169,14 +179,14 @@
                     <li class="phase @PhaseClass(r, p)">@T("orch.phase." + p)</li>
                 }
             </ol>
-            @if (r.AfterApproval) { <p class="muted small mb-1">@T("orch.afterApproval")</p> }
-            else if (r.Resumed) { <p class="muted small mb-1">@T("orch.resumed")</p> }
-            @if (graph is not null)
+            @if (r.AfterApproval && r.Graph is null) { <p class="muted small mb-1">@T("orch.afterApproval")</p> }
+            else if (r.Resumed && r.Graph is null) { <p class="muted small mb-1">@T("orch.resumed")</p> }
+            @if ((r.Graph ?? graph) is { } shape)
             {
                 @* Aperto finché il workflow lavora o aspetta; chiuso per quelli conclusi (si apre a mano). *@
                 <details class="wf-graph-box" open="@(r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting)">
                     <summary>@T("orch.graph.show")</summary>
-                    <WorkflowGraphView Graph="graph" States="WorkflowNodeStates.For(r, graph)" Labels="SlotLabels(r)" />
+                    <WorkflowGraphView Graph="shape" States="WorkflowNodeStates.For(r, shape)" Labels="SlotLabels(r)" />
                     <p class="muted small mb-0">@T("orch.graph.legend")</p>
                 </details>
             }
@@ -186,9 +196,9 @@
                     @foreach (var s in r.Subtasks)
                     {
                         <li class="subtask">
-                            <span class="sq @(s.Done ? "st-done" : r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting ? "st-running" : "st-stopped")" aria-hidden="true"></span>
+                            <span class="sq @(s.Done ? "st-done" : WorkflowNodeStates.NotStarted(r, s) ? "st-stopped" : r.Status is WorkflowPhases.Running or WorkflowPhases.Waiting ? "st-running" : "st-stopped")" aria-hidden="true"></span>
                             <div class="subtask-body">
-                                <div><strong>@s.Agent</strong> <span class="muted">@s.Question</span></div>
+                                <div>@if (r.Graph is not null) { <span class="mono muted me-1">@T("orch.stage", s.Stage + 1)</span> } <strong>@s.Agent</strong> <span class="muted">@s.Question</span></div>
                                 @if (s.Answer is { } answer)
                                 {
                                     <details class="subtask-answer"><summary>@T("orch.answer")</summary><p class="answer-text">@answer</p></details>
@@ -238,6 +248,14 @@
             return;
         }
         <div class="start-grid">
+            <article class="start-card">
+                <h3>@T("orch.flow.use")</h3>
+                <p class="muted">@T("orch.flow.use.help")</p>
+                <div class="start-foot">
+                    <button class="btn btn-primary btn-sm" @onclick="@(() => SelectAsync("flows"))">@T("orch.flow.open")</button>
+                </div>
+            </article>
+
             <article class="start-card">
                 <h3>@T("orch.job.title")</h3>
                 <p class="muted">@T("orch.job.help")</p>
