@@ -97,6 +97,18 @@ public static class AgentApi
         // Audit: crea gli agenti revisori se mancano (solo un admin), li mette nel canale e crea il task del coordinatore.
         ws.MapPost("/audits", (StartAuditRequest b, AuditTeam team, ClaimsPrincipal u, CancellationToken ct) =>
             team.StartAsync(b.ChannelId, User(u), u.IsInRole(AccountEndpoints.AdminRole), b.Target, ct));
+        // Flussi riutilizzabili: li vede e li avvia chiunque sia collegato, li cambia chi li ha creati o un admin.
+        ws.MapGet("/flows", (FlowStore f, ClaimsPrincipal u, CancellationToken ct) => f.ListAsync(User(u), u.IsInRole(AccountEndpoints.AdminRole), ct));
+        ws.MapPost("/flows", (SaveFlowRequest b, FlowStore f, ClaimsPrincipal u, CancellationToken ct) =>
+            f.SaveAsync(null, b, User(u), u.IsInRole(AccountEndpoints.AdminRole), ct));
+        ws.MapPut("/flows/{id:int}", (int id, SaveFlowRequest b, FlowStore f, ClaimsPrincipal u, CancellationToken ct) =>
+            f.SaveAsync(id, b, User(u), u.IsInRole(AccountEndpoints.AdminRole), ct));
+        ws.MapDelete("/flows/{id:int}", async (int id, FlowStore f, ClaimsPrincipal u, CancellationToken ct) =>
+        {
+            await f.DeleteAsync(id, User(u), u.IsInRole(AccountEndpoints.AdminRole), ct);
+            return Results.NoContent();
+        });
+        ws.MapPost("/flows/{id:int}/run", (int id, RunFlowRequest b, FlowStore f, ClaimsPrincipal u, CancellationToken ct) => f.RunAsync(id, b, User(u), ct));
         ws.MapGet("/stats", (int? days, WorkspaceStore s, ClaimsPrincipal u) => s.GetStatsAsync(User(u), days ?? 30));
         ws.MapGet("/agents/{agent}/log", (string agent, int? days, WorkspaceStore s, ClaimsPrincipal u) =>
             s.GetAgentLogAsync(User(u), agent, days ?? 7));

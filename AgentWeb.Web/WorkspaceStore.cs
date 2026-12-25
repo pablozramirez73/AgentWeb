@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -811,7 +812,33 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return (await db.Tasks.Where(t => t.ChannelId == channelId).OrderBy(t => t.Id).ToListAsync()).Select(ToDto).ToList();
     }
 
-    public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest req, string user)
+    // I passi del flusso da cui nasce il task (FlowStore.RunAsync), null per ogni altro task.
+    public async Task<IReadOnlyList<Subtask>?> FlowPlanAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var plan = await db.Tasks.Where(t => t.Id == taskId).Select(t => t.FlowPlan).FirstOrDefaultAsync(ct);
+        return plan is null ? null : JsonSerializer.Deserialize<List<Subtask>>(plan);
+    }
+
+    // I passi del flusso già riusciti, se il task riprende dopo essersi fermato su una persona (vuoto = niente da riusare).
+    public async Task<IReadOnlyList<SubtaskResult>> FlowResultsAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var results = await db.Tasks.Where(t => t.Id == taskId).Select(t => t.FlowResults).FirstOrDefaultAsync(ct);
+        return results is null ? [] : JsonSerializer.Deserialize<List<SubtaskResult>>(results) ?? [];
+    }
+
+    // Aggiunge un passo riuscito. In una sola istruzione: i passi di una fase finiscono in parallelo e non devono sovrascriversi.
+    public async Task AddFlowResultAsync(int taskId, SubtaskResult result, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var json = JsonSerializer.Serialize(new[] { result });
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE "Tasks" SET "FlowResults" = COALESCE("FlowResults", '[]'::jsonb) || {json}::jsonb WHERE "Id" = {taskId}""", ct);
+    }
+
+    // flow: i passi di un flusso riutilizzabile, che diventano il piano fisso del task.
+    public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest req, string user, IReadOnlyList<Subtask>? flow = null)
     {
         var title = Required(req.Title, 200, "field.title");
         var description = (req.Description ?? "").Trim();
@@ -832,6 +859,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         {
             ChannelId = channelId, Title = title, Description = description, Assignee = assignee, AssigneeIsAgent = isAgent, Agent = isAgent ? assignee : null,
             Status = WorkStatus.Todo, CreatedBy = user, UpdatedAt = DateTimeOffset.UtcNow,
+            FlowPlan = flow is null ? null : JsonSerializer.Serialize(flow),
         };
         db.Tasks.Add(t);
         await db.SaveChangesAsync();
@@ -868,7 +896,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var result = status == WorkStatus.Todo ? null : t.Result;
         var now = DateTimeOffset.UtcNow;
         var changed = await db.Tasks.Where(x => x.Id == taskId && x.Status == observed)
-            .ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status).SetProperty(x => x.Result, result).SetProperty(x => x.UpdatedAt, now));
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status).SetProperty(x => x.Result, result).SetProperty(x => x.UpdatedAt, now)
+                .SetProperty(x => x.FlowResults, (string?)null)); // riaperto da una persona: il flusso si rifà da capo
         if (changed == 0)
             throw new ArgumentException(t.AssigneeIsAgent ? T("ws.agentWorking", t.Assignee) : T("ws.taskChanged"));
         t.Status = status; t.Result = result; t.UpdatedAt = now;
@@ -914,7 +943,9 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task FinishTaskAsync(int taskId, WorkStatus status, string result)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        if (await db.Tasks.FindAsync(taskId) is { } t) await SaveStatusAsync(db, t, status, result);
+        if (await db.Tasks.FindAsync(taskId) is not { } t) return;
+        t.FlowResults = null; // lavoro chiuso: se si riapre, il flusso si rifà
+        await SaveStatusAsync(db, t, status, result);
     }
 
     // All'avvio: i task rimasti "In corso" (server spento a metà) tornano "Da fare" e si rimettono in coda.

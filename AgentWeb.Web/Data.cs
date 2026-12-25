@@ -168,6 +168,22 @@ public sealed class TaskEntity
     public DateTimeOffset UpdatedAt { get; set; }
     public long? MessageId { get; set; } // messaggio da cui nasce: il suo thread è la conversazione del task
     public string? Agent { get; set; }   // agente che ci lavora (resta anche se passa il task a una persona)
+    public string? FlowPlan { get; set; } // nato da un flusso: copia dei passi (List<Subtask> in JSON), il piano fisso del suo workflow
+    // I passi riusciti (List<SubtaskResult> in JSON) finché il task non si chiude: se riprende dopo la risposta di una
+    // persona, gli agenti dei passi non rifanno il lavoro.
+    public string? FlowResults { get; set; }
+}
+
+// Flusso riutilizzabile (FlowStore). Phases: List<List<FlowStepDto>> in JSON.
+public sealed class SavedFlowEntity
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string Coordinator { get; set; } = "";
+    public string Phases { get; set; } = "[]";
+    public string CreatedBy { get; set; } = "";
+    public DateTimeOffset UpdatedAt { get; set; }
 }
 
 // Conversazione con un agente A2A remoto: per agente e "dove" (un task, un thread, un canale), il contextId da riusare
@@ -312,6 +328,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<ReactionEntity> Reactions => Set<ReactionEntity>();
     public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
     public DbSet<WorkflowCheckpointEntity> WorkflowCheckpoints => Set<WorkflowCheckpointEntity>();
+    public DbSet<SavedFlowEntity> SavedFlows => Set<SavedFlowEntity>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -394,6 +411,13 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<WorkflowCheckpointEntity>().Property(c => c.ParentId).HasMaxLength(32);
         b.Entity<WorkflowCheckpointEntity>().HasIndex(c => new { c.SessionId, c.CheckpointId }).IsUnique();
         b.Entity<WorkflowCheckpointEntity>().HasIndex(c => new { c.SessionId, c.Id }); // indice della sessione in ordine di commit
+        b.Entity<TaskEntity>().Property(t => t.FlowPlan).HasColumnType("jsonb");
+        b.Entity<TaskEntity>().Property(t => t.FlowResults).HasColumnType("jsonb");
+        b.Entity<SavedFlowEntity>().Property(f => f.Name).HasMaxLength(FlowRules.MaxName);
+        b.Entity<SavedFlowEntity>().Property(f => f.Description).HasMaxLength(FlowRules.MaxDescription);
+        b.Entity<SavedFlowEntity>().Property(f => f.Coordinator).HasMaxLength(FlowRules.MaxAgent);
+        b.Entity<SavedFlowEntity>().Property(f => f.Phases).HasColumnType("jsonb");
+        b.Entity<SavedFlowEntity>().Property(f => f.CreatedBy).HasMaxLength(256);
         b.HasPostgresExtension("vector");
     }
 }

@@ -1,15 +1,23 @@
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AgentWeb.Shared.Workspace;
 using Microsoft.Agents.AI.Workflows;
 
 namespace AgentWeb.Web;
 
 // Messaggi del workflow di un task. Finiscono nei checkpoint (JSON, TaskWorkflowJson): solo dati, niente servizi.
 public sealed record TaskWorkflowStart(int TaskId);
-public sealed record Subtask(string Agent, string Question);
-public sealed record TaskPlan(List<Subtask> Subtasks);
-public sealed record SubtaskResult(int Slot, Subtask? Subtask, string? Answer); // Subtask null = slot senza lavoro
+// Stage: la fase del flusso (da 0; senza flusso c'è solo quella).
+public sealed record Subtask(string Agent, string Question, int Stage = 0)
+{
+    // I risultati delle fasi precedenti, solo per chi esegue il passo (ConsultAsync): nei checkpoint stanno già in TaskPlan.
+    [JsonIgnore] public IReadOnlyList<SubtaskResult> Earlier { get; init; } = [];
+}
+// Done: i risultati delle fasi già concluse (flussi con più fasi).
+public sealed record TaskPlan(List<Subtask> Subtasks, List<SubtaskResult>? Done = null);
+// Subtask null = slot senza lavoro. Plan: il piano che passa alla fase dopo, portato solo dal primo passo di ogni fase.
+public sealed record SubtaskResult(int Slot, Subtask? Subtask, string? Answer, TaskPlan? Plan = null);
 public sealed record TaskComposeInput(List<SubtaskResult> Results);
 // L'agente vuole usare strumenti che chiedono approvazione: la card CardId è aperta nel thread del task. State è la catena
 // di sessioni salvate (ToolApprovals) da riprendere con la decisione; Text è ciò che l'agente ha scritto intanto.
@@ -32,13 +40,16 @@ internal sealed partial class TaskWorkflowJson : JsonSerializerContext;
 // Compose: chi coordina scrive il risultato del task con le risposte raccolte.
 // Approvazione degli strumenti (facoltativa): AwaitingApproval = la card di approvazione aperta da since (null = nessuna);
 // Decision = la risposta alla card (null = non ancora risposta); Resume = la sessione dell'agente riprende con la decisione.
+// Stages (flussi): quanti passi ha ogni fase, in ordine; PlanAsync restituisce i passi nello stesso ordine. null = un task
+// normale, una sola fase con MaxSubtasks slot. La forma del workflow dipende da qui: per riprendere un checkpoint deve restare uguale.
 public sealed record TaskWorkflowSteps(
     Func<CancellationToken, Task<IReadOnlyList<Subtask>>> PlanAsync,
     Func<Subtask, CancellationToken, Task<string>> ConsultAsync,
     Func<IReadOnlyList<SubtaskResult>, CancellationToken, Task<string>> ComposeAsync,
     Func<DateTimeOffset, CancellationToken, Task<ApprovalCard?>>? AwaitingApprovalAsync = null,
     Func<long, CancellationToken, Task<ApprovalAnswer?>>? DecisionAsync = null,
-    Func<ApprovalDecision, CancellationToken, Task<string>>? ResumeAsync = null);
+    Func<ApprovalDecision, CancellationToken, Task<string>>? ResumeAsync = null,
+    IReadOnlyList<int>? Stages = null);
 
 // Un task come workflow di Microsoft Agent Framework:
 //   plan ──fan-out──▶ subtask-0 … subtask-{MaxSubtasks-1} ──fan-in──▶ gather ──▶ compose ──▶ risultato
@@ -46,11 +57,12 @@ public sealed record TaskWorkflowSteps(
 //                                                 approvazione strumenti (RequestPort) ▼  │
 //                                                                  approval ──▶ resume ──▶ risultato (o di nuovo approval)
 // I sotto-compiti girano nello stesso superstep, quindi in parallelo. Ogni slot risponde sempre (anche senza lavoro),
-// così la barriera del fan-in si chiude. A ogni superstep MAF salva un checkpoint (WorkflowCheckpointStore, sessione
+// così la barriera del fan-in si chiude. Un flusso con più fasi ripete fan-out e fan-in: la raccolta di una fase
+// ("gather", "gather-1", …) fa partire la successiva, che riceve i risultati fin lì. A ogni superstep MAF salva un checkpoint (WorkflowCheckpointStore, sessione
 // "task-{id}"): dopo un riavvio il task riparte dall'ultimo, senza rifare i passi già conclusi.
 public static class TaskWorkflow
 {
-    public const int MaxSubtasks = 4;
+    public const int MaxSubtasks = FlowRules.MaxParallel;
 
     public const string ApprovalPort = "approval";
 
@@ -60,28 +72,14 @@ public static class TaskWorkflow
     {
         ExecutorBinding plan = new FunctionExecutor<TaskWorkflowStart>("plan", async (_, context, ct) =>
         {
-            var subtasks = (await steps.PlanAsync(ct)).Take(MaxSubtasks).ToList();
+            var subtasks = (await steps.PlanAsync(ct)).Take(steps.Stages?.Sum() ?? MaxSubtasks).ToList();
             await context.SendMessageAsync(new TaskPlan(subtasks), ct);
         }, sentMessageTypes: [typeof(TaskPlan)]);
 
-        var slots = Enumerable.Range(0, MaxSubtasks).Select(slot => (ExecutorBinding)new FunctionExecutor<TaskPlan>($"subtask-{slot}", async (p, context, ct) =>
-        {
-            var subtask = slot < p.Subtasks.Count ? p.Subtasks[slot] : null;
-            var answer = subtask is null ? null : await steps.ConsultAsync(subtask, ct);
-            await context.SendMessageAsync(new SubtaskResult(slot, subtask, answer), ct);
-        }, sentMessageTypes: [typeof(SubtaskResult)])).ToList();
-
-        // La barriera consegna tutti i risultati nello stesso superstep, uno alla volta: la lista vive solo dentro quel passo
-        // (il checkpoint arriva dopo, con TaskComposeInput già in coda), quindi non serve stato salvato.
-        List<SubtaskResult> gathered = [];
-        ExecutorBinding gather = new FunctionExecutor<SubtaskResult>("gather", async (result, context, ct) =>
-        {
-            gathered.Add(result);
-            if (gathered.Count < MaxSubtasks) return;
-            List<SubtaskResult> done = [.. gathered.Where(r => r.Subtask is not null).OrderBy(r => r.Slot)];
-            gathered.Clear();
-            await context.SendMessageAsync(new TaskComposeInput(done), ct);
-        }, sentMessageTypes: [typeof(TaskComposeInput)]);
+        var sizes = steps.Stages ?? [MaxSubtasks];
+        List<(List<ExecutorBinding> Slots, ExecutorBinding Gather)> stages = [];
+        for (int stage = 0, first = 0; stage < sizes.Count; first += sizes[stage++])
+            stages.Add(Stage(steps, stage, first, sizes[stage], last: stage == sizes.Count - 1));
 
         // L'esecutore dichiara i tipi che produce e che manda: MAF scarta un output non dichiarato.
         // Se l'agente ha aperto una card di approvazione, invece del risultato la domanda va al RequestPort: il workflow
@@ -97,16 +95,47 @@ public static class TaskWorkflow
                 token => steps.ResumeAsync is { } r ? r(decision, token) : throw new InvalidOperationException("Workflow senza ripresa dell'approvazione."), context, ct),
             sentMessageTypes: [typeof(ApprovalNeeded)], outputTypes: [typeof(string)]);
 
-        return new WorkflowBuilder(plan)
-            .AddFanOutEdge(plan, slots)
-            .AddFanInBarrierEdge(slots, gather)
-            .AddEdge(gather, compose)
+        var builder = new WorkflowBuilder(plan);
+        var from = plan; // chi fa partire la fase: il piano, poi la raccolta della fase prima
+        foreach (var (slots, gather) in stages)
+        {
+            builder = builder.AddFanOutEdge(from, slots).AddFanInBarrierEdge(slots, gather);
+            from = gather;
+        }
+        return builder
+            .AddEdge(from, compose)
             .AddEdge(compose, approval)
             .AddEdge(approval, resume)
             .AddEdge(resume, approval) // la ripresa può chiedere un'altra approvazione
             .WithOutputFrom(compose, resume)
             .WithName("task")
             .Build();
+    }
+
+    // Una fase: gli slot in parallelo e la loro raccolta. first: il primo slot della fase, contando attraverso le fasi.
+    static (List<ExecutorBinding> Slots, ExecutorBinding Gather) Stage(TaskWorkflowSteps steps, int stage, int first, int size, bool last)
+    {
+        var slots = Enumerable.Range(first, size).Select(slot => (ExecutorBinding)new FunctionExecutor<TaskPlan>($"subtask-{slot}", async (p, context, ct) =>
+        {
+            var subtask = slot < p.Subtasks.Count ? p.Subtasks[slot] : null;
+            var answer = subtask is null ? null : await steps.ConsultAsync(subtask with { Earlier = p.Done ?? [] }, ct);
+            await context.SendMessageAsync(new SubtaskResult(slot, subtask, answer, slot == first && steps.Stages is not null ? p : null), ct);
+        }, sentMessageTypes: [typeof(SubtaskResult)])).ToList();
+
+        // La barriera consegna tutti i risultati nello stesso superstep, uno alla volta: la lista vive solo dentro quel passo
+        // (il checkpoint arriva dopo, con il messaggio per il passo successivo già in coda), quindi non serve stato salvato.
+        List<SubtaskResult> gathered = [];
+        ExecutorBinding gather = new FunctionExecutor<SubtaskResult>(stage == 0 ? "gather" : $"gather-{stage}", async (result, context, ct) =>
+        {
+            gathered.Add(result);
+            if (gathered.Count < size) return;
+            var plan = gathered.Select(r => r.Plan).FirstOrDefault(p => p is not null);
+            List<SubtaskResult> done = [.. plan?.Done ?? [], .. gathered.Where(r => r.Subtask is not null).OrderBy(r => r.Slot).Select(r => r with { Plan = null })];
+            gathered.Clear();
+            if (last) await context.SendMessageAsync(new TaskComposeInput(done), ct);
+            else await context.SendMessageAsync(plan! with { Done = done }, ct);
+        }, sentMessageTypes: [last ? typeof(TaskComposeInput) : typeof(TaskPlan)]);
+        return (slots, gather);
     }
 
     // Il testo dell'agente diventa il risultato del workflow, oppure una richiesta di approvazione se intanto ha aperto una card.
@@ -187,7 +216,8 @@ public sealed class TaskWorkflowRunner(WorkflowCheckpointStore store, ILogger<Ta
         (results, token) => WithBoth(work, token, t => steps.ComposeAsync(results, t)),
         steps.AwaitingApprovalAsync is { } awaiting ? (since, token) => WithBoth(work, token, t => awaiting(since, t)) : null,
         steps.DecisionAsync,
-        steps.ResumeAsync is { } resume ? (decision, token) => WithBoth(work, token, t => resume(decision, t)) : null);
+        steps.ResumeAsync is { } resume ? (decision, token) => WithBoth(work, token, t => resume(decision, t)) : null,
+        steps.Stages);
 
     static async Task<T> WithBoth<T>(CancellationToken work, CancellationToken token, Func<CancellationToken, Task<T>> step)
     {

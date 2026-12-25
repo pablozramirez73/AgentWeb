@@ -1,0 +1,24 @@
+/* Editor dei flussi. Solo token (DESIGN_SYSTEM.md). */
+.flow-editor { display: flex; flex-direction: column; gap: .8rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
+    box-shadow: var(--shadow); padding: 1rem 1.1rem; min-width: 0; }
+.flow-editor h3 { font-size: 1.05rem; font-weight: 750; letter-spacing: -.02em; margin: 0; }
+.muted { color: var(--muted); }
+.form-label { margin: 0 0 .25rem; font-size: .85rem; font-weight: 600; }
+.flow-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: .8rem; }
+.flow-fields .wide { grid-column: 1 / -1; }
+
+.flow-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 320px); gap: .8rem; align-items: start; }
+.flow-phases { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .6rem; min-width: 0; }
+.flow-phase { display: flex; flex-direction: column; gap: .55rem; background: var(--surface-2); border-radius: var(--radius); padding: .7rem .8rem; min-width: 0; }
+.flow-phase header { display: flex; align-items: center; gap: .3rem; }
+.flow-phase .btn-icon:disabled { border-color: transparent; }
+.flow-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: .6rem; }
+.flow-step { display: flex; flex-direction: column; gap: .4rem; min-width: 0; }
+.flow-step-agent { display: flex; align-items: center; gap: .3rem; }
+.flow-step-agent .form-select { min-width: 0; }
+.flow-preview { background: var(--surface-2); border-radius: var(--radius); padding: .6rem .8rem; min-width: 0; }
+.flow-foot { display: flex; justify-content: flex-end; gap: .5rem; }
+
+@media (max-width: 800px) {
+    .flow-body { grid-template-columns: minmax(0, 1fr); }
+}
