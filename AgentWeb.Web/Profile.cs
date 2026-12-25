@@ -83,7 +83,7 @@ public static class Profile
         me.MapDelete("/logins/{provider}", (string provider, ClaimsPrincipal u, UserManager<AppUser> users) =>
             Run(users, u, user => RemoveLoginAsync(users, user, provider)));
         me.MapPost("/email/confirm", (ClaimsPrincipal u, UserManager<AppUser> users, Mailer mailer, HttpContext http) =>
-            Run(users, u, user => SendConfirmationAsync(users, mailer, user, BaseUri(http), http.RequestAborted)))
+            Run(users, u, user => SendConfirmationAsync(users, mailer, user, BaseUri(http, app.Environment.IsDevelopment()), http.RequestAborted)))
             .RequireRateLimiting(SessionEndpoints.AuthRateLimit); // manda email: non deve diventare uno spammer
 
         // Link dell'email: funziona anche da un altro dispositivo, il token è la prova.
@@ -105,7 +105,21 @@ public static class Profile
 
     static byte[] Base64(string s) => s.Length > MaxAvatarBytes * 4 / 3 + 4 ? throw new ArgumentException(T("profile.photoSize")) : Convert.FromBase64String(s);
 
-    internal static Uri BaseUri(HttpContext http) => new($"{http.Request.Scheme}://{http.Request.Host}{http.Request.PathBase}/");
+    // Base dei link nelle email: App:PublicOrigin (es. https://agentweb.example.com, con eventuale PathBase).
+    // In Development, se non è configurata, si usa la richiesta; altrove no: un Host falsificato non deve
+    // retargettare il link di conferma.
+    public static Uri BaseUri(HttpContext http, bool isDevelopment)
+    {
+        var config = http.RequestServices.GetRequiredService<IConfiguration>();
+        if (config["App:PublicOrigin"] is { Length: > 0 } origin)
+        {
+            if (!Uri.TryCreate(origin.TrimEnd('/') + "/", UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+                throw new InvalidOperationException(T("profile.publicOriginInvalid", origin));
+            return uri;
+        }
+        if (isDevelopment) return new($"{http.Request.Scheme}://{http.Request.Host}{http.Request.PathBase}/");
+        throw new InvalidOperationException(T("profile.publicOriginMissing"));
+    }
 }
 
 // Invio email via SMTP. Configurazione: Email:Smtp:Host, Email:Smtp:Port (587), Email:Smtp:User, Email:Smtp:Password, Email:From.
