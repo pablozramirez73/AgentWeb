@@ -18,6 +18,20 @@
             </label>
         }
     </div>
+
+    <h3 class="section-label contrast-label">@T("theme.contrast.title")</h3>
+    <p class="text-muted">@T("theme.contrast.hint")</p>
+    <div class="themes" role="radiogroup" aria-label="@T("theme.contrast.title")">
+        @foreach (var (value, label, hint) in ContrastOptions)
+        {
+            <label class="theme-option contrast-option @(contrast == value ? "selected" : "")">
+                <input type="radio" name="contrast" value="@value" checked="@(contrast == value)" @onchange="() => SetContrastAsync(value)" />
+                <span class="theme-preview contrast-@value" aria-hidden="true"><span></span><span></span><span></span></span>
+                <strong>@label</strong>
+                <small class="text-muted">@hint</small>
+            </label>
+        }
+    </div>
 </SettingsShell>
 
 @code {
@@ -28,12 +42,21 @@
         ("dark", T("theme.dark"), T("theme.dark.hint")),
     ];
 
+    static (string Value, string Label, string Hint)[] ContrastOptions =>
+    [
+        ("system", T("theme.contrast.system"), T("theme.contrast.system.hint")),
+        ("standard", T("theme.contrast.standard"), T("theme.contrast.standard.hint")),
+        ("high", T("theme.contrast.high"), T("theme.contrast.high.hint")),
+    ];
+
     string? theme;
+    string? contrast;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (!firstRender) return;
         theme = await JS.InvokeAsync<string>("agentwebTheme.get");
+        contrast = await JS.InvokeAsync<string>("agentwebTheme.getContrast");
         StateHasChanged();
     }
 
@@ -41,5 +64,11 @@
     {
         theme = value;
         await JS.InvokeVoidAsync("agentwebTheme.set", value);
+    }
+
+    async Task SetContrastAsync(string value)
+    {
+        contrast = value;
+        await JS.InvokeVoidAsync("agentwebTheme.setContrast", value);
     }
 }
