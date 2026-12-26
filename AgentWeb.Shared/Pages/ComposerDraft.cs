@@ -13,11 +13,12 @@ public sealed class ComposerDraft
     public ReplyTarget? ReplyTo { get; set; }
 
     // Svuota la bozza per l'invio, che non è istantaneo: ciò che si scrive nel frattempo è già il messaggio dopo.
-    public ComposerDraft Take()
+    // keepAsTask: un'immagine non può diventare un task, la scelta resta per il prossimo messaggio.
+    public ComposerDraft Take(bool keepAsTask = false)
     {
-        var sent = new ComposerDraft { Text = Text.Trim(), AsTask = AsTask && ReplyTo is null, ReplyTo = ReplyTo };
+        var sent = new ComposerDraft { Text = Text.Trim(), AsTask = !keepAsTask && AsTask && ReplyTo is null, ReplyTo = ReplyTo };
         Text = "";
-        AsTask = false;
+        AsTask &= keepAsTask;
         ReplyTo = null;
         return sent;
     }

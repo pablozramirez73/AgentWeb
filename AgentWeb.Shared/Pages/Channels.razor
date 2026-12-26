@@ -756,7 +756,7 @@
         hasOlder = false; // niente "Messaggi precedenti" finché il nuovo canale non è caricato (cursore del canale vecchio)
         tab = "msg"; memoryItems = null; reactingTo = null; lastMarked = 0; searchResults = null;
         menuOpen = detailsOpen = searchOpen = false; memoryStatus = null;
-        live.Clear(); cardInputs.Clear();
+        live.Clear(); cardInputs.Clear(); unsavedDraft.ReplyTo = null;
         await Run(async () =>
         {
             if (current is null)

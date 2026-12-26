@@ -321,11 +321,13 @@ public sealed class ChannelIsolationTests : BunitContext
         var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
         ws.SendGate = new();
         cut.Find("form.composer textarea").Input("didascalia");
+        cut.Find(".as-task input").Change(true);
         var image = cut.FindComponent<ChannelComposer>().FindComponents<InputFile>().First();
         var upload = Task.Run(() => image.UploadFiles(InputFileContent.CreateFromText("img", "foto.png"))); // bUnit aspetta la fine del caricamento
         cut.WaitForAssertion(() => Assert.Equal((1, "didascalia", null), Assert.Single(ws.Sent)));
         cut.WaitForAssertion(() => Assert.Equal("", cut.Find("form.composer textarea").GetAttribute("value") ?? ""));
 
+        Assert.True(cut.Find(".as-task input").HasAttribute("checked")); // un'immagine non diventa un task: la scelta resta
         cut.Find("form.composer textarea").Input("messaggio dopo");
         cut.Find("article.msg button[aria-label='" + Lang.T("chat.replyThread") + "']").Click();
         if (fails) ws.SendGate.SetException(new InvalidOperationException("rete assente")); else ws.SendGate.SetResult();
@@ -378,14 +380,31 @@ public sealed class ChannelIsolationTests : BunitContext
         Assert.Empty(cut.FindAll(".msg-streaming"));
     }
 
+    // Utente non ancora noto: la bozza è una sola, ma il thread di un canale non vale in un altro.
+    [Fact]
+    public void ReplyTarget_DoesNotFollowToAnotherChannel_WhenTheUserIsUnknown()
+    {
+        ws.User = null;
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        cut.Find("article.msg button[aria-label='" + Lang.T("chat.replyThread") + "']").Click();
+        Assert.Single(cut.FindAll(".replying"));
+
+        cut.Render(p => p.Add(c => c.ChannelId, 2));
+
+        Assert.Empty(cut.FindAll(".replying"));
+    }
+
     [Fact]
     public void NewMessage_IsShownBeforeTheReadRequestCompletes()
     {
         var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        ws.Raise(new WorkspaceEvent("stream", 1, Agent: "Capo", Typing: true, Text: "risposta fin", Offset: 0));
+        cut.WaitForElement(".msg-streaming");
         ws.MarkReadGate = new();
         ws.Raise(new WorkspaceEvent("message", 1, Message: new MessageDto(12, 1, "Capo", AuthorKind.Agent, "risposta finita", BaseTime.AddMinutes(3))));
 
         cut.WaitForAssertion(() => Assert.Contains("risposta finita", cut.Markup));
+        Assert.Empty(cut.FindAll(".msg-streaming")); // mai due volte: salvata e in anteprima
         Assert.False(ws.MarkReadGate.Task.IsCompleted);
         ws.MarkReadGate.SetResult();
     }
@@ -437,7 +456,7 @@ public sealed class ChannelIsolationTests : BunitContext
         public List<ActionCardDto> Cards { get; } = [];
         public string? UploadError { get; set; }
         public string? StopError { get; set; }
-        public string User { get; set; } = "alice@test.it";
+        public string? User { get; set; } = "alice@test.it";
         public List<ReactionDto> Reactions { get; } = [];
 
         readonly List<ChannelDto> channels =
@@ -480,7 +499,7 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task SendMessageAsync(int channelId, string text, long? parentId = null) { Sent.Add((channelId, text, parentId)); return SendGate?.Task ?? Task.CompletedTask; }
         public Task MarkReadAsync(int channelId, long lastId) => MarkReadGate?.Task ?? Task.CompletedTask;
         public Task<List<SearchHitDto>> SearchAsync(string query) => Task.FromResult(new List<SearchHitDto>());
-        public Task<string> WhoAmIAsync() => Task.FromResult(User);
+        public Task<string> WhoAmIAsync() => User is { } u ? Task.FromResult(u) : Task.FromException<string>(new InvalidOperationException("sessione non disponibile"));
         public Task<ActivityDto> GetActivityAsync() => throw new NotImplementedException();
         public Task<List<WorkflowRunDto>> GetWorkflowsAsync() => Task.FromResult(new List<WorkflowRunDto>());
         public Task<WorkflowGraphDto?> GetWorkflowGraphAsync() => Task.FromResult<WorkflowGraphDto?>(null);

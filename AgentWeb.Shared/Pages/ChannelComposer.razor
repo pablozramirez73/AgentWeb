@@ -170,16 +170,16 @@
                 if (e.File.Size > MaxImageBytes) throw new InvalidOperationException(T("att.tooLarge", MaxImageBytes / 1024 / 1024));
                 using var ms = new MemoryStream();
                 await e.File.OpenReadStream(MaxImageBytes).CopyToAsync(ms);
-                await DeliverAsync(sent => Ws.SendImageAsync(Channel.Id, e.File.Name, ms.ToArray(), sent.Text.Length == 0 ? null : sent.Text, sent.ReplyTo?.RootId));
+                await DeliverAsync(sent => Ws.SendImageAsync(Channel.Id, e.File.Name, ms.ToArray(), sent.Text.Length == 0 ? null : sent.Text, sent.ReplyTo?.RootId), keepAsTask: true);
             }
             finally { sendingImage = false; }
         });
     }
 
-    async Task DeliverAsync(Func<ComposerDraft, Task> send)
+    async Task DeliverAsync(Func<ComposerDraft, Task> send, bool keepAsTask = false)
     {
         var draft = Draft;
-        var sent = draft.Take();
+        var sent = draft.Take(keepAsTask);
         lastTypingSent = default;
         StateHasChanged();
         try { await send(sent); }
