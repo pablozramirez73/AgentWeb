@@ -92,6 +92,250 @@ public static partial class MessageMarkdown
         return blocks;
     }
 
+    // Append-aware incremental parser for streaming replies: caches completed top-level blocks and only re-parses
+    // the active trailing block on prefix appends, falling back to full parsing on resets or non-prefix edits.
+    public sealed class IncrementalParser
+    {
+        readonly List<MdBlock> committed = [];
+        string? lastRaw;
+        int tailStartOffset;
+        IReadOnlyList<MdBlock> lastResult = [];
+
+        public IReadOnlyList<MdBlock> Parse(string? text)
+        {
+            var raw = text ?? "";
+            if (lastRaw is not null && string.Equals(raw, lastRaw, StringComparison.Ordinal))
+                return lastResult;
+
+            if (lastRaw is null
+                || raw.Length < lastRaw.Length
+                || !raw.AsSpan(0, lastRaw.Length).SequenceEqual(lastRaw.AsSpan()))
+            {
+                committed.Clear();
+                tailStartOffset = 0;
+            }
+
+            var lines = SplitTailLines(raw, tailStartOffset);
+            var tailBlocks = ParseTail(lines, out var newTailStartOffset);
+            if (newTailStartOffset > tailStartOffset)
+                tailStartOffset = newTailStartOffset;
+
+            if (committed.Count == 0)
+            {
+                lastResult = tailBlocks;
+            }
+            else if (tailBlocks.Count == 0)
+            {
+                lastResult = [.. committed];
+            }
+            else
+            {
+                var combined = new List<MdBlock>(committed.Count + tailBlocks.Count);
+                combined.AddRange(committed);
+                combined.AddRange(tailBlocks);
+                lastResult = combined;
+            }
+
+            lastRaw = raw;
+            return lastResult;
+        }
+
+        readonly record struct RawLine(string Text, int RawStart, int RawNextStart, bool IsComplete);
+
+        static List<RawLine> SplitTailLines(string raw, int startOffset)
+        {
+            var lines = new List<RawLine>();
+            var pos = startOffset;
+            while (pos < raw.Length)
+            {
+                var lineStart = pos;
+                while (pos < raw.Length && raw[pos] != '\n' && raw[pos] != '\r')
+                    pos++;
+
+                if (pos >= raw.Length)
+                {
+                    lines.Add(new RawLine(raw[lineStart..pos], lineStart, pos, false));
+                    return lines;
+                }
+
+                if (raw[pos] == '\r')
+                {
+                    if (pos + 1 < raw.Length)
+                    {
+                        var next = raw[pos + 1] == '\n' ? pos + 2 : pos + 1;
+                        lines.Add(new RawLine(raw[lineStart..pos], lineStart, next, true));
+                        pos = next;
+                        continue;
+                    }
+                    // Trailing '\r' at EOF might be the first half of "\r\n" split across chunks:
+                    // treat as incomplete so we never commit across it until the next char arrives.
+                    lines.Add(new RawLine(raw[lineStart..pos], lineStart, pos + 1, false));
+                    lines.Add(new RawLine("", pos + 1, pos + 1, false));
+                    return lines;
+                }
+
+                // raw[pos] == '\n'
+                lines.Add(new RawLine(raw[lineStart..pos], lineStart, pos + 1, true));
+                pos++;
+            }
+
+            // Matches Split('\n') semantics: trailing newline produces a final empty incomplete line.
+            lines.Add(new RawLine("", pos, pos, false));
+            return lines;
+        }
+
+        List<MdBlock> ParseTail(List<RawLine> lines, out int newTailStartOffset)
+        {
+            var tailBlocks = new List<MdBlock>();
+            var paragraph = new List<string>();
+            var paragraphStartOffset = -1;
+            var canCommit = true;
+            var nextTailOffset = tailStartOffset;
+
+            void FlushParagraph(bool terminatedByCompleteLine, int nextBlockOffset)
+            {
+                if (paragraph.Count == 0) return;
+                var block = new MdParagraph(InlineLines(paragraph));
+                paragraph.Clear();
+                if (canCommit && terminatedByCompleteLine)
+                {
+                    committed.Add(block);
+                    nextTailOffset = nextBlockOffset;
+                }
+                else
+                {
+                    canCommit = false;
+                    tailBlocks.Add(block);
+                }
+                paragraphStartOffset = -1;
+            }
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var entry = lines[i];
+                var line = entry.Text;
+                var isComplete = entry.IsComplete;
+
+                if (Fence().Match(line) is { Success: true } fence)
+                {
+                    FlushParagraph(isComplete, entry.RawStart);
+                    var code = new List<string>();
+                    var closed = false;
+                    var closeIndex = i;
+                    for (i++; i < lines.Count; i++)
+                    {
+                        if (Fence().IsMatch(lines[i].Text))
+                        {
+                            closed = true;
+                            closeIndex = i;
+                            break;
+                        }
+                        code.Add(lines[i].Text);
+                    }
+                    var lang = fence.Groups[1].Value.Trim();
+                    var block = new MdCodeBlock(string.Join("\n", code), lang.Length > 0 ? lang : null);
+                    if (canCommit && closed && lines[closeIndex].IsComplete)
+                    {
+                        committed.Add(block);
+                        nextTailOffset = lines[closeIndex].RawNextStart;
+                    }
+                    else
+                    {
+                        canCommit = false;
+                        tailBlocks.Add(block);
+                    }
+                    continue;
+                }
+
+                if (line.Trim().Length == 0)
+                {
+                    FlushParagraph(isComplete, entry.RawNextStart);
+                    if (canCommit && isComplete)
+                        nextTailOffset = entry.RawNextStart;
+                    else
+                        canCommit = false;
+                    continue;
+                }
+
+                if (Heading().Match(line) is { Success: true } h)
+                {
+                    FlushParagraph(isComplete, entry.RawStart);
+                    var block = new MdHeading(h.Groups[1].Length, Inline(h.Groups[2].Value.Trim(), 0));
+                    if (canCommit && isComplete)
+                    {
+                        committed.Add(block);
+                        nextTailOffset = entry.RawNextStart;
+                    }
+                    else
+                    {
+                        canCommit = false;
+                        tailBlocks.Add(block);
+                    }
+                    continue;
+                }
+
+                if (line.StartsWith('>'))
+                {
+                    FlushParagraph(isComplete, entry.RawStart);
+                    var quoted = new List<string>();
+                    for (; i < lines.Count && lines[i].Text.StartsWith('>'); i++)
+                        quoted.Add(lines[i].Text[1..].TrimStart());
+                    var terminatedByComplete = i < lines.Count && lines[i].IsComplete;
+                    var nextOffset = i < lines.Count ? lines[i].RawStart : entry.RawNextStart;
+                    i--;
+                    var block = new MdQuote(InlineLines(quoted));
+                    if (canCommit && terminatedByComplete)
+                    {
+                        committed.Add(block);
+                        nextTailOffset = nextOffset;
+                    }
+                    else
+                    {
+                        canCommit = false;
+                        tailBlocks.Add(block);
+                    }
+                    continue;
+                }
+
+                if (Bullet().IsMatch(line) || Numbered().IsMatch(line))
+                {
+                    FlushParagraph(isComplete, entry.RawStart);
+                    var ordered = Numbered().Match(line) is { Success: true };
+                    var start = ordered && int.TryParse(Numbered().Match(line).Groups[1].Value, out var s) ? s : 1;
+                    var items = new List<IReadOnlyList<MdInline>>();
+                    for (; i < lines.Count; i++)
+                    {
+                        var m = ordered ? Numbered().Match(lines[i].Text) : Bullet().Match(lines[i].Text);
+                        if (!m.Success) break;
+                        items.Add(Inline(m.Groups[ordered ? 2 : 1].Value, 0));
+                    }
+                    var terminatedByComplete = i < lines.Count && lines[i].IsComplete;
+                    var nextOffset = i < lines.Count ? lines[i].RawStart : entry.RawNextStart;
+                    i--;
+                    var block = new MdList(ordered, start, items);
+                    if (canCommit && terminatedByComplete)
+                    {
+                        committed.Add(block);
+                        nextTailOffset = nextOffset;
+                    }
+                    else
+                    {
+                        canCommit = false;
+                        tailBlocks.Add(block);
+                    }
+                    continue;
+                }
+
+                if (paragraphStartOffset < 0) paragraphStartOffset = entry.RawStart;
+                paragraph.Add(line);
+            }
+
+            FlushParagraph(false, nextTailOffset);
+            newTailStartOffset = nextTailOffset;
+            return tailBlocks;
+        }
+    }
+
     // Testo semplice per anteprime e notifiche: segni tolti, immagini come "🖼 nome".
     public static string PlainText(string? text) =>
         string.Join(" ", Parse(text).Select(b => b switch
