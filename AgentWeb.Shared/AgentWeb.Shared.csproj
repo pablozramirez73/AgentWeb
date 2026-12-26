@@ -23,4 +23,8 @@
     <PackageReference Include="AGUI.Abstractions" Version="1.0.1" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="AgentWeb.Tests" />
+  </ItemGroup>
+
 </Project>

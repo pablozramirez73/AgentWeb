@@ -92,6 +92,211 @@ public static partial class MessageMarkdown
         return blocks;
     }
 
+    // Parser incrementale per testo in streaming che cresce in coda: i blocchi top-level già chiusi restano in cache,
+    // e a ogni chunk si riparsa solo la coda attiva. Su reset o modifiche non-prefisso riparte da zero.
+    public sealed class IncrementalParser
+    {
+        readonly List<MdBlock> stableBlocks = [];
+        int stableOffset;
+        string? lastText;
+        IReadOnlyList<MdBlock> currentBlocks = [];
+
+        public IReadOnlyList<MdBlock> Update(string? text)
+        {
+            var normalizedInput = text ?? "";
+            if (lastText is not null && string.Equals(normalizedInput, lastText, StringComparison.Ordinal))
+                return currentBlocks;
+
+            if (normalizedInput.Length == 0)
+            {
+                stableBlocks.Clear();
+                stableOffset = 0;
+                lastText = "";
+                currentBlocks = [];
+                return currentBlocks;
+            }
+
+            if (lastText is null || normalizedInput.Length < lastText.Length || !normalizedInput.StartsWith(lastText, StringComparison.Ordinal))
+            {
+                stableBlocks.Clear();
+                stableOffset = 0;
+            }
+
+            lastText = normalizedInput;
+            var lines = SplitLinesWithOffsets(normalizedInput, stableOffset);
+            var activeBlocks = new List<MdBlock>();
+            var paragraph = new List<string>();
+            var paragraphStartOffset = -1;
+            var committed = true; // finché tutti i blocchi finora emessi sono stabili, possiamo avanzare stableOffset
+
+            void EmitBlock(MdBlock block, bool isStable, int nextStableOffset)
+            {
+                if (committed && isStable)
+                {
+                    stableBlocks.Add(block);
+                    stableOffset = nextStableOffset;
+                }
+                else
+                {
+                    committed = false;
+                    activeBlocks.Add(block);
+                }
+            }
+
+            void FlushParagraph(bool breakerTerminated, int nextStableOffset)
+            {
+                if (paragraph.Count == 0) return;
+                EmitBlock(new MdParagraph(InlineLines(paragraph)), breakerTerminated, nextStableOffset);
+                paragraph.Clear();
+                paragraphStartOffset = -1;
+            }
+
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                if (Fence().Match(line.Text) is { Success: true } fence)
+                {
+                    FlushParagraph(line.Terminated, line.Start);
+                    var code = new List<string>();
+                    var closed = false;
+                    var closeTerminated = false;
+                    var nextAfterClose = line.NextLineStart;
+                    for (i++; i < lines.Count; i++)
+                    {
+                        if (Fence().IsMatch(lines[i].Text))
+                        {
+                            closed = true;
+                            closeTerminated = lines[i].Terminated;
+                            nextAfterClose = lines[i].NextLineStart;
+                            break;
+                        }
+                        code.Add(lines[i].Text);
+                    }
+                    var lang = fence.Groups[1].Value.Trim();
+                    EmitBlock(
+                        new MdCodeBlock(string.Join("\n", code), lang.Length > 0 ? lang : null),
+                        closed && closeTerminated,
+                        nextAfterClose);
+                    continue;
+                }
+                if (line.Text.Trim().Length == 0)
+                {
+                    FlushParagraph(line.Terminated, line.NextLineStart);
+                    if (committed && line.Terminated) stableOffset = line.NextLineStart;
+                    continue;
+                }
+                if (Heading().Match(line.Text) is { Success: true } h)
+                {
+                    FlushParagraph(line.Terminated, line.Start);
+                    EmitBlock(
+                        new MdHeading(h.Groups[1].Length, Inline(h.Groups[2].Value.Trim(), 0)),
+                        line.Terminated,
+                        line.NextLineStart);
+                    continue;
+                }
+                if (line.Text.StartsWith('>'))
+                {
+                    FlushParagraph(line.Terminated, line.Start);
+                    var quoted = new List<string>();
+                    for (; i < lines.Count && lines[i].Text.StartsWith('>'); i++)
+                        quoted.Add(lines[i].Text[1..].TrimStart());
+                    var hasBreaker = i < lines.Count;
+                    var breakerTerminated = hasBreaker && lines[i].Terminated;
+                    var nextOffset = hasBreaker ? lines[i].Start : normalizedInput.Length;
+                    i--;
+                    EmitBlock(new MdQuote(InlineLines(quoted)), breakerTerminated, nextOffset);
+                    continue;
+                }
+                if (Bullet().IsMatch(line.Text) || Numbered().IsMatch(line.Text))
+                {
+                    FlushParagraph(line.Terminated, line.Start);
+                    var ordered = Numbered().Match(line.Text) is { Success: true };
+                    var start = ordered && int.TryParse(Numbered().Match(line.Text).Groups[1].Value, out var s) ? s : 1;
+                    var items = new List<IReadOnlyList<MdInline>>();
+                    for (; i < lines.Count; i++)
+                    {
+                        var m = ordered ? Numbered().Match(lines[i].Text) : Bullet().Match(lines[i].Text);
+                        if (!m.Success) break;
+                        items.Add(Inline(m.Groups[ordered ? 2 : 1].Value, 0));
+                    }
+                    var hasBreaker = i < lines.Count;
+                    var breakerTerminated = hasBreaker && lines[i].Terminated;
+                    var nextOffset = hasBreaker ? lines[i].Start : normalizedInput.Length;
+                    i--;
+                    EmitBlock(new MdList(ordered, start, items), breakerTerminated, nextOffset);
+                    continue;
+                }
+                if (paragraph.Count == 0) paragraphStartOffset = line.Start;
+                paragraph.Add(line.Text);
+            }
+
+            FlushParagraph(breakerTerminated: false, nextStableOffset: paragraphStartOffset >= 0 ? paragraphStartOffset : stableOffset);
+
+            currentBlocks = activeBlocks.Count == 0
+                ? (stableBlocks.Count == 0 ? [] : new CombinedBlockList(stableBlocks, stableBlocks.Count, []))
+                : (stableBlocks.Count == 0 ? activeBlocks : new CombinedBlockList(stableBlocks, stableBlocks.Count, activeBlocks));
+            return currentBlocks;
+        }
+
+        readonly record struct LineSlice(string Text, int Start, int NextLineStart, bool Terminated);
+
+        // Divide text[startOffset..] esattamente come ReplaceLineEndings("\n").Split('\n'), tracciando gli offset grezzi.
+        // Un '\r' all'ultimo carattere non è considerato terminato perché il chunk successivo potrebbe iniziare con '\n'.
+        static List<LineSlice> SplitLinesWithOffsets(string text, int startOffset)
+        {
+            var result = new List<LineSlice>();
+            var lineStart = startOffset;
+            var i = startOffset;
+            while (i < text.Length)
+            {
+                var c = text[i];
+                if (c == '\r')
+                {
+                    if (i + 1 < text.Length && text[i + 1] == '\n')
+                    {
+                        result.Add(new LineSlice(text[lineStart..i], lineStart, i + 2, Terminated: true));
+                        i += 2;
+                        lineStart = i;
+                    }
+                    else
+                    {
+                        // '\r' seguito da un altro carattere (non '\n') è un fine riga definitivo; a fine stringa resta aperto.
+                        var terminated = i + 1 < text.Length;
+                        result.Add(new LineSlice(text[lineStart..i], lineStart, i + 1, Terminated: terminated));
+                        i++;
+                        lineStart = i;
+                    }
+                }
+                else if (c is '\n' or '\u0085' or '\u2028' or '\u2029')
+                {
+                    result.Add(new LineSlice(text[lineStart..i], lineStart, i + 1, Terminated: true));
+                    i++;
+                    lineStart = i;
+                }
+                else
+                {
+                    i++;
+                }
+            }
+            result.Add(new LineSlice(text[lineStart..], lineStart, text.Length, Terminated: false));
+            return result;
+        }
+
+        sealed class CombinedBlockList(List<MdBlock> stable, int stableCount, List<MdBlock> active) : IReadOnlyList<MdBlock>
+        {
+            public int Count => stableCount + active.Count;
+            public MdBlock this[int index] => index < stableCount ? stable[index] : active[index - stableCount];
+
+            public IEnumerator<MdBlock> GetEnumerator()
+            {
+                for (var i = 0; i < stableCount; i++) yield return stable[i];
+                for (var i = 0; i < active.Count; i++) yield return active[i];
+            }
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        }
+    }
+
     // Testo semplice per anteprime e notifiche: segni tolti, immagini come "🖼 nome".
     public static string PlainText(string? text) =>
         string.Join(" ", Parse(text).Select(b => b switch

@@ -1,0 +1,401 @@
+@implements IAsyncDisposable
+@inject IWorkspaceClient Ws
+@inject IJSRuntime JS
+
+@if (!Ios && !HasOlder && Projection.AllSystem)
+{
+    <div class="feed-empty">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4Z" /></svg>
+        <p>@T("ch.noMessages")</p>
+    </div>
+}
+@if (HasOlder)
+{
+    <div class="text-center my-2">
+        <button class="btn btn-sm btn-outline-secondary" disabled="@LoadingOlder" @onclick="OnLoadOlder">@T("ch.olderMessages")</button>
+    </div>
+}
+@for (var i = 0; i < Projection.Flow.Count; i++)
+{
+    var m = Projection.Flow[i];
+    if (m.Kind == AuthorKind.System && m.ParentId is null)
+    {
+        <div class="msg-system fade-in" @key="m.Id"><span>@m.Text</span><time>@m.At.ToLocalTime().ToString("HH:mm")</time></div>
+        continue;
+    }
+    var prev = i > 0 ? Projection.Flow[i - 1] : null;
+    var grouped = prev is not null && prev.Kind != AuthorKind.System && prev.Author == m.Author && m.At - prev.At < TimeSpan.FromMinutes(5) && !Projection.Replies.Contains(prev.Id) && m.ParentId is null;
+    @Message((m, grouped, false))
+    @if (Projection.Replies.Contains(m.Id))
+    {
+        <div class="thread" aria-label="@T("ch.repliesTo", m.Author)">
+            @foreach (var r in Projection.Replies[m.Id]) { @Message((r, false, true)) }
+        </div>
+    }
+}
+
+@code {
+    static readonly IReadOnlyDictionary<long, List<ReactionDto>> EmptyReactions = new Dictionary<long, List<ReactionDto>>();
+    static readonly IReadOnlyDictionary<string, string> EmptyIcons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    [Parameter, EditorRequired] public int ChannelId { get; set; }
+    [Parameter] public bool Ios { get; set; }
+    [Parameter] public string? Me { get; set; }
+    [Parameter, EditorRequired] public ChannelThreadProjection Projection { get; set; } = ChannelThreadProjection.Empty;
+    [Parameter] public IReadOnlyList<MessageDto> Messages { get; set; } = [];
+    [Parameter] public int MessagesVersion { get; set; }
+    [Parameter] public IReadOnlyList<ActionCardDto> Cards { get; set; } = [];
+    [Parameter] public int CardsVersion { get; set; }
+    [Parameter] public IReadOnlyList<TaskDto> Tasks { get; set; } = [];
+    [Parameter] public int TasksVersion { get; set; }
+    [Parameter] public IReadOnlyDictionary<long, List<ReactionDto>> Reactions { get; set; } = EmptyReactions;
+    [Parameter] public int ReactionsVersion { get; set; }
+    [Parameter] public long? ReactingTo { get; set; }
+    [Parameter] public IReadOnlyDictionary<string, string> AgentIcons { get; set; } = EmptyIcons;
+    [Parameter] public bool HasOlder { get; set; }
+    [Parameter] public bool LoadingOlder { get; set; }
+    [Parameter] public EventCallback OnLoadOlder { get; set; }
+    [Parameter] public EventCallback<MessageDto> OnStartReply { get; set; }
+    [Parameter] public EventCallback<MessageDto> OnTaskFromMessage { get; set; }
+    [Parameter] public EventCallback<(MessageDto Message, string Emoji)> OnToggleReaction { get; set; }
+    [Parameter] public EventCallback<long?> OnReactingToChanged { get; set; }
+    [Parameter] public EventCallback<ActionCardDto> OnCardUpdated { get; set; }
+    [Parameter] public EventCallback<string?> OnError { get; set; }
+
+    // ---------- Action card: stato locale delle risposte in preparazione ----------
+    readonly Dictionary<long, HashSet<string>> cardPicks = [];
+    readonly Dictionary<long, string> cardOther = [];
+    readonly HashSet<long> cardSending = [];
+    readonly Dictionary<long, string> secretValues = [];
+    IJSObjectReference? sealer;
+
+    // Stato per ShouldRender(): confronta i parametri in ingresso con l'ultimo render.
+    bool hasRendered;
+    bool shouldRender = true;
+    int lastChannelId;
+    bool lastIos;
+    string? lastMe;
+    ChannelThreadProjection? lastProjection;
+    IReadOnlyList<MessageDto>? lastMessages;
+    int lastMessagesVersion;
+    IReadOnlyList<ActionCardDto>? lastCards;
+    int lastCardsVersion;
+    IReadOnlyList<TaskDto>? lastTasks;
+    int lastTasksVersion;
+    IReadOnlyDictionary<long, List<ReactionDto>>? lastReactions;
+    int lastReactionsVersion;
+    long? lastReactingTo;
+    IReadOnlyDictionary<string, string>? lastAgentIcons;
+    bool lastHasOlder;
+    bool lastLoadingOlder;
+
+    internal int SelfRenderCount { get; private set; }
+
+    protected override void OnParametersSet()
+    {
+        if (hasRendered && lastChannelId != ChannelId)
+        {
+            cardPicks.Clear();
+            cardOther.Clear();
+            secretValues.Clear();
+            cardSending.Clear();
+        }
+
+        if (hasRendered &&
+            lastChannelId == ChannelId &&
+            lastIos == Ios &&
+            string.Equals(lastMe, Me, StringComparison.Ordinal) &&
+            ReferenceEquals(lastProjection, Projection) &&
+            ReferenceEquals(lastMessages, Messages) &&
+            lastMessagesVersion == MessagesVersion &&
+            ReferenceEquals(lastCards, Cards) &&
+            lastCardsVersion == CardsVersion &&
+            ReferenceEquals(lastTasks, Tasks) &&
+            lastTasksVersion == TasksVersion &&
+            ReferenceEquals(lastReactions, Reactions) &&
+            lastReactionsVersion == ReactionsVersion &&
+            lastReactingTo == ReactingTo &&
+            ReferenceEquals(lastAgentIcons, AgentIcons) &&
+            lastHasOlder == HasOlder &&
+            lastLoadingOlder == LoadingOlder)
+        {
+            shouldRender = false;
+            return;
+        }
+
+        shouldRender = true;
+        hasRendered = true;
+        lastChannelId = ChannelId;
+        lastIos = Ios;
+        lastMe = Me;
+        lastProjection = Projection;
+        lastMessages = Messages;
+        lastMessagesVersion = MessagesVersion;
+        lastCards = Cards;
+        lastCardsVersion = CardsVersion;
+        lastTasks = Tasks;
+        lastTasksVersion = TasksVersion;
+        lastReactions = Reactions;
+        lastReactionsVersion = ReactionsVersion;
+        lastReactingTo = ReactingTo;
+        lastAgentIcons = AgentIcons;
+        lastHasOlder = HasOlder;
+        lastLoadingOlder = LoadingOlder;
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (!shouldRender) return false;
+        shouldRender = false;
+        return true;
+    }
+
+    protected override void OnAfterRender(bool firstRender) => SelfRenderCount++;
+
+    List<ReactionDto> ReactionsOf(long messageId) => Reactions.GetValueOrDefault(messageId) ?? [];
+
+    RenderFragment Message((MessageDto M, bool Grouped, bool Reply) x) => @<text>
+        @if (x.M.Kind == AuthorKind.System)
+        {
+            <div class="msg-system fade-in" @key="x.M.Id"><span>@x.M.Text</span><time>@x.M.At.ToLocalTime().ToString("HH:mm")</time></div>
+        }
+        else
+        {
+            <article class="msg fade-in @(x.Grouped ? "grouped" : "") @(x.Reply ? "reply" : "")" @key="x.M.Id" tabindex="@(Ios ? "-1" : null)">
+                @if (x.Grouped)
+                {
+                    <span class="msg-gutter"><time>@x.M.At.ToLocalTime().ToString("HH:mm")</time></span>
+                }
+                else
+                {
+                    @if (x.M.Kind == AuthorKind.Agent) { @AgentAvatar(x.M.Author, "2rem") }
+                    else { <span class="avatar" style="@AvatarColor.Style(x.M.Author)" aria-hidden="true">@ChannelUiHelpers.Initials(x.M.Author)</span> }
+                }
+                <div class="msg-body">
+                    @if (!x.Grouped)
+                    {
+                        <div class="msg-head">
+                            <strong>@x.M.Author</strong>
+                            @if (x.M.Kind == AuthorKind.Agent) { <span class="tag">@T("log.agentTag")</span> }
+                            @if (x.M.ParentId is not null && !x.Reply) { <span class="tag">@T("log.inThread")</span> }
+                            <time>@x.M.At.ToLocalTime().ToString("HH:mm")</time>
+                        </div>
+                    }
+                    <MessageText Text="@x.M.Text" Class="msg-text" />
+                    @if (ReactionsOf(x.M.Id) is { Count: > 0 } rs)
+                    {
+                        <div class="reactions" role="group" aria-label="@T("react.label")">
+                            @foreach (var r in rs)
+                            {
+                                var mine = Me is not null && r.Users.Contains(Me);
+                                <button type="button" class="reaction @(mine ? "mine" : "")" aria-pressed="@(mine ? "true" : "false")"
+                                        title="@string.Join(", ", r.Users.Select(u => u.Split('@')[0]))" @onclick="() => OnToggleReaction.InvokeAsync((x.M, r.Emoji))">
+                                    <span aria-hidden="true">@r.Emoji</span> @r.Users.Count
+                                </button>
+                            }
+                        </div>
+                    }
+                    @foreach (var c in Cards.Where(c => c.MessageId == x.M.Id)) { @Card(c) }
+                    @foreach (var t in Tasks.Where(t => t.MessageId == x.M.Id))
+                    {
+                        @* Il task della richiesta: il suo lavoro e il risultato stanno nel thread di questo messaggio. *@
+                        <button type="button" class="msg-task" @onclick="() => OnStartReply.InvokeAsync(x.M)" title="@T("ch.openTaskThread")">
+                            <span class="sq st-@t.Status" aria-hidden="true"></span>
+                            <span>Task #@t.Id · @TaskStatusText.Label(t.Status)</span>
+                            @if (t.Assignee is { } who) { <span class="msg-task-who">· @(t.AssigneeIsAgent ? who : who.Split('@')[0])</span> }
+                        </button>
+                    }
+                </div>
+                <span class="msg-actions">
+                    @if (x.M.ParentId is null && Tasks.All(t => t.MessageId != x.M.Id))
+                    {
+                        <button type="button" class="msg-reply" @onclick="() => OnTaskFromMessage.InvokeAsync(x.M)" aria-label="@T("ch.taskFromMessage")">Task</button>
+                    }
+                    <button type="button" class="msg-reply" @onclick="() => OnStartReply.InvokeAsync(x.M)" aria-label="@T("chat.replyThread")">@T("ch.reply")</button>
+                    <button type="button" class="msg-reply" @onclick="() => OnReactingToChanged.InvokeAsync(ReactingTo == x.M.Id ? null : x.M.Id)"
+                            aria-label="@T("react.add")" aria-expanded="@(ReactingTo == x.M.Id ? "true" : "false")">☺</button>
+                    @if (ReactingTo == x.M.Id)
+                    {
+                        <span class="reaction-palette" role="menu" aria-label="@T("react.add")">
+                            @foreach (var emoji in AgentWeb.Shared.Workspace.Reactions.Allowed)
+                            {
+                                <button type="button" role="menuitem" @onclick="() => OnToggleReaction.InvokeAsync((x.M, emoji))">@emoji</button>
+                            }
+                        </span>
+                    }
+                </span>
+            </article>
+        }
+    </text>;
+
+    RenderFragment Card(ActionCardDto c) => @<div class="qcard qcard-@c.Status.ToString().ToLowerInvariant()" @key="c.Id">
+        @if (c.Status == CardStatus.Answered)
+        {
+            <div class="qcard-answer"><span class="qcard-check" aria-hidden="true">✓</span><span>@AnswerText(c)</span></div>
+            <div class="qcard-meta">@Who(c.AnsweredBy) · @c.AnsweredAt?.ToLocalTime().ToString("d MMM, HH:mm")</div>
+        }
+        else if (c.Status == CardStatus.Expired)
+        {
+            <div class="qcard-meta">@T("card.ui.expired")</div>
+        }
+        else if (c.Kind == CardKind.Secret && CanAnswer(c))
+        {
+            @* Il valore si cifra qui, nel browser, per la chiave del computer dell'agente: al server arriva solo il testo cifrato. *@
+            <form class="qcard-form" @onsubmit="() => SendSecretAsync(c)">
+                <label class="qcard-secret-name">🔒 <code>@c.SecretName</code></label>
+                <input type="password" class="form-control form-control-sm" autocomplete="off" spellcheck="false" maxlength="4000"
+                       value="@secretValues.GetValueOrDefault(c.Id)" @oninput="e => SetSecret(c, e)"
+                       aria-label="@T("secret.ui.value", c.SecretName)" placeholder="@T("secret.ui.value", c.SecretName)" />
+                <div class="qcard-row">
+                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(string.IsNullOrEmpty(secretValues.GetValueOrDefault(c.Id)) || cardSending.Contains(c.Id))">@T("secret.ui.send")</button>
+                    <span class="qcard-meta">@T("secret.ui.note", c.Machine, c.Author)</span>
+                </div>
+            </form>
+        }
+        else if (!CanAnswer(c))
+        {
+            <ul class="qcard-options qcard-readonly">@foreach (var o in c.Options) { <li>@o</li> }</ul>
+            <div class="qcard-meta">@T("card.ui.waiting", Who(c.Audience), Remaining(c))</div>
+        }
+        else
+        {
+            <form class="qcard-form" @onsubmit="() => AnswerAsync(c)">
+                @if (c.Kind != CardKind.Text)
+                {
+                    <fieldset class="qcard-options">
+                        <legend class="visually-hidden">@c.Question</legend>
+                        @foreach (var o in c.Options)
+                        {
+                            <label class="qcard-option">
+                                <input type="@(c.Kind == CardKind.Multiple ? "checkbox" : "radio")" name="card-@c.Id" class="form-check-input"
+                                       checked="@Picks(c).Contains(o)" @onchange="() => TogglePick(c, o)" />
+                                <span>@o</span>
+                            </label>
+                        }
+                    </fieldset>
+                }
+                @if (c.Kind == CardKind.Text || c.AllowOther)
+                {
+                    <input class="form-control form-control-sm" value="@cardOther.GetValueOrDefault(c.Id)" @oninput="e => SetOther(c, e.Value?.ToString())"
+                           placeholder="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.other"))" aria-label="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.otherLabel"))" maxlength="1000" />
+                }
+                <div class="qcard-row">
+                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(!Ready(c) || cardSending.Contains(c.Id))">@T("card.ui.answer")</button>
+                    <span class="qcard-meta">@(c.TaskId is { } tid ? T("card.ui.task", tid) : "")@Remaining(c)</span>
+                </div>
+            </form>
+        }
+    </div>;
+
+    bool CanAnswer(ActionCardDto c) => c.Status == CardStatus.Open && (c.Audience is null || c.Audience == Me);
+    HashSet<string> Picks(ActionCardDto c) => cardPicks.TryGetValue(c.Id, out var p) ? p : (cardPicks[c.Id] = []);
+    bool Ready(ActionCardDto c) => Picks(c).Count > 0 || !string.IsNullOrWhiteSpace(cardOther.GetValueOrDefault(c.Id));
+
+    void TogglePick(ActionCardDto c, string option)
+    {
+        var picks = Picks(c);
+        if (c.Kind == CardKind.Single) { picks.Clear(); picks.Add(option); cardOther.Remove(c.Id); }
+        else if (!picks.Remove(option)) picks.Add(option);
+        shouldRender = true;
+    }
+
+    void SetOther(ActionCardDto c, string? text)
+    {
+        cardOther[c.Id] = text ?? "";
+        if (c.Kind == CardKind.Single && !string.IsNullOrWhiteSpace(text)) Picks(c).Clear();
+        shouldRender = true;
+    }
+
+    void SetSecret(ActionCardDto c, ChangeEventArgs e)
+    {
+        secretValues[c.Id] = e.Value?.ToString() ?? "";
+        shouldRender = true;
+    }
+
+    async Task SendSecretAsync(ActionCardDto c)
+    {
+        if (secretValues.GetValueOrDefault(c.Id) is not { Length: > 0 } value || c.KeyX is null || c.KeyY is null || !cardSending.Add(c.Id)) return;
+        shouldRender = true;
+        await RunAsync(async () =>
+        {
+            try
+            {
+                sealer ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AgentWeb.Shared/sealed.js");
+                var sealedValue = await sealer.InvokeAsync<string>("sealEcdhEsA256Gcm", c.KeyX, c.KeyY, value);
+                secretValues.Remove(c.Id);
+                await OnCardUpdated.InvokeAsync(await Ws.AnswerCardAsync(c.Id, new(null, null, sealedValue)));
+            }
+            catch (Exception)
+            {
+                if ((await Ws.GetCardsAsync(c.ChannelId)).FirstOrDefault(x => x.Id == c.Id) is { } fresh) await OnCardUpdated.InvokeAsync(fresh);
+                throw;
+            }
+            finally
+            {
+                cardSending.Remove(c.Id);
+                shouldRender = true;
+            }
+        });
+    }
+
+    async Task AnswerAsync(ActionCardDto c)
+    {
+        if (!Ready(c) || !cardSending.Add(c.Id)) return;
+        shouldRender = true;
+        await RunAsync(async () =>
+        {
+            try
+            {
+                await OnCardUpdated.InvokeAsync(await Ws.AnswerCardAsync(c.Id, new([.. Picks(c)], cardOther.GetValueOrDefault(c.Id))));
+                cardPicks.Remove(c.Id);
+                cardOther.Remove(c.Id);
+            }
+            catch (Exception)
+            {
+                if ((await Ws.GetCardsAsync(c.ChannelId)).FirstOrDefault(x => x.Id == c.Id) is { } fresh) await OnCardUpdated.InvokeAsync(fresh);
+                throw;
+            }
+            finally
+            {
+                cardSending.Remove(c.Id);
+                shouldRender = true;
+            }
+        });
+    }
+
+    async Task RunAsync(Func<Task> action)
+    {
+        await OnError.InvokeAsync(null);
+        try { await action(); }
+        catch (Exception ex) { await OnError.InvokeAsync(ex.GetBaseException().Message); }
+    }
+
+    static string AnswerText(ActionCardDto c) => c.Kind == CardKind.Secret ? T("secret.ui.sent", c.SecretName, c.Machine)
+        : string.Join("; ", (c.Selected ?? []).Concat(c.Other is { } o ? [o] : []));
+
+    static string Who(string? user) => user is null ? T("card.ui.anyone") : user.Split('@')[0];
+
+    static string Remaining(ActionCardDto c)
+    {
+        if (c.ExpiresAt is not { } e) return T("card.ui.noExpiry");
+        var left = e - DateTimeOffset.UtcNow;
+        if (left <= TimeSpan.Zero) return T("card.ui.expiredShort");
+        return left.TotalHours >= 24 ? T("card.ui.leftDays", (int)left.TotalDays, left.Hours)
+            : left.TotalMinutes >= 60 ? T("card.ui.leftHours", (int)left.TotalHours) : T("card.ui.leftMinutes", Math.Max(1, (int)left.TotalMinutes));
+    }
+
+    RenderFragment AgentAvatar(string name, string size) =>
+        @<span class="avatar avatar-agent @(AgentIcons.ContainsKey(name) ? "avatar-icon" : "")" style="--size: @size" aria-hidden="true">@if (AgentIcons.TryGetValue(name, out var src))
+        {
+            <img src="@src" alt="" />
+        }
+        else
+        {
+            <text>✦</text>
+        }</span>;
+
+    public async ValueTask DisposeAsync()
+    {
+        if (sealer is not null) try { await sealer.DisposeAsync(); } catch (JSDisconnectedException) { }
+    }
+}

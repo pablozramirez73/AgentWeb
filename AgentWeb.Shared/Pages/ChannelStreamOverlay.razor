@@ -1,0 +1,188 @@
+@implements IDisposable
+@inject IWorkspaceClient Ws
+
+@foreach (var a in typing.Union(streams.Keys).ToList())
+{
+    @if (streams.TryGetValue(a, out var live) && live is { Lost: false, Text.Length: > 0 })
+    {
+        @* La risposta mentre l'agente la scrive: il messaggio salvato la sostituisce a fine lavoro. *@
+        <article class="msg msg-streaming fade-in" aria-busy="true">
+            @AgentAvatar(a, "2rem")
+            <div class="msg-body">
+                <div class="msg-head">
+                    <strong>@a</strong>
+                    <span class="tag">@T("log.agentTag")</span>
+                    @if (live.ParentId is not null) { <span class="tag">@T("log.inThread")</span> }
+                    <span class="typing-dots" role="status" aria-label="@T("ch.working", a)"><i></i><i></i><i></i></span>
+                    @StopButton(a)
+                </div>
+                <MessageText Text="@live.Text" Class="msg-text" Streaming="true" />
+            </div>
+        </article>
+    }
+    else if (typing.Contains(a))
+    {
+        <div class="typing fade-in">@AgentAvatar(a, "1.5rem")@T("ch.working", a) <span class="typing-dots"><i></i><i></i><i></i></span>@StopButton(a)</div>
+    }
+}
+@foreach (var p in peopleTyping.Keys)
+{
+    <div class="typing fade-in"><span class="avatar" style="@AvatarColor.Style(p, "1.5rem")">@ChannelUiHelpers.Initials(p)</span>@T("ch.typing", p) <span class="typing-dots"><i></i><i></i><i></i></span></div>
+}
+
+@code {
+    static readonly IReadOnlyDictionary<string, string> EmptyIcons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    [Parameter, EditorRequired] public int ChannelId { get; set; }
+    [Parameter] public IReadOnlyDictionary<string, string> AgentIcons { get; set; } = EmptyIcons;
+    [Parameter] public EventCallback<string?> OnError { get; set; }
+
+    // Risposte in arrivo (evento "stream"), per agente. Lost: perso un pezzo, si aspetta il messaggio salvato.
+    sealed record LiveReply(string Text, long? ParentId, bool Lost);
+
+    readonly HashSet<string> typing = [];
+    readonly Dictionary<string, LiveReply> streams = [];
+    readonly Dictionary<string, DateTimeOffset> peopleTyping = []; // persona -> quando scompare l'indicatore se non arriva lo stop
+    readonly HashSet<string> stopping = new(StringComparer.OrdinalIgnoreCase);
+    System.Threading.Timer? typingSweep;
+
+    int? loadedChannel;
+    IReadOnlyDictionary<string, string>? lastAgentIcons;
+    bool hasRendered;
+    bool shouldRender = true;
+
+    protected override void OnInitialized()
+    {
+        Ws.Changed += OnEvent;
+    }
+
+    internal int SelfRenderCount { get; private set; }
+
+    protected override void OnParametersSet()
+    {
+        var channelChanged = loadedChannel != ChannelId;
+        if (channelChanged)
+        {
+            loadedChannel = ChannelId;
+            typing.Clear();
+            streams.Clear();
+            peopleTyping.Clear();
+            stopping.Clear();
+        }
+
+        var iconsChanged = !ReferenceEquals(lastAgentIcons, AgentIcons);
+        if (!hasRendered || channelChanged || iconsChanged)
+        {
+            lastAgentIcons = AgentIcons;
+            hasRendered = true;
+            shouldRender = true;
+        }
+        else
+        {
+            shouldRender = false;
+        }
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (!shouldRender) return false;
+        shouldRender = false;
+        return true;
+    }
+
+    protected override void OnAfterRender(bool firstRender) => SelfRenderCount++;
+
+    void OnEvent(WorkspaceEvent e)
+    {
+        if (e.ChannelId != ChannelId) return;
+        if (e.Kind is not ("typing" or "stream" or "message")) return;
+
+        _ = InvokeAsync(() =>
+        {
+            if (e.ChannelId != ChannelId) return;
+            switch (e.Kind)
+            {
+                case "typing" when e.Agent is { } a && e.Human:
+                    if (e.Typing) { peopleTyping[a] = DateTimeOffset.UtcNow.AddSeconds(6); StartTypingSweep(); }
+                    else peopleTyping.Remove(a);
+                    break;
+                case "typing" when e.Agent is { } a:
+                    if (e.Typing) typing.Add(a);
+                    else { typing.Remove(a); streams.Remove(a); }
+                    break;
+                case "stream" when e.Agent is { } a:
+                    if (!e.Typing) streams.Remove(a);
+                    else streams[a] = NextLive(streams.GetValueOrDefault(a), e);
+                    break;
+                case "message" when e.Message is { } m:
+                    var removed = m.Kind == AuthorKind.Agent ? typing.Remove(m.Author) : peopleTyping.Remove(m.Author);
+                    if (!removed) return;
+                    break;
+                default:
+                    return;
+            }
+            shouldRender = true;
+            StateHasChanged();
+        });
+    }
+
+    // Un pezzo va dopo i primi Offset caratteri: se non combacia con quanto già ricevuto, l'anteprima è incompleta.
+    static LiveReply NextLive(LiveReply? prev, WorkspaceEvent e)
+    {
+        var text = e.Text ?? "";
+        if (e.Offset is null or 0) return new(text, e.ParentId, false);
+        return prev is { Lost: false } p && p.Text.Length == e.Offset ? p with { Text = p.Text + text } : new(prev?.Text ?? "", e.ParentId, true);
+    }
+
+    // Se lo "stop" non arriva (scheda chiusa, rete persa), l'indicatore sparisce da solo.
+    void StartTypingSweep() => typingSweep ??= new System.Threading.Timer(_ => _ = InvokeAsync(() => SweepExpiredTyping()), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+
+    internal void SweepExpiredTyping(DateTimeOffset? now = null)
+    {
+        var cutoff = now ?? DateTimeOffset.UtcNow;
+        var expired = peopleTyping.Where(p => p.Value < cutoff).Select(p => p.Key).ToList();
+        if (expired.Count == 0) return;
+        foreach (var p in expired) peopleTyping.Remove(p);
+        shouldRender = true;
+        StateHasChanged();
+    }
+
+    RenderFragment StopButton(string agent) => @<button type="button" class="btn btn-outline-secondary btn-sm stop-agent" disabled="@stopping.Contains(agent)"
+        aria-label="@T("ch.stopAgent", agent)" title="@T("ch.stopAgent", agent)" @onclick="() => StopAsync(agent)">⏹ @T("ch.stop")</button>;
+
+    async Task StopAsync(string agent)
+    {
+        if (!stopping.Add(agent)) return;
+        shouldRender = true;
+        try
+        {
+            await OnError.InvokeAsync(null);
+            await Ws.StopAgentAsync(ChannelId, agent);
+        }
+        catch (Exception ex)
+        {
+            await OnError.InvokeAsync(ex.GetBaseException().Message);
+        }
+        finally
+        {
+            stopping.Remove(agent);
+            shouldRender = true;
+        }
+    }
+
+    RenderFragment AgentAvatar(string name, string size) =>
+        @<span class="avatar avatar-agent @(AgentIcons.ContainsKey(name) ? "avatar-icon" : "")" style="--size: @size" aria-hidden="true">@if (AgentIcons.TryGetValue(name, out var src))
+        {
+            <img src="@src" alt="" />
+        }
+        else
+        {
+            <text>✦</text>
+        }</span>;
+
+    public void Dispose()
+    {
+        Ws.Changed -= OnEvent;
+        typingSweep?.Dispose();
+    }
+}
