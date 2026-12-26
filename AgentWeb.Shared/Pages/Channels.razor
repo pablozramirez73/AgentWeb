@@ -260,11 +260,12 @@
                                  @ref="composerComponent"
                                  Channel="current"
                                  Ios="Ios"
-                                 ShowStatus="@(Ios || tab != "mem")"
+                                 Draft="DraftOf(current.Id)"
+                                 UploadStatus="@(Ios || tab != "mem" ? memoryStatus : null)"
                                  Agents="channelAgents.Agents"
                                  ReplyTo="ReplyTarget"
                                  OnCancelReply="() => replyTo = null"
-                                 OnDocumentUploaded="OnDocumentUploadedAsync"
+                                 OnUploadDocument="UploadAsync"
                                  OnError="SetError" />
             }
             else if (tab == "mem")
@@ -649,6 +650,9 @@
     string? error;
     int? loadedChannel;
     ChannelComposer? composerComponent;
+    readonly Dictionary<int, ComposerDraft> drafts = []; // bozze per canale, finché la pagina è aperta
+
+    ComposerDraft DraftOf(int channelId) => drafts.TryGetValue(channelId, out var d) ? d : drafts[channelId] = new();
 
     internal int RenderCount { get; private set; }
 
@@ -942,21 +946,21 @@
         if (current is not null) await Run(async () => memoryItems = await Ws.GetChannelMemoryAsync(current.Id));
     }
 
-    Task OnDocumentUploadedAsync() => current is null ? Task.CompletedTask : Run(async () => memoryItems = await Ws.GetChannelMemoryAsync(current.Id));
-
     async Task UploadAsync(InputFileChangeEventArgs e)
     {
-        if (current is null) return;
+        if (current is not { Id: var channelId }) return;
         memoryStatus = (true, T("ch.uploading", e.File.Name));
         try
         {
             if (e.File.Size > 1_000_000) throw new InvalidOperationException(T("ch.fileTooBig"));
             using var reader = new StreamReader(e.File.OpenReadStream(1_000_000));
-            await Ws.UploadDocumentAsync(current.Id, e.File.Name, await reader.ReadToEndAsync());
+            await Ws.UploadDocumentAsync(channelId, e.File.Name, await reader.ReadToEndAsync());
+            var items = await Ws.GetChannelMemoryAsync(channelId);
+            if (current?.Id != channelId) return; // nel frattempo si è cambiato canale
             memoryStatus = (true, T("ch.uploaded", e.File.Name));
-            memoryItems = await Ws.GetChannelMemoryAsync(current.Id);
+            memoryItems = items;
         }
-        catch (Exception ex) { memoryStatus = (false, ex.GetBaseException().Message); }
+        catch (Exception ex) { if (current?.Id == channelId) memoryStatus = (false, ex.GetBaseException().Message); }
     }
 
     Task DeleteMemoryAsync(MemoryDto m) => Run(async () =>

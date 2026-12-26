@@ -142,6 +142,9 @@ public static partial class MessageMarkdown
 
         readonly record struct RawLine(string Text, int RawStart, int RawNextStart, bool IsComplete);
 
+        // Gli stessi fine riga di ReplaceLineEndings, che usa Parse.
+        static bool IsLineEnd(char c) => c is '\n' or '\r' or '\f' or '\u0085' or '\u2028' or '\u2029';
+
         static List<RawLine> SplitTailLines(string raw, int startOffset)
         {
             var lines = new List<RawLine>();
@@ -149,7 +152,7 @@ public static partial class MessageMarkdown
             while (pos < raw.Length)
             {
                 var lineStart = pos;
-                while (pos < raw.Length && raw[pos] != '\n' && raw[pos] != '\r')
+                while (pos < raw.Length && !IsLineEnd(raw[pos]))
                     pos++;
 
                 if (pos >= raw.Length)
@@ -174,7 +177,7 @@ public static partial class MessageMarkdown
                     return lines;
                 }
 
-                // raw[pos] == '\n'
+                // Un solo carattere: '\n' o uno degli altri fine riga.
                 lines.Add(new RawLine(raw[lineStart..pos], lineStart, pos + 1, true));
                 pos++;
             }

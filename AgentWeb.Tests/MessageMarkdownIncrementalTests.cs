@@ -138,6 +138,19 @@ public sealed class MessageMarkdownIncrementalTests
         AssertBlocksEqual(MessageMarkdown.Parse(crlfDoc), parser.Parse(crlfDoc));
     }
 
+    // Parse divide le righe con ReplaceLineEndings: valgono anche form feed, NEL e i separatori Unicode di riga e paragrafo.
+    [Theory]
+    [InlineData('\f')]
+    [InlineData('\u0085')]
+    [InlineData('\u2028')]
+    [InlineData('\u2029')]
+    public void IncrementalParser_MatchesFullParse_WithOtherLineEndings(char newline)
+    {
+        var text = RichDocument.Replace('\n', newline);
+        var parser = new MessageMarkdown.IncrementalParser();
+        for (var i = 1; i <= text.Length; i++) AssertBlocksEqual(MessageMarkdown.Parse(text[..i]), parser.Parse(text[..i]));
+    }
+
     [Fact]
     public void IncrementalParser_HandlesUnclosedAndFalseClosingCodeFences()
     {

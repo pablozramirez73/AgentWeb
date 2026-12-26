@@ -1,8 +1,10 @@
+using AgentWeb.Shared;
 using AgentWeb.Shared.Pages;
 using AgentWeb.Shared.Services;
 using AgentWeb.Shared.Workspace;
 using Bunit;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Forms;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentWeb.Tests;
@@ -159,6 +161,84 @@ public sealed class ChannelIsolationTests : BunitContext
         Assert.Equal(3, module.Invocations.Count(inv => inv.Identifier == "enterToSend"));
     }
 
+    // La bozza sta in Channels, una per canale: cambiare canale smonta il composer ma non deve perdere ciò che si stava scrivendo.
+    [Fact]
+    public void Draft_IsKeptPerChannel_AcrossChannelSwitch()
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        cut.Find("form.composer textarea").Input("bozza generale");
+
+        cut.Render(p => p.Add(c => c.ChannelId, 2));
+        Assert.Equal("", cut.Find("form.composer textarea").GetAttribute("value") ?? "");
+        cut.Find("form.composer textarea").Input("bozza per bob");
+
+        cut.Render(p => p.Add(c => c.ChannelId, 1));
+        Assert.Equal("bozza generale", cut.Find("form.composer textarea").GetAttribute("value"));
+
+        cut.Find("form.composer").Submit();
+        Assert.Equal((1, "bozza generale"), Assert.Single(ws.Sent));
+        Assert.Equal("", cut.Find("form.composer textarea").GetAttribute("value") ?? "");
+
+        cut.Render(p => p.Add(c => c.ChannelId, 2));
+        Assert.Equal("bozza per bob", cut.Find("form.composer textarea").GetAttribute("value"));
+    }
+
+    // Nell'app il composer si smonta anche passando a Task o Memoria.
+    [Fact]
+    public void DraftAndAsTask_SurviveTabSwitch_OnMobile()
+    {
+        var cut = Render<Channels>(p => p.AddCascadingValue(new NativeShell("iOS")).Add(c => c.ChannelId, 1));
+        cut.Find("form.composer textarea").Input("da finire");
+        cut.Find(".as-task input").Change(true);
+
+        cut.Find("button[aria-pressed]").Click();
+        Assert.Empty(cut.FindComponents<ChannelComposer>());
+        cut.Find("button[aria-pressed]").Click();
+
+        Assert.Equal("da finire", cut.Find("form.composer textarea").GetAttribute("value"));
+        Assert.True(cut.Find(".as-task input").HasAttribute("checked"));
+    }
+
+    // Documento caricato dal composer: l'esito si vede sotto il composer oppure, con la scheda Memoria aperta, lì. Mai da nessuna parte.
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "disco pieno")]
+    [InlineData(true, "disco pieno")]
+    public void ComposerUpload_ShowsItsOutcomeOnce(bool memoryTab, string? failure)
+    {
+        ws.UploadError = failure;
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        if (memoryTab) cut.FindAll("button.details-tab").Last().Click();
+
+        var input = cut.FindComponent<ChannelComposer>().FindComponents<InputFile>().Last();
+        input.UploadFiles(InputFileContent.CreateFromText("contenuto", "note.txt"));
+
+        var expected = failure ?? Lang.T("ch.uploaded", "note.txt");
+        cut.WaitForAssertion(() =>
+        {
+            var shown = cut.FindAll(failure is null ? ".text-success" : ".text-danger").Where(x => x.TextContent.Contains(expected)).ToList();
+            Assert.Equal(!memoryTab, Assert.Single(shown).ClassList.Contains("composer-status"));
+        });
+    }
+
+    // L'errore può venire da un'altra parte della pagina (qui "Ferma" su un agente): l'invio successivo lo toglie.
+    [Fact]
+    public void Sending_ClearsAnErrorRaisedElsewhere()
+    {
+        ws.StopError = "agente non raggiungibile";
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        ws.Raise(new WorkspaceEvent("typing", 1, Agent: "Capo", Typing: true));
+        cut.WaitForElement("button.stop-agent").Click();
+        cut.WaitForAssertion(() => Assert.Contains("agente non raggiungibile", cut.Markup));
+
+        cut.Find("form.composer textarea").Input("ciao");
+        cut.Find("form.composer").Submit();
+
+        cut.WaitForAssertion(() => Assert.DoesNotContain("agente non raggiungibile", cut.Markup));
+        Assert.Equal((1, "ciao"), Assert.Single(ws.Sent));
+    }
+
     [Fact]
     public void MessageText_SkipsParseAndRender_WhenTextAndClassAreUnchanged()
     {
@@ -200,6 +280,10 @@ public sealed class ChannelIsolationTests : BunitContext
 
         public void Raise(WorkspaceEvent e) => Changed?.Invoke(e);
 
+        public List<(int Channel, string Text)> Sent { get; } = [];
+        public string? UploadError { get; set; }
+        public string? StopError { get; set; }
+
         readonly List<ChannelDto> channels =
         [
             new(1, "generale", false, "alice@test.it"),
@@ -222,12 +306,12 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task StartAsync() => Task.CompletedTask;
         public Task<ReplayDto?> WatchChannelAsync(int? channelId, long afterId = -1) => Task.FromResult<ReplayDto?>(null);
         public Task SetTypingAsync(int channelId, bool typing) => Task.CompletedTask;
-        public Task<bool> StopAgentAsync(int channelId, string agent) => Task.FromResult(true);
+        public Task<bool> StopAgentAsync(int channelId, string agent) => StopError is { } x ? Task.FromException<bool>(new InvalidOperationException(x)) : Task.FromResult(true);
         public Task<ChannelAgentsDto> GetChannelAgentsAsync(int channelId) => Task.FromResult(new ChannelAgentsDto(["Capo"], [], true));
         public Task AddChannelAgentAsync(int channelId, string agent) => Task.CompletedTask;
         public Task RemoveChannelAgentAsync(int channelId, string agent) => Task.CompletedTask;
         public Task<List<MemoryDto>> GetChannelMemoryAsync(int channelId) => Task.FromResult(new List<MemoryDto>());
-        public Task UploadDocumentAsync(int channelId, string fileName, string text) => Task.CompletedTask;
+        public Task UploadDocumentAsync(int channelId, string fileName, string text) => UploadError is { } x ? Task.FromException(new InvalidOperationException(x)) : Task.CompletedTask;
         public Task DeleteMemoryAsync(int channelId, long memoryId) => Task.CompletedTask;
         public Task DeleteDocumentAsync(int channelId, string sourceId) => Task.CompletedTask;
         public Task<List<ChannelDto>> GetChannelsAsync() => Task.FromResult(new List<ChannelDto>(channels));
@@ -237,7 +321,7 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task<List<MessageDto>> GetMessagesAsync(int channelId) => Task.FromResult(new List<MessageDto>(messages.GetValueOrDefault(channelId) ?? []));
         public Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null) => Task.FromResult(new List<MessageDto>(messages.GetValueOrDefault(channelId) ?? []));
         public Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId) => Task.FromResult(new ReplayDto([], false));
-        public Task SendMessageAsync(int channelId, string text, long? parentId = null) => Task.CompletedTask;
+        public Task SendMessageAsync(int channelId, string text, long? parentId = null) { Sent.Add((channelId, text)); return Task.CompletedTask; }
         public Task MarkReadAsync(int channelId, long lastId) => Task.CompletedTask;
         public Task<List<SearchHitDto>> SearchAsync(string query) => Task.FromResult(new List<SearchHitDto>());
         public Task<string> WhoAmIAsync() => Task.FromResult("alice@test.it");

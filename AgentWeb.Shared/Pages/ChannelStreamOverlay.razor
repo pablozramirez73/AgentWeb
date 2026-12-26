@@ -85,7 +85,6 @@
     {
         if (e.ChannelId != ChannelId) return;
         if (e.Kind is not ("typing" or "stream" or "message")) return;
-        if (e.Kind == "message" && (e.Message is null || (typing.Count == 0 && peopleTyping.Count == 0))) return;
 
         _ = InvokeAsync(() =>
         {

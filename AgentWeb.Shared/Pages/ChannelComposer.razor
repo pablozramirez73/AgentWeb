@@ -21,7 +21,7 @@
 }
 @* Riquadro unico con il testo sopra e gli strumenti sotto: immagine, (fotocamera nell'app), documento, "come task", invia. *@
 <form @onsubmit="SendAsync" class="composer @(Ios ? "composer-ios" : "composer-box")">
-    <textarea class="form-control" rows="@(Ios ? 1 : 2)" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
+    <textarea class="form-control" rows="@(Ios ? 1 : 2)" @ref="composer" @bind="Draft.Text" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
               placeholder="@(Ios ? IosPlaceholder : T("ch.composer", Channel.Name))"></textarea>
     <div class="composer-tools">
         <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
@@ -41,20 +41,20 @@
         <label class="tool attach" title="@T("att.document")">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9" /></svg>
             <span class="visually-hidden">@T("att.document")</span>
-            <InputFile OnChange="UploadAsync" accept=".txt,.md,.markdown,.csv,.json,.xml,.html,.log" />
+            <InputFile OnChange="OnUploadDocument" accept=".txt,.md,.markdown,.csv,.json,.xml,.html,.log" />
         </label>
         @if (ReplyTo is null)
         {
             <label class="as-task" title="@T("ch.asTask.help")">
-                <input type="checkbox" class="form-check-input" @bind="asTask" /> @T("ch.asTask")
+                <input type="checkbox" class="form-check-input" @bind="Draft.AsTask" /> @T("ch.asTask")
             </label>
         }
-        <button class="send" type="submit" disabled="@string.IsNullOrWhiteSpace(draft)" aria-label="@T("chat.send")">
+        <button class="send" type="submit" disabled="@string.IsNullOrWhiteSpace(Draft.Text)" aria-label="@T("chat.send")">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z" /></svg>
         </button>
     </div>
 </form>
-@if (uploadStatus is { } up && ShowStatus)
+@if (UploadStatus is { } up)
 {
     <div class="composer-status small @(up.Ok ? "text-success" : "text-danger")" role="status">@up.Text</div>
 }
@@ -68,19 +68,16 @@
 
     [Parameter, EditorRequired] public ChannelDto Channel { get; set; } = default!;
     [Parameter] public bool Ios { get; set; }
-    [Parameter] public bool ShowStatus { get; set; } = true;
+    [Parameter, EditorRequired] public ComposerDraft Draft { get; set; } = default!;
+    [Parameter] public (bool Ok, string Text)? UploadStatus { get; set; } // null: niente da mostrare qui (es. lo mostra la scheda Memoria)
     [Parameter] public IReadOnlyList<string> Agents { get; set; } = [];
     [Parameter] public MessageDto? ReplyTo { get; set; }
     [Parameter] public EventCallback OnCancelReply { get; set; }
-    [Parameter] public EventCallback OnDocumentUploaded { get; set; }
+    [Parameter] public EventCallback<InputFileChangeEventArgs> OnUploadDocument { get; set; }
     [Parameter] public EventCallback<string?> OnError { get; set; }
 
-    string draft = "";
-    bool asTask;
     bool sendingImage;
-    (bool Ok, string Text)? uploadStatus;
     DateTimeOffset lastTypingSent;
-    bool reportedError;
 
     ElementReference composer;
     string? wiredComposerId;
@@ -88,7 +85,7 @@
 
     bool hasRendered;
     ChannelDto? lastChannel;
-    bool lastIos, lastShowStatus, lastAsTask, lastSendingImage;
+    bool lastIos, lastAsTask, lastSendingImage;
     IReadOnlyList<string>? lastAgents;
     MessageDto? lastReplyTo;
     string? lastDraft;
@@ -98,7 +95,7 @@
 
     string IosPlaceholder => T("ch.messageTo", Channel.With is { } to ? ChannelUiHelpers.ShortName(to) : "#" + Channel.Name);
 
-    List<string> MentionOptions => MentionTail().Match(draft) is { Success: true } m
+    List<string> MentionOptions => MentionTail().Match(Draft.Text) is { Success: true } m
         ? Agents.Where(a => a.StartsWith(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase)).Take(8).ToList()
         : [];
 
@@ -109,25 +106,23 @@
         var changed = !hasRendered
             || !Equals(Channel, lastChannel)
             || Ios != lastIos
-            || ShowStatus != lastShowStatus
             || !ReferenceEquals(Agents, lastAgents)
             || !Equals(ReplyTo, lastReplyTo)
-            || !string.Equals(draft, lastDraft, StringComparison.Ordinal)
-            || asTask != lastAsTask
+            || !string.Equals(Draft.Text, lastDraft, StringComparison.Ordinal)
+            || Draft.AsTask != lastAsTask
             || sendingImage != lastSendingImage
-            || uploadStatus != lastUploadStatus;
+            || UploadStatus != lastUploadStatus;
         if (!changed) return false;
 
         hasRendered = true;
         lastChannel = Channel;
         lastIos = Ios;
-        lastShowStatus = ShowStatus;
         lastAgents = Agents;
         lastReplyTo = ReplyTo;
-        lastDraft = draft;
-        lastAsTask = asTask;
+        lastDraft = Draft.Text;
+        lastAsTask = Draft.AsTask;
         lastSendingImage = sendingImage;
-        lastUploadStatus = uploadStatus;
+        lastUploadStatus = UploadStatus;
         return true;
     }
 
@@ -146,13 +141,13 @@
 
     void PickMention(string agent)
     {
-        draft = MentionTail().Replace(draft, "@" + agent + " ");
+        Draft.Text = MentionTail().Replace(Draft.Text, "@" + agent + " ");
         _ = composer.FocusAsync();
     }
 
     void OnDraftChanged()
     {
-        if (string.IsNullOrWhiteSpace(draft)) return;
+        if (string.IsNullOrWhiteSpace(Draft.Text)) return;
         if (DateTimeOffset.UtcNow - lastTypingSent < TimeSpan.FromSeconds(3)) return;
         lastTypingSent = DateTimeOffset.UtcNow;
         _ = Ws.SetTypingAsync(Channel.Id, true);
@@ -162,17 +157,17 @@
 
     async Task SendAsync()
     {
-        if (string.IsNullOrWhiteSpace(draft)) return;
+        if (string.IsNullOrWhiteSpace(Draft.Text)) return;
         await RunAsync(async () =>
         {
-            var text = draft.Trim();
-            draft = "";
+            var text = Draft.Text.Trim();
+            Draft.Text = "";
             lastTypingSent = default;
             var parent = ReplyTo?.Id;
             if (ReplyTo is not null) await OnCancelReply.InvokeAsync();
-            if (asTask && parent is null)
+            if (Draft.AsTask && parent is null)
             {
-                asTask = false;
+                Draft.AsTask = false;
                 await Ws.SendAsTaskAsync(Channel.Id, text);
             }
             else
@@ -194,43 +189,21 @@
                 if (e.File.Size > MaxImageBytes) throw new InvalidOperationException(T("att.tooLarge", MaxImageBytes / 1024 / 1024));
                 using var ms = new MemoryStream();
                 await e.File.OpenReadStream(MaxImageBytes).CopyToAsync(ms);
-                var caption = string.IsNullOrWhiteSpace(draft) ? null : draft.Trim();
+                var caption = string.IsNullOrWhiteSpace(Draft.Text) ? null : Draft.Text.Trim();
                 var parent = ReplyTo?.Id;
                 await Ws.SendImageAsync(Channel.Id, e.File.Name, ms.ToArray(), caption, parent);
-                draft = "";
+                Draft.Text = "";
                 if (ReplyTo is not null) await OnCancelReply.InvokeAsync();
             }
             finally { sendingImage = false; }
         });
     }
 
-    async Task UploadAsync(InputFileChangeEventArgs e)
-    {
-        uploadStatus = (true, T("ch.uploading", e.File.Name));
-        try
-        {
-            if (e.File.Size > 1_000_000) throw new InvalidOperationException(T("ch.fileTooBig"));
-            using var reader = new StreamReader(e.File.OpenReadStream(1_000_000));
-            await Ws.UploadDocumentAsync(Channel.Id, e.File.Name, await reader.ReadToEndAsync());
-            uploadStatus = (true, T("ch.uploaded", e.File.Name));
-            await OnDocumentUploaded.InvokeAsync();
-        }
-        catch (Exception ex) { uploadStatus = (false, ex.GetBaseException().Message); }
-    }
-
     async Task RunAsync(Func<Task> action)
     {
-        if (reportedError)
-        {
-            reportedError = false;
-            await OnError.InvokeAsync(null);
-        }
+        await OnError.InvokeAsync(null); // un nuovo invio toglie l'errore precedente, da qualunque parte della pagina arrivi
         try { await action(); }
-        catch (Exception ex)
-        {
-            reportedError = true;
-            await OnError.InvokeAsync(ex.GetBaseException().Message);
-        }
+        catch (Exception ex) { await OnError.InvokeAsync(ex.GetBaseException().Message); }
     }
 
     public async ValueTask DisposeAsync()
