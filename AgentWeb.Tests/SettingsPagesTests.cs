@@ -29,6 +29,26 @@ public sealed class SettingsPagesTests
 
     // Il token API vale per MCP e per gli agenti esposti via A2A: la pagina lo dice e mostra l'indirizzo /a2a/<nome>.
     [Fact]
+    public async Task AppearancePage_HasContrastSwitcher_AndThemeJsSupportsHighContrast()
+    {
+        using var app = new TestApp();
+        await app.CreateUserAsync("alice@test.it");
+        using var browser = await BrowserLoginAsync(app, "alice@test.it");
+
+        var html = WebUtility.HtmlDecode(await (await browser.GetAsync("/appearance")).Content.ReadAsStringAsync());
+        Assert.Contains("Contrasto", html);
+        Assert.Contains("Alto contrasto", html);
+        Assert.Contains("name=\"contrast\"", html);
+
+        var js = await browser.GetStringAsync("/_content/AgentWeb.Shared/theme.js");
+        Assert.Contains("agentweb-contrast", js);
+        Assert.Contains("prefers-contrast: more", js);
+        Assert.Contains("getContrast", js);
+        Assert.Contains("setContrast", js);
+    }
+
+    // Il token API vale per MCP e per gli agenti esposti via A2A: la pagina lo dice e mostra l'indirizzo /a2a/<nome>.
+    [Fact]
     public async Task DevicesPage_ExplainsTheTokenAlsoForA2A()
     {
         using var app = new TestApp();
