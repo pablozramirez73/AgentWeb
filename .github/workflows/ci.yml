@@ -1,4 +1,4 @@
-# Test su ogni pull request e push su main, con Postgres e pgvector.
+# Su ogni pull request e push su main: test con Postgres e pgvector, e build dell'immagine Docker del server.
 # Il deploy sul VPS resta quello del server: /opt/agentweb/deploy/compose.yaml (build da /opt/agentweb/src).
 name: CI
 
@@ -38,3 +38,11 @@ jobs:
           dotnet-version: 11.0.x
       # Solo i progetti per Linux: l'app MAUI (Android/iOS) non serve al server.
       - run: dotnet test AgentWeb.Tests/AgentWeb.Tests.csproj -c Release
+
+  # L'immagine di produzione si compila (Dockerfile): qui si verifica soltanto, niente push su un registry.
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t agentweb-server:ci .
