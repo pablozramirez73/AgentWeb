@@ -25,44 +25,63 @@ else
     @foreach (var l in settings.LocalAgents)
     {
         var llm = l.Llm;
+        var localId = FormField.InstanceId(l);
         <div class="card mb-3"><div class="card-body">
             <div class="row g-2">
-                <div class="col-md-4"><label class="form-label">@T("agents.name")</label><input class="form-control" @bind="l.Name" placeholder="@T("agents.name.placeholder")" />
-                    <div class="form-text">@T("agents.name.help")</div></div>
-                <div class="col-md-8"><label class="form-label">@T("agents.purpose")</label>
-                    <textarea class="form-control" rows="3" @bind="l.Prompt" placeholder="@T("agents.purpose.placeholder")"></textarea></div>
+                <FormField Id="agent-name" InstanceKey="l" Class="col-md-4" Label="@T("agents.name")" Required="true"
+                           HelpText="@T("agents.name.help")" Error="@FieldError(l, "name")" Context="field">
+                    <input id="@field.InputId" class="form-control" @bind="l.Name" placeholder="@T("agents.name.placeholder")"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                </FormField>
+                <FormField Id="agent-prompt" InstanceKey="l" Class="col-md-8" Label="@T("agents.purpose")" Required="true"
+                           Error="@FieldError(l, "prompt")" Context="field">
+                    <textarea id="@field.InputId" class="form-control" rows="3" @bind="l.Prompt" placeholder="@T("agents.purpose.placeholder")"
+                              required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"></textarea>
+                </FormField>
                 @if (l.Protocol == AgentProtocols.A2A)
                 {
-                    <div class="col-md-8"><label class="form-label">@T("agents.publicDescription")</label>
-                        <textarea class="form-control" rows="2" @bind="l.PublicDescription" placeholder="@T("agents.publicDescription.placeholder")"></textarea>
-                        <div class="form-text">@T("agents.publicDescription.help")</div></div>
-                    <div class="col-md-8"><label class="form-label">@T("agents.publicSkills")</label>
-                        <input class="form-control" value="@string.Join(", ", l.PublicSkills)" placeholder="@T("agents.publicSkills.placeholder")"
+                    <FormField Id="agent-public-description" InstanceKey="l" Class="col-md-8" Label="@T("agents.publicDescription")"
+                               HelpText="@T("agents.publicDescription.help")" Context="field">
+                        <textarea id="@field.InputId" class="form-control" rows="2" @bind="l.PublicDescription" placeholder="@T("agents.publicDescription.placeholder")"
+                                  aria-describedby="@field.DescribedById"></textarea>
+                    </FormField>
+                    <FormField Id="agent-public-skills" InstanceKey="l" Class="col-md-8" Label="@T("agents.publicSkills")"
+                               HelpText="@T("agents.publicSkills.help")" Error="@FieldError(l, "public-skills")" Context="field">
+                        <input id="@field.InputId" class="form-control" value="@string.Join(", ", l.PublicSkills)" placeholder="@T("agents.publicSkills.placeholder")"
+                               aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
                                @onchange="e => SetSkills(l, e.Value)" />
-                        <div class="form-text">@T("agents.publicSkills.help")</div></div>
+                    </FormField>
                 }
-                <div class="col-md-4"><label class="form-label">@T("agents.protocol")</label>
-                    <select class="form-select" @bind="l.Protocol">
+                <FormField Id="agent-protocol" InstanceKey="l" Class="col-md-4" Label="@T("agents.protocol")"
+                           HelpText="@AgentProtocols.All.First(p => p.Value == l.Protocol).Help" Error="@FieldError(l, "protocol")" Context="field">
+                    <select id="@field.InputId" class="form-select" @bind="l.Protocol"
+                            aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById">
                         @foreach (var p in AgentProtocols.All) { <option value="@p.Value">@p.Label</option> }
                     </select>
-                    <div class="form-text">@AgentProtocols.All.First(p => p.Value == l.Protocol).Help</div></div>
+                </FormField>
             </div>
 
             <h6 class="mt-3 mb-1">@T("agents.limits")</h6>
             <div class="form-text mb-2">@T("agents.limits.help")</div>
             <div class="row g-2">
-                <div class="col-sm-6 col-md-3"><label class="form-label">@T("agents.timeoutMinutes")</label>
-                    <input type="number" class="form-control" min="0" max="@AgentSettings.MaxTimeoutMinutes" step="1" @bind="l.TimeoutMinutes" /></div>
-                <div class="col-sm-6 col-md-3"><label class="form-label">@T("agents.tokenBudget")</label>
+                <FormField Id="agent-timeout" InstanceKey="l" Class="col-sm-6 col-md-3" Label="@T("agents.timeoutMinutes")"
+                           Error="@FieldError(l, "timeout")" Context="field">
+                    <input id="@field.InputId" type="number" class="form-control" min="0" max="@AgentSettings.MaxTimeoutMinutes" step="1" @bind="l.TimeoutMinutes"
+                           aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                </FormField>
+                <FormField Id="agent-token-budget" InstanceKey="l" Class="col-sm-6 col-md-3" Label="@T("agents.tokenBudget")"
+                           HelpText="@(l.DaemonOwner is not null ? T("agents.tokenBudget.daemon") : null)" Error="@FieldError(l, "token-budget")" Context="field">
                     @if (l.DaemonOwner is null)
                     {
-                        <input type="number" class="form-control" min="0" step="1000" @bind="l.TokenBudget" />
+                        <input id="@field.InputId" type="number" class="form-control" min="0" step="1000" @bind="l.TokenBudget"
+                               aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
                     }
                     else
                     {
-                        <input type="text" class="form-control" value="—" disabled title="@T("agents.tokenBudget.daemon")" />
-                        <div class="form-text">@T("agents.tokenBudget.daemon")</div>
-                    }</div>
+                        <input id="@field.InputId" type="text" class="form-control" value="—" disabled title="@T("agents.tokenBudget.daemon")"
+                               aria-describedby="@field.DescribedById" />
+                    }
+                </FormField>
             </div>
 
             <h6 class="mt-3 mb-2">@T("agents.tools")</h6>
@@ -88,52 +107,78 @@ else
             <div class="form-text mb-2">@T("agents.files.help") @(allowExecute ? "" : T("agents.files.noExecute"))</div>
             @foreach (var r in l.Files)
             {
-                <div class="d-flex gap-3 align-items-center mb-2 flex-wrap">
-                    <input class="form-control form-control-sm" style="max-width:22rem" @bind="r.Path" placeholder="docs/**" aria-label="@T("agents.files.path")" />
-                    <label class="form-check mb-0"><input type="checkbox" class="form-check-input" @bind="r.Read" /> @T("agents.files.read")</label>
-                    <label class="form-check mb-0"><input type="checkbox" class="form-check-input" @bind="r.Write" /> @T("agents.files.write")</label>
-                    <label class="form-check mb-0"><input type="checkbox" class="form-check-input" @bind="r.Execute" disabled="@(!allowExecute && !r.Execute)" /> @T("agents.files.execute")</label>
-                    <button class="btn btn-sm btn-link text-danger" @onclick="() => l.Files.Remove(r)">@T("account.remove")</button>
+                <div class="d-flex gap-3 align-items-end mb-2 flex-wrap">
+                    <FormField Id="agent-file-path" InstanceKey="r" Label="@T("agents.files.path")" LabelClass="form-label small mb-1"
+                               Error="@FieldError(r, "file-path")" Context="field">
+                        <input id="@field.InputId" class="form-control form-control-sm" style="max-width:22rem" @bind="r.Path" placeholder="docs/**"
+                               aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                    </FormField>
+                    <label class="form-check mb-1"><input type="checkbox" class="form-check-input" @bind="r.Read" /> @T("agents.files.read")</label>
+                    <label class="form-check mb-1"><input type="checkbox" class="form-check-input" @bind="r.Write" /> @T("agents.files.write")</label>
+                    <label class="form-check mb-1"><input type="checkbox" class="form-check-input" @bind="r.Execute" disabled="@(!allowExecute && !r.Execute)" /> @T("agents.files.execute")</label>
+                    <button class="btn btn-sm btn-link text-danger mb-1" @onclick="() => l.Files.Remove(r)">@T("account.remove")</button>
                 </div>
             }
             <button class="btn btn-sm btn-outline-secondary" @onclick="() => l.Files.Add(new() { Read = true })">+ @T("agents.files.add")</button>
 
             <h6 class="mt-3 mb-2">LLM</h6>
             <div class="row g-2">
-                <div class="col-md-4"><label class="form-label">@T("agents.kind")</label>
-                    <select class="form-select" value="@llm.Kind" @onchange="e => ChangeKind(llm, (string)e.Value!)">
+                <FormField Id="agent-llm-kind" InstanceKey="l" Class="col-md-4" Label="@T("agents.kind")"
+                           Error="@FieldError(l, "llm-kind")" Context="field">
+                    <select id="@field.InputId" class="form-select" value="@llm.Kind" @onchange="e => ChangeKind(llm, (string)e.Value!)"
+                            aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById">
                         @foreach (var k in LlmKinds.All) { <option value="@k.Kind">@k.Label</option> }
-                    </select></div>
+                    </select>
+                </FormField>
                 @if (llm.Kind == LlmKinds.Daemon)
                 {
-                    <div class="col-md-8"><label class="form-label">@T("agents.daemonUser")</label>
-                        <input class="form-control" type="email" @bind="llm.Url" placeholder="alice@example.com" />
-                        <small class="text-muted">@T("agents.onTheirComputer") <code>agentweb daemon --runtime claude="claude -p"</code>. @T("agents.daemonScope")</small></div>
+                    <FormField Id="agent-llm-daemon-user" InstanceKey="l" Class="col-md-8" Label="@T("agents.daemonUser")" Required="@l.Enabled"
+                               Error="@FieldError(l, "llm-url")" Context="field">
+                        <HelpContent>@T("agents.onTheirComputer") <code>agentweb daemon --runtime claude="claude -p"</code>. @T("agents.daemonScope")</HelpContent>
+                        <ChildContent>
+                            <input id="@field.InputId" class="form-control" type="email" @bind="llm.Url" placeholder="alice@example.com"
+                                   required="@field.IsRequired" aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                        </ChildContent>
+                    </FormField>
                 }
                 else
                 {
-                    <div class="col-md-8"><label class="form-label">URL</label><input class="form-control" @bind="llm.Url" /></div>
-                    <div class="col-md-6"><label class="form-label">@T("agents.apiToken") @(LlmKinds.All.First(k => k.Kind == llm.Kind).NeedsKey ? "" : T("agents.optional"))</label>
-                        <input class="form-control" type="password" autocomplete="off" @bind="llm.ApiKey" /></div>
+                    var needsApiKey = LlmKinds.All.First(k => k.Kind == llm.Kind).NeedsKey;
+                    <FormField Id="agent-llm-url" InstanceKey="l" Class="col-md-8" Label="URL" Required="@l.Enabled"
+                               Error="@FieldError(l, "llm-url")" Context="field">
+                        <input id="@field.InputId" class="form-control" @bind="llm.Url"
+                               required="@field.IsRequired" aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                    </FormField>
+                    <FormField Id="agent-llm-apikey" InstanceKey="l" Class="col-md-6"
+                               Label="@($"{T("agents.apiToken")}{(needsApiKey ? "" : " " + T("agents.optional"))}")"
+                               Required="@(l.Enabled && llm.Kind is LlmKinds.OllamaCloud or LlmKinds.Anthropic)"
+                               Error="@FieldError(l, "llm-apikey")" Context="field">
+                        <input id="@field.InputId" class="form-control" type="password" autocomplete="off" @bind="llm.ApiKey"
+                               required="@field.IsRequired" aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                    </FormField>
                 }
-                <div class="col-md-6"><label class="form-label">@(llm.Kind == LlmKinds.Daemon ? "Runtime" : T("stats.model"))</label>
+                <FormField Id="agent-llm-model" InstanceKey="l" Class="col-md-6" Label="@(llm.Kind == LlmKinds.Daemon ? "Runtime" : T("stats.model"))"
+                           Required="@l.Enabled" Error="@FieldError(l, "llm-model")" Context="field">
                     <div class="input-group">
                         @if (models.GetValueOrDefault(llm) is { Count: > 0 } list)
                         {
-                            <select class="form-select" @bind="llm.DefaultModel">
+                            <select id="@field.InputId" class="form-select" @bind="llm.DefaultModel"
+                                    required="@field.IsRequired" aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById">
                                 @if (!list.Contains(llm.DefaultModel)) { <option value="@llm.DefaultModel">@(llm.DefaultModel is { Length: > 0 } ? llm.DefaultModel : T("agents.choose"))</option> }
                                 @foreach (var m in list) { <option value="@m">@m</option> }
                             </select>
                         }
                         else
                         {
-                            <input class="form-control" @bind="llm.DefaultModel" placeholder="@ModelHint(llm.Kind)" />
+                            <input id="@field.InputId" class="form-control" @bind="llm.DefaultModel" placeholder="@ModelHint(llm.Kind)"
+                                   required="@field.IsRequired" aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
                         }
                         <button class="btn btn-outline-secondary" type="button" disabled="@busy" @onclick="() => LoadModelsAsync(llm)">@T("agents.loadModels")</button>
-                    </div></div>
+                    </div>
+                </FormField>
             </div>
             <div class="d-flex gap-2 align-items-center mt-3 flex-wrap">
-                <div class="form-check me-2"><input class="form-check-input" type="checkbox" id="local-@l.GetHashCode()" @bind="l.Enabled" /><label class="form-check-label" for="local-@l.GetHashCode()">@T("agents.enabled")</label></div>
+                <div class="form-check me-2"><input class="form-check-input" type="checkbox" id="local-@localId" @bind="l.Enabled" /><label class="form-check-label" for="local-@localId">@T("agents.enabled")</label></div>
                 <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="() => TestAsync(llm, () => Store.TestLlmAsync(llm), 120)">@T("agents.testLlm")</button>
                 <button class="btn btn-sm btn-outline-danger" @onclick="() => { settings.LocalAgents.Remove(l); results.Remove(llm); }">@T("account.remove")</button>
                 <ResultText Result="@results.GetValueOrDefault(llm)" />
@@ -145,29 +190,50 @@ else
     <h4 class="mt-4">@T("agents.mcpServers")</h4>
     @foreach (var s in settings.McpServers)
     {
+        var mcpId = FormField.InstanceId(s);
         <div class="card mb-3"><div class="card-body">
             <div class="row g-2">
-                <div class="col-md-3"><label class="form-label">@T("agents.name")</label><input class="form-control" @bind="s.Name" /></div>
-                <div class="col-md-2"><label class="form-label">@T("agents.transport")</label>
-                    <select class="form-select" @bind="s.Transport">
+                <FormField Id="mcp-name" InstanceKey="s" Class="col-md-3" Label="@T("agents.name")" Required="true"
+                           Error="@FieldError(s, "name")" Context="field">
+                    <input id="@field.InputId" class="form-control" @bind="s.Name"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                </FormField>
+                <FormField Id="mcp-transport" InstanceKey="s" Class="col-md-2" Label="@T("agents.transport")"
+                           Error="@FieldError(s, "transport")" Context="field">
+                    <select id="@field.InputId" class="form-select" @bind="s.Transport"
+                            aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById">
                         <option value="http">HTTP (Streamable)</option>
                         <option value="stdio" disabled="@(!allowStdio)">@T("agents.stdioDev")</option>
-                    </select></div>
+                    </select>
+                </FormField>
                 @if (s.Transport == "stdio")
                 {
-                    <div class="col-md-3"><label class="form-label">@T("agents.command")</label><input class="form-control" @bind="s.Command" placeholder="npx" /></div>
-                    <div class="col-md-4"><label class="form-label">@T("agents.arguments")</label><input class="form-control" @bind="s.Arguments" placeholder="-y @@modelcontextprotocol/server-everything" /></div>
+                    <FormField Id="mcp-command" InstanceKey="s" Class="col-md-3" Label="@T("agents.command")" Required="true"
+                               Error="@FieldError(s, "command")" Context="field">
+                        <input id="@field.InputId" class="form-control" @bind="s.Command" placeholder="npx"
+                               required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                    </FormField>
+                    <FormField Id="mcp-arguments" InstanceKey="s" Class="col-md-4" Label="@T("agents.arguments")" Context="field">
+                        <input id="@field.InputId" class="form-control" @bind="s.Arguments" placeholder="-y @@modelcontextprotocol/server-everything" />
+                    </FormField>
                 }
                 else
                 {
-                    <div class="col-md-7"><label class="form-label">URL</label><input class="form-control" @bind="s.Url" placeholder="https://server/mcp" /></div>
-                    <div class="col-12"><label class="form-label">@T("agents.headers")</label>
-                        <textarea class="form-control font-monospace" rows="2" @bind="s.Headers" placeholder="Authorization: Bearer ..."></textarea></div>
+                    <FormField Id="mcp-url" InstanceKey="s" Class="col-md-7" Label="URL" Required="true"
+                               Error="@FieldError(s, "url")" Context="field">
+                        <input id="@field.InputId" class="form-control" @bind="s.Url" placeholder="https://server/mcp"
+                               required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                    </FormField>
+                    <FormField Id="mcp-headers" InstanceKey="s" Class="col-12" Label="@T("agents.headers")"
+                               Error="@FieldError(s, "headers")" Context="field">
+                        <textarea id="@field.InputId" class="form-control font-monospace" rows="2" @bind="s.Headers" placeholder="Authorization: Bearer ..."
+                                  aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"></textarea>
+                    </FormField>
                 }
             </div>
             <div class="d-flex gap-2 align-items-center mt-2">
-                <div class="form-check me-2"><input class="form-check-input" type="checkbox" id="mcp-@s.GetHashCode()" @bind="s.Enabled" /><label class="form-check-label" for="mcp-@s.GetHashCode()">@T("agents.enabled")</label></div>
-                <div class="form-check me-2" title="@T("agents.mcpTrusted.help")"><input class="form-check-input" type="checkbox" id="mcp-trusted-@s.GetHashCode()" @bind="s.Trusted" /><label class="form-check-label" for="mcp-trusted-@s.GetHashCode()">@T("agents.mcpTrusted")</label></div>
+                <div class="form-check me-2"><input class="form-check-input" type="checkbox" id="mcp-@mcpId" @bind="s.Enabled" /><label class="form-check-label" for="mcp-@mcpId">@T("agents.enabled")</label></div>
+                <div class="form-check me-2" title="@T("agents.mcpTrusted.help")"><input class="form-check-input" type="checkbox" id="mcp-trusted-@mcpId" @bind="s.Trusted" /><label class="form-check-label" for="mcp-trusted-@mcpId">@T("agents.mcpTrusted")</label></div>
                 <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="() => TestAsync(s, () => Store.TestMcpAsync(s))">@T("agents.test")</button>
                 <button class="btn btn-sm btn-outline-danger" @onclick="() => { settings.McpServers.Remove(s); results.Remove(s); }">@T("account.remove")</button>
                 <ResultText Result="@results.GetValueOrDefault(s)" />
@@ -179,14 +245,25 @@ else
     <h4 class="mt-4">@T("agents.a2a")</h4>
     @foreach (var a in settings.A2AAgents)
     {
+        var a2aId = FormField.InstanceId(a);
         <div class="card mb-3"><div class="card-body">
             <div class="row g-2">
-                <div class="col-md-3"><label class="form-label">@T("agents.debateName")</label><input class="form-control" @bind="a.Name" /></div>
-                <div class="col-md-5"><label class="form-label">@T("agents.baseUrl")</label><input class="form-control" @bind="a.Url" placeholder="http://localhost:5048" /></div>
-                <div class="col-md-4"><label class="form-label">Bearer token @T("agents.optional")</label><input class="form-control" type="password" autocomplete="off" @bind="a.BearerToken" /></div>
+                <FormField Id="a2a-name" InstanceKey="a" Class="col-md-3" Label="@T("agents.debateName")" Required="true"
+                           Error="@FieldError(a, "name")" Context="field">
+                    <input id="@field.InputId" class="form-control" @bind="a.Name"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                </FormField>
+                <FormField Id="a2a-url" InstanceKey="a" Class="col-md-5" Label="@T("agents.baseUrl")" Required="true"
+                           Error="@FieldError(a, "url")" Context="field">
+                    <input id="@field.InputId" class="form-control" @bind="a.Url" placeholder="http://localhost:5048"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                </FormField>
+                <FormField Id="a2a-token" InstanceKey="a" Class="col-md-4" Label="@($"Bearer token {T("agents.optional")}")" Context="field">
+                    <input id="@field.InputId" class="form-control" type="password" autocomplete="off" @bind="a.BearerToken" />
+                </FormField>
             </div>
             <div class="d-flex gap-2 align-items-center mt-2">
-                <div class="form-check me-2"><input class="form-check-input" type="checkbox" id="a2a-@a.GetHashCode()" @bind="a.Enabled" /><label class="form-check-label" for="a2a-@a.GetHashCode()">@T("agents.enabled")</label></div>
+                <div class="form-check me-2"><input class="form-check-input" type="checkbox" id="a2a-@a2aId" @bind="a.Enabled" /><label class="form-check-label" for="a2a-@a2aId">@T("agents.enabled")</label></div>
                 <button class="btn btn-sm btn-outline-primary" disabled="@busy" @onclick="() => TestAsync(a, () => Store.TestA2AAsync(a))">@T("agents.test")</button>
                 <button class="btn btn-sm btn-outline-danger" @onclick="() => { settings.A2AAgents.Remove(a); results.Remove(a); }">@T("account.remove")</button>
                 <ResultText Result="@results.GetValueOrDefault(a)" />
@@ -220,14 +297,21 @@ else
     private AgentSettings settings = new();
     private readonly Dictionary<object, (bool Ok, string Text)> results = [];
     private List<string> errors = [];
+    private List<AgentValidationError> validationErrors = [];
     private bool busy, saved, allowStdio, allowExecute;
     private bool? allowed; // null finché non si sa (o il controllo non è riuscito)
+
+    private string? FieldError(object target, string field)
+    {
+        var messages = validationErrors.Where(e => e.Matches(target, field)).Select(e => e.Message).ToList();
+        return messages.Count == 0 ? null : string.Join(" ", messages);
+    }
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
     private async Task LoadAsync()
     {
-        results.Clear(); models.Clear(); errors = []; saved = false;
+        results.Clear(); models.Clear(); errors = []; validationErrors = []; saved = false;
         try
         {
             allowed ??= await Admin.IsAdminAsync();
@@ -305,7 +389,8 @@ else
     private async Task Save()
     {
         saved = false;
-        errors = settings.Validate(allowStdio, allowExecute);
+        validationErrors = settings.ValidateDetailed(allowStdio, allowExecute);
+        errors = validationErrors.Select(e => e.Message).ToList();
         if (errors.Count > 0) return;
         busy = true;
         try { await Store.SaveAsync(settings); saved = true; }

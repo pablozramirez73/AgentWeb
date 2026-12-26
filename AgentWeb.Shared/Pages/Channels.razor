@@ -805,10 +805,15 @@
         {
             @* Il valore si cifra qui, nel browser, per la chiave del computer dell'agente: al server arriva solo il testo cifrato. *@
             <form class="qcard-form" @onsubmit="() => SendSecretAsync(c)">
-                <label class="qcard-secret-name">🔒 <code>@c.SecretName</code></label>
-                <input type="password" class="form-control form-control-sm" autocomplete="off" spellcheck="false" maxlength="4000"
-                       value="@secretValues.GetValueOrDefault(c.Id)" @oninput="e => SetSecret(c, e)"
-                       aria-label="@T("secret.ui.value", c.SecretName)" placeholder="@T("secret.ui.value", c.SecretName)" />
+                <FormField Id="card-secret" InstanceKey="c.Id" LabelClass="qcard-secret-name" Required="true" Context="field">
+                    <LabelContent>🔒 <code>@c.SecretName</code></LabelContent>
+                    <ChildContent>
+                        <input id="@field.InputId" type="password" class="form-control form-control-sm" autocomplete="off" spellcheck="false" maxlength="4000"
+                               required aria-required="@field.AriaRequired"
+                               value="@secretValues.GetValueOrDefault(c.Id)" @oninput="e => SetSecret(c, e)"
+                               placeholder="@T("secret.ui.value", c.SecretName)" />
+                    </ChildContent>
+                </FormField>
                 <div class="qcard-row">
                     <button class="btn btn-primary btn-sm" type="submit" disabled="@(string.IsNullOrEmpty(secretValues.GetValueOrDefault(c.Id)) || cardSending.Contains(c.Id))">@T("secret.ui.send")</button>
                     <span class="qcard-meta">@T("secret.ui.note", c.Machine, c.Author)</span>
@@ -839,8 +844,12 @@
                 }
                 @if (c.Kind == CardKind.Text || c.AllowOther)
                 {
-                    <input class="form-control form-control-sm" value="@cardOther.GetValueOrDefault(c.Id)" @oninput="e => SetOther(c, e.Value?.ToString())"
-                           placeholder="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.other"))" aria-label="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.otherLabel"))" maxlength="1000" />
+                    <FormField Id="card-answer" InstanceKey="c.Id" Label="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.otherLabel"))"
+                               LabelClass="qcard-field-label" Required="@(c.Kind == CardKind.Text)" Context="field">
+                        <input id="@field.InputId" class="form-control form-control-sm" value="@cardOther.GetValueOrDefault(c.Id)" @oninput="e => SetOther(c, e.Value?.ToString())"
+                               required="@field.IsRequired" aria-required="@field.AriaRequired"
+                               placeholder="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.other"))" maxlength="1000" />
+                    </FormField>
                 }
                 <div class="qcard-row">
                     <button class="btn btn-primary btn-sm" type="submit" disabled="@(!Ready(c) || cardSending.Contains(c.Id))">@T("card.ui.answer")</button>

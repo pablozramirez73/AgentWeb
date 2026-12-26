@@ -281,8 +281,11 @@
 .attach svg { width: 1.1rem; height: 1.1rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Scheda segreto */
-.qcard-secret-name { font-size: .85rem; color: var(--text-2); }
-.qcard-secret-name code { font-family: var(--mono); font-size: .85em; background: var(--surface-2); border-radius: var(--r-xs); padding: .08rem .4rem; }
+.qcard-secret-name,
+.qcard-form ::deep .qcard-secret-name { display: block; font-size: .85rem; color: var(--text-2); margin-bottom: .25rem; }
+.qcard-secret-name code,
+.qcard-form ::deep .qcard-secret-name code { font-family: var(--mono); font-size: .85em; background: var(--surface-2); border-radius: var(--r-xs); padding: .08rem .4rem; }
+.qcard-form ::deep .qcard-field-label { display: block; font-size: .82rem; font-weight: 600; color: var(--text-2); margin-bottom: .25rem; }
 
 /* ---------- Desktop: layout da app di chat ----------
    Elenco canali a sinistra a tutta altezza (colore --sidebar), il canale a destra con intestazione su una riga,

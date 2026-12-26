@@ -205,66 +205,75 @@ public sealed partial class AgentSettings
     public LocalAgentConfig? FindLocal(string name) =>
         LocalAgents.FirstOrDefault(a => a.Enabled && a.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
 
-    public List<string> Validate(bool allowStdio, bool allowExecute = false)
+    public List<string> Validate(bool allowStdio, bool allowExecute = false) =>
+        ValidateDetailed(allowStdio, allowExecute).Select(e => e.Message).ToList();
+
+    public List<AgentValidationError> ValidateDetailed(bool allowStdio, bool allowExecute = false)
     {
-        var errors = new List<string>();
+        var errors = new List<AgentValidationError>();
+        void Add(string message, string? field = null, params object[] targets) =>
+            errors.Add(new AgentValidationError(message, field, targets));
+
         foreach (var a in LocalAgents.Where(a => a.Enabled))
         {
             var p = a.Llm;
-            if (LlmKinds.All.All(k => k.Kind != p.Kind)) errors.Add(T("val.llmKind", a.Name, p.Kind));
+            if (LlmKinds.All.All(k => k.Kind != p.Kind)) Add(T("val.llmKind", a.Name, p.Kind), "llm-kind", a);
             if (p.Kind == LlmKinds.Daemon ? !p.Url.Contains('@') : !IsHttpUrl(p.Url))
-                errors.Add(T(p.Kind == LlmKinds.Daemon ? "val.daemonUser" : "val.llmUrl", a.Name));
+                Add(T(p.Kind == LlmKinds.Daemon ? "val.daemonUser" : "val.llmUrl", a.Name), "llm-url", a);
             if (p.Kind is LlmKinds.OllamaCloud or LlmKinds.Anthropic && string.IsNullOrWhiteSpace(p.ApiKey))
-                errors.Add(T("val.apiKey", a.Name));
-            if (string.IsNullOrWhiteSpace(p.DefaultModel)) errors.Add(T("val.model", a.Name));
-            if (AgentProtocols.All.All(x => x.Value != a.Protocol)) errors.Add(T("val.protocol", a.Name, a.Protocol));
-            if (a.TimeoutMinutes is < 0 or > MaxTimeoutMinutes) errors.Add(T("val.timeout", a.Name, MaxTimeoutMinutes));
+                Add(T("val.apiKey", a.Name), "llm-apikey", a);
+            if (string.IsNullOrWhiteSpace(p.DefaultModel)) Add(T("val.model", a.Name), "llm-model", a);
+            if (AgentProtocols.All.All(x => x.Value != a.Protocol)) Add(T("val.protocol", a.Name, a.Protocol), "protocol", a);
+            if (a.TimeoutMinutes is < 0 or > MaxTimeoutMinutes) Add(T("val.timeout", a.Name, MaxTimeoutMinutes), "timeout", a);
             var skills = (a.PublicSkills ?? []).Select(k => k?.Trim() ?? "").Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); // come le salva Normalize
-            if (skills.Count > MaxPublicSkills || skills.Any(k => k.Length > 80)) errors.Add(T("val.publicSkills", a.Name, MaxPublicSkills, 80));
-            if (a.TokenBudget < 0) errors.Add(T("val.tokenBudget", a.Name));
+            if (skills.Count > MaxPublicSkills || skills.Any(k => k.Length > 80)) Add(T("val.publicSkills", a.Name, MaxPublicSkills, 80), "public-skills", a);
+            if (a.TokenBudget < 0) Add(T("val.tokenBudget", a.Name), "token-budget", a);
             foreach (var t in a.Tools ?? [])
             {
                 if (t.StartsWith(AgentTools.McpPrefix) ? McpServers.All(m => !m.Name.Equals(t[AgentTools.McpPrefix.Length..], StringComparison.OrdinalIgnoreCase))
                                                        : AgentTools.Native.All(n => n.Id != t))
-                    errors.Add(T("val.tool", a.Name, t));
+                    Add(T("val.tool", a.Name, t), "tools", a);
             }
             a.Files ??= []; // corpo di una PUT con "Files": null
-            if (a.Files.Count > 0 && a.DaemonOwner is not null) errors.Add(T("val.filesDaemon", a.Name));
+            if (a.Files.Count > 0 && a.DaemonOwner is not null) Add(T("val.filesDaemon", a.Name), "files", a);
             foreach (var r in a.Files)
             {
-                if (!FileRule.IsValidPath(r.Path ?? "")) errors.Add(T("val.filePath", a.Name, r.Path));
-                else if (!(r.Read || r.Write || r.Execute)) errors.Add(T("val.fileFlags", a.Name, r.Path));
-                if (r.Execute && !allowExecute) errors.Add(T("val.fileExecute", a.Name, r.Path));
+                if (!FileRule.IsValidPath(r.Path ?? "")) Add(T("val.filePath", a.Name, r.Path), "file-path", r);
+                else if (!(r.Read || r.Write || r.Execute)) Add(T("val.fileFlags", a.Name, r.Path), "file-path", r);
+                if (r.Execute && !allowExecute) Add(T("val.fileExecute", a.Name, r.Path), "file-path", r);
             }
         }
-        void Names(IEnumerable<string> names, string kind)
+        void Names(IEnumerable<(object Target, string Name)> items, string kind)
         {
-            foreach (var n in names.Where(string.IsNullOrWhiteSpace)) errors.Add(T("val.nameRequired", kind));
-            foreach (var d in names.Where(n => !string.IsNullOrWhiteSpace(n)).GroupBy(n => n.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
-                errors.Add(T("val.nameDuplicate", kind, d.Key));
+            var list = items.ToList();
+            foreach (var item in list.Where(x => string.IsNullOrWhiteSpace(x.Name)))
+                Add(T("val.nameRequired", kind), "name", item.Target);
+            foreach (var d in list.Where(x => !string.IsNullOrWhiteSpace(x.Name)).GroupBy(x => x.Name.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+                Add(T("val.nameDuplicate", kind, d.Key), "name", d.Select(x => x.Target).ToArray());
         }
-        Names(McpServers.Select(s => s.Name), "MCP");
+        Names(McpServers.Select(s => ((object)s, s.Name)), "MCP");
         // Agenti locali e A2A condividono i nomi: sono quelli che si @menzionano nei canali.
-        Names(LocalAgents.Select(a => a.Name).Concat(A2AAgents.Select(a => a.Name)), T("settings.agents"));
-        foreach (var n in LocalAgents.Select(a => a.Name).Concat(A2AAgents.Select(a => a.Name)).Where(n => !string.IsNullOrWhiteSpace(n) && !AgentName().IsMatch(n)))
-            errors.Add(T("val.agentName", n, n.Replace(" ", "")));
+        var allAgents = LocalAgents.Select(a => ((object)a, a.Name)).Concat(A2AAgents.Select(a => ((object)a, a.Name))).ToList();
+        Names(allAgents, T("settings.agents"));
+        foreach (var (target, n) in allAgents.Where(x => !string.IsNullOrWhiteSpace(x.Name) && !AgentName().IsMatch(x.Name)))
+            Add(T("val.agentName", n, n.Replace(" ", "")), "name", target);
         foreach (var a in LocalAgents.Where(a => string.IsNullOrWhiteSpace(a.Prompt)))
-            errors.Add(T("val.prompt", a.Name));
+            Add(T("val.prompt", a.Name), "prompt", a);
 
         foreach (var s in McpServers)
         {
             if (s.Transport == "stdio")
             {
-                if (!allowStdio) errors.Add(T("val.stdio", s.Name));
-                if (string.IsNullOrWhiteSpace(s.Command)) errors.Add(T("val.command", s.Name));
+                if (!allowStdio) Add(T("val.stdio", s.Name), "transport", s);
+                if (string.IsNullOrWhiteSpace(s.Command)) Add(T("val.command", s.Name), "command", s);
             }
-            else if (!IsHttpUrl(s.Url)) errors.Add(T("val.url", "MCP", s.Name));
+            else if (!IsHttpUrl(s.Url)) Add(T("val.url", "MCP", s.Name), "url", s);
 
             foreach (var line in HeaderLines(s.Headers).Where(l => !l.Contains(':')))
-                errors.Add(T("val.header", s.Name, line));
+                Add(T("val.header", s.Name, line), "headers", s);
         }
         foreach (var a in A2AAgents.Where(a => !IsHttpUrl(a.Url)))
-            errors.Add(T("val.url", "A2A", a.Name));
+            Add(T("val.url", "A2A", a.Name), "url", a);
         return errors;
     }
 
@@ -283,6 +292,12 @@ public sealed partial class AgentSettings
         Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps);
 }
 
+
+public sealed record AgentValidationError(string Message, string? Field = null, IReadOnlyList<object>? Targets = null)
+{
+    public bool Matches(object target, string field) =>
+        string.Equals(Field, field, StringComparison.Ordinal) && Targets?.Contains(target) == true;
+}
 
 public sealed record AgentSettingsView(AgentSettings Settings, bool AllowStdio, bool AllowExecute = false);
 

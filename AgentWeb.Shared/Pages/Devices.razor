@@ -44,8 +44,13 @@ else
 else if (twoFactor.Enabled)
 {
     <p>@T("2fa.onText")</p>
-    <form @onsubmit="DisableTwoFactorAsync" class="d-flex gap-2 mb-2" style="max-width: 360px">
-        <input class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="8" @bind="twoFactorCode" @bind:event="oninput" placeholder="@T("2fa.currentCode")" aria-label="@T("2fa.codeToDisable")" />
+    <form @onsubmit="DisableTwoFactorAsync" class="d-flex gap-2 align-items-end mb-2" style="max-width: 360px">
+        <FormField Id="devices-2fa-disable" Class="flex-grow-1" Label="@T("2fa.codeToDisable")" Required="true"
+                   Invalid="@TwoFactorHasError" ExtraDescribedBy="@TwoFactorErrorId" Context="field">
+            <input id="@field.InputId" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="8"
+                   required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                   @bind="twoFactorCode" @bind:event="oninput" placeholder="@T("2fa.currentCode")" />
+        </FormField>
         <button class="btn btn-outline-danger" type="submit" disabled="@(twoFactorCode.Length == 0)">@T("common.disable")</button>
     </form>
 }
@@ -54,18 +59,27 @@ else
     <p class="text-muted">@T("2fa.setupText")</p>
     <p><code class="user-select-all">@twoFactor.SharedKey</code></p>
     <details class="mb-2"><summary class="small">@T("2fa.otpLink")</summary><code class="user-select-all small">@twoFactor.AuthenticatorUri</code></details>
-    <form @onsubmit="EnableTwoFactorAsync" class="d-flex gap-2 mb-2" style="max-width: 360px">
-        <input class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="8" @bind="twoFactorCode" @bind:event="oninput" placeholder="@T("2fa.sixDigits")" aria-label="@T("login.code")" />
+    <form @onsubmit="EnableTwoFactorAsync" class="d-flex gap-2 align-items-end mb-2" style="max-width: 360px">
+        <FormField Id="devices-2fa-enable" Class="flex-grow-1" Label="@T("login.code")" Required="true"
+                   Invalid="@TwoFactorHasError" ExtraDescribedBy="@TwoFactorErrorId" Context="field">
+            <input id="@field.InputId" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="8"
+                   required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                   @bind="twoFactorCode" @bind:event="oninput" placeholder="@T("2fa.sixDigits")" />
+        </FormField>
         <button class="btn btn-primary" type="submit" disabled="@(twoFactorCode.Length == 0)">@T("common.enable")</button>
     </form>
 }
-@if (twoFactorMessage is { } tm) { <div class="@(tm.Ok ? "text-success" : "text-danger") mb-2" role="status">@tm.Text</div> }
+@if (twoFactorMessage is { } tm) { <div id="@(tm.Ok ? null : "devices-2fa-error")" class="@(tm.Ok ? "text-success" : "text-danger") mb-2" role="@(tm.Ok ? "status" : "alert")">@tm.Text</div> }
 
 <h4 class="mt-4">@T("tokens.title")</h4>
 <p class="text-muted">@((MarkupString)T("tokens.intro", $"<code>{System.Net.WebUtility.HtmlEncode(Mcp)}</code>"))</p>
 <p class="text-muted">@((MarkupString)T("tokens.introA2A", $"<code>{System.Net.WebUtility.HtmlEncode(A2A)}&lt;{T("tokens.agentName")}&gt;</code>"))</p>
-<form @onsubmit="CreateTokenAsync" class="d-flex gap-2 mb-3">
-    <input class="form-control" style="max-width: 320px" @bind="tokenName" @bind:event="oninput" placeholder="@T("tokens.placeholder")" aria-label="@T("tokens.name")" maxlength="100" />
+<form @onsubmit="CreateTokenAsync" class="d-flex gap-2 align-items-end mb-3">
+    <FormField Id="devices-token-name" Class="flex-grow-1" Label="@T("tokens.name")" Required="true" Error="@tokenError" Context="field">
+        <input id="@field.InputId" class="form-control" style="max-width: 320px" @bind="tokenName" @bind:event="oninput"
+               required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+               placeholder="@T("tokens.placeholder")" maxlength="100" />
+    </FormField>
     <button class="btn btn-primary" type="submit" disabled="@string.IsNullOrWhiteSpace(tokenName)">@T("tokens.create")</button>
 </form>
 @if (created is { } t)
@@ -93,7 +107,7 @@ else
     static string Since(DateTimeOffset d) => $"{d.Day} {T("stats.months").Split(',')[d.Month - 1]} {d.Year}, {d:HH:mm}";
     // Persistito dal prerender: il browser non richiede di nuovo l'elenco appena caricato sul server.
     [PersistentState] public List<SessionDto>? Sessions { get; set; }
-    string? error;
+    string? error, tokenError;
     string tokenName = "";
     ApiTokenDto? created;
 
@@ -104,6 +118,8 @@ else
     TwoFactorDto? twoFactor;
     string twoFactorCode = "";
     (bool Ok, string Text)? twoFactorMessage;
+    bool TwoFactorHasError => twoFactorMessage is { Ok: false };
+    string? TwoFactorErrorId => TwoFactorHasError ? "devices-2fa-error" : null;
 
     Task EnableTwoFactorAsync() => ChangeTwoFactorAsync(() => Account.EnableTwoFactorAsync(twoFactorCode.Trim()), T("2fa.enabled"));
     Task DisableTwoFactorAsync() => ChangeTwoFactorAsync(() => Account.DisableTwoFactorAsync(twoFactorCode.Trim()), T("2fa.disabled"));
@@ -115,8 +131,9 @@ else
     }
     async Task CreateTokenAsync()
     {
+        tokenError = null;
         try { created = await Account.CreateTokenAsync(tokenName.Trim()); tokenName = ""; }
-        catch (Exception ex) { error = ex.GetBaseException().Message; return; }
+        catch (Exception ex) { tokenError = error = ex.GetBaseException().Message; return; }
         await LoadAsync();
     }
 
