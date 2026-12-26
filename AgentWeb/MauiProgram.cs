@@ -35,6 +35,7 @@ public static class MauiProgram
         builder.Services.AddSingleton<IUserSession>(sp => sp.GetRequiredService<RemoteUserSession>());
         builder.Services.AddSingleton(sp => WithUserAgent(new HttpClient(new BearerHandler(sp.GetRequiredService<RemoteUserSession>()) { InnerHandler = Handler() })
             { BaseAddress = server, Timeout = Timeout.InfiniteTimeSpan }));
+        builder.Services.AddSingleton<AgentWeb.Shared.Pages.ComposerDrafts>();
         builder.Services.AddSingleton<IWorkspaceClient>(sp => new RemoteWorkspaceClient(
             sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<RemoteUserSession>().GetAccessTokenAsync,
             hub => hub.AddMessagePackProtocol())); // binario: meno byte per evento sulla rete mobile
