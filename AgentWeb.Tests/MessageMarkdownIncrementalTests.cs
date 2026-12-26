@@ -234,9 +234,11 @@ public sealed class MessageMarkdownIncrementalTests
         var small = BuildStream(100);
         var large = BuildStream(400); // 4x length -> O(N) is ~4x, O(N^2) is ~16x
 
-        var incSmall = MeasureIncremental(small);
-        var incLarge = MeasureIncremental(large);
-        var fullLarge = MeasureFull(large);
+        // Minimum of several runs: a GC or scheduler pause only ever adds time.
+        static TimeSpan Best(Func<TimeSpan> measure) => Enumerable.Range(0, 7).Min(_ => measure());
+        var incSmall = Best(() => MeasureIncremental(small));
+        var incLarge = Best(() => MeasureIncremental(large));
+        var fullLarge = Best(() => MeasureFull(large));
 
         // Incremental parsing on 400 paragraphs (800 chunks) must be dramatically faster than full O(N^2) re-parsing
         Assert.True(incLarge < fullLarge / 4,

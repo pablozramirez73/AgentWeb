@@ -234,6 +234,7 @@
                                             MessagesVersion="messagesVersion"
                                             Cards="cards"
                                             CardsVersion="cardsVersion"
+                                            Inputs="cardInputs"
                                             Tasks="tasks"
                                             TasksVersion="tasksVersion"
                                             Reactions="reactions"
@@ -252,6 +253,7 @@
                                             OnCardUpdated="UpsertCard"
                                             OnError="SetError" />
                         <ChannelStreamOverlay ChannelId="current.Id"
+                                              Live="live"
                                               AgentIcons="agentIcons"
                                               OnError="SetError" />
                     </div>
@@ -264,8 +266,6 @@
                                  Draft="DraftOf(current.Id)"
                                  UploadStatus="@(Ios || tab != "mem" ? memoryStatus : null)"
                                  Agents="channelAgents.Agents"
-                                 ReplyTo="ReplyTarget"
-                                 OnCancelReply="() => replyTo = null"
                                  OnUploadDocument="UploadAsync"
                                  OnError="SetError" />
             }
@@ -659,14 +659,14 @@
 
     int OpenTasks => tasks.Count(t => t.Status is WorkStatus.Todo or WorkStatus.InProgress);
 
-    long? replyTo;
-    MessageDto? ReplyTarget => replyTo is { } rt ? messages.FirstOrDefault(x => x.Id == rt) : null;
+    readonly ChannelLive live = new();
+    readonly CardInputs cardInputs = new();
 
     Task TaskFromMessageAsync(MessageDto m) => Run(async () =>
     {
         var t = await Ws.CreateTaskFromMessageAsync(m.ChannelId, m.Id);
         if (tasks.All(x => x.Id != t.Id)) { tasks.Add(t); tasksVersion++; } // l'evento "task" lo aggiunge comunque; così compare subito
-    });            // radice del thread a cui risponde il composer
+    });
     long lastMarked;          // ultimo id segnato come letto sul server (evita una richiesta per ogni evento)
     string searchQuery = "", searchedFor = "";
     List<SearchHitDto>? searchResults;
@@ -680,7 +680,8 @@
 
     void StartReply(MessageDto m)
     {
-        replyTo = m.ParentId ?? m.Id;
+        var root = m.ParentId ?? m.Id;
+        DraftOf(m.ChannelId).ReplyTo = new(root, messages.FirstOrDefault(x => x.Id == root) ?? m);
         if (composerComponent is not null) _ = composerComponent.FocusAsync();
     }
 
@@ -753,8 +754,9 @@
         current = ChannelList?.FirstOrDefault(c => c.Id == ChannelId);
         _ = LoadIconsAsync(); // a ogni cambio di canale: le icone appena disegnate sostituiscono quelle provvisorie
         hasOlder = false; // niente "Messaggi precedenti" finché il nuovo canale non è caricato (cursore del canale vecchio)
-        tab = "msg"; memoryItems = null; replyTo = null; reactingTo = null; lastMarked = 0; searchResults = null;
+        tab = "msg"; memoryItems = null; reactingTo = null; lastMarked = 0; searchResults = null;
         menuOpen = detailsOpen = searchOpen = false; memoryStatus = null;
+        live.Clear(); cardInputs.Clear();
         await Run(async () =>
         {
             if (current is null)
@@ -846,11 +848,9 @@
 
     void OnEvent(WorkspaceEvent e)
     {
-        // "stream" e "typing" sono gestiti da ChannelStreamOverlay senza ri-renderizzare Channels.
-        if (e.Kind is "stream" or "typing") return;
-
         _ = InvokeAsync(async () =>
         {
+            if (e.ChannelId == ChannelId) live.Apply(e); // "stream" e "typing" ridisegnano solo ChannelStreamOverlay
             switch (e.Kind)
             {
                 case "channel" when e.Channel is { } c:
@@ -860,6 +860,7 @@
                     break;
                 case "message" when e.ChannelId == ChannelId && e.Message is { } m:
                     AddMessage(m);
+                    StateHasChanged(); // subito: l'anteprima della risposta è già sparita, non si aspetta la richiesta di lettura
                     await MarkReadAsync();
                     break;
                 case "message" when e.ChannelId != ChannelId && e.Message is { } m && m.Kind != AuthorKind.System && m.Author != Me:

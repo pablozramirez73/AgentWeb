@@ -43,6 +43,7 @@
     [Parameter] public int MessagesVersion { get; set; }
     [Parameter] public IReadOnlyList<ActionCardDto> Cards { get; set; } = [];
     [Parameter] public int CardsVersion { get; set; }
+    [Parameter, EditorRequired] public CardInputs Inputs { get; set; } = default!;
     [Parameter] public IReadOnlyList<TaskDto> Tasks { get; set; } = [];
     [Parameter] public int TasksVersion { get; set; }
     [Parameter] public IReadOnlyDictionary<long, List<ReactionDto>> Reactions { get; set; } = EmptyReactions;
@@ -62,17 +63,10 @@
     [Parameter] public EventCallback<ActionCardDto> OnCardUpdated { get; set; }
     [Parameter] public EventCallback<string?> OnError { get; set; }
 
-    readonly Dictionary<long, HashSet<string>> cardPicks = [];
-    readonly Dictionary<long, string> cardOther = [];
-    readonly HashSet<long> cardSending = [];
-    readonly Dictionary<long, string> secretValues = [];
     IJSObjectReference? sealer;
 
-    int? loadedChannel;
-    int internalVersion;
-
     bool hasRendered;
-    int lastChannelId, lastMessagesVersion, lastCardsVersion, lastTasksVersion, lastReactionsVersion, lastInternalVersion;
+    int lastChannelId, lastMessagesVersion, lastCardsVersion, lastTasksVersion, lastReactionsVersion, lastInputsVersion;
     ThreadProjection? lastProjection;
     IReadOnlyList<ActionCardDto>? lastCards;
     IReadOnlyList<TaskDto>? lastTasks;
@@ -83,15 +77,6 @@
     string? lastMe;
 
     internal int RenderCount { get; private set; }
-
-    protected override void OnParametersSet()
-    {
-        if (loadedChannel == ChannelId) return;
-        loadedChannel = ChannelId;
-        cardPicks.Clear();
-        cardOther.Clear();
-        secretValues.Clear();
-    }
 
     protected override bool ShouldRender()
     {
@@ -111,7 +96,7 @@
             || LoadingOlder != lastLoadingOlder
             || Ios != lastIos
             || !string.Equals(Me, lastMe, StringComparison.Ordinal)
-            || internalVersion != lastInternalVersion;
+            || Inputs.Version != lastInputsVersion;
 
         if (!changed) return false;
 
@@ -131,7 +116,7 @@
         lastLoadingOlder = LoadingOlder;
         lastIos = Ios;
         lastMe = Me;
-        lastInternalVersion = internalVersion;
+        lastInputsVersion = Inputs.Version;
         return true;
     }
 
@@ -229,10 +214,10 @@
             <form class="qcard-form" @onsubmit="() => SendSecretAsync(c)">
                 <label class="qcard-secret-name">🔒 <code>@c.SecretName</code></label>
                 <input type="password" class="form-control form-control-sm" autocomplete="off" spellcheck="false" maxlength="4000"
-                       value="@secretValues.GetValueOrDefault(c.Id)" @oninput="e => SetSecret(c, e)"
+                       value="@Inputs.Secrets.GetValueOrDefault(c.Id)" @oninput="e => SetSecret(c, e)"
                        aria-label="@T("secret.ui.value", c.SecretName)" placeholder="@T("secret.ui.value", c.SecretName)" />
                 <div class="qcard-row">
-                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(string.IsNullOrEmpty(secretValues.GetValueOrDefault(c.Id)) || cardSending.Contains(c.Id))">@T("secret.ui.send")</button>
+                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(string.IsNullOrEmpty(Inputs.Secrets.GetValueOrDefault(c.Id)) || Inputs.Sending.Contains(c.Id))">@T("secret.ui.send")</button>
                     <span class="qcard-meta">@T("secret.ui.note", c.Machine, c.Author)</span>
                 </div>
             </form>
@@ -261,11 +246,11 @@
                 }
                 @if (c.Kind == CardKind.Text || c.AllowOther)
                 {
-                    <input class="form-control form-control-sm" value="@cardOther.GetValueOrDefault(c.Id)" @oninput="e => SetOther(c, e.Value?.ToString())"
+                    <input class="form-control form-control-sm" value="@Inputs.Other.GetValueOrDefault(c.Id)" @oninput="e => SetOther(c, e.Value?.ToString())"
                            placeholder="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.other"))" aria-label="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.otherLabel"))" maxlength="1000" />
                 }
                 <div class="qcard-row">
-                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(!Ready(c) || cardSending.Contains(c.Id))">@T("card.ui.answer")</button>
+                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(!Ready(c) || Inputs.Sending.Contains(c.Id))">@T("card.ui.answer")</button>
                     <span class="qcard-meta">@(c.TaskId is { } tid ? T("card.ui.task", tid) : "")@Remaining(c)</span>
                 </div>
             </form>
@@ -273,41 +258,41 @@
     </div>;
 
     bool CanAnswer(ActionCardDto c) => c.Status == CardStatus.Open && (c.Audience is null || c.Audience == Me);
-    HashSet<string> Picks(ActionCardDto c) => cardPicks.TryGetValue(c.Id, out var p) ? p : (cardPicks[c.Id] = []);
-    bool Ready(ActionCardDto c) => Picks(c).Count > 0 || !string.IsNullOrWhiteSpace(cardOther.GetValueOrDefault(c.Id));
+    HashSet<string> Picks(ActionCardDto c) => Inputs.Picks.TryGetValue(c.Id, out var p) ? p : (Inputs.Picks[c.Id] = []);
+    bool Ready(ActionCardDto c) => Picks(c).Count > 0 || !string.IsNullOrWhiteSpace(Inputs.Other.GetValueOrDefault(c.Id));
 
     void TogglePick(ActionCardDto c, string option)
     {
         var picks = Picks(c);
-        if (c.Kind == CardKind.Single) { picks.Clear(); picks.Add(option); cardOther.Remove(c.Id); }
+        if (c.Kind == CardKind.Single) { picks.Clear(); picks.Add(option); Inputs.Other.Remove(c.Id); }
         else if (!picks.Remove(option)) picks.Add(option);
-        internalVersion++;
+        Inputs.Touch();
     }
 
     void SetOther(ActionCardDto c, string? text)
     {
-        cardOther[c.Id] = text ?? "";
+        Inputs.Other[c.Id] = text ?? "";
         if (c.Kind == CardKind.Single && !string.IsNullOrWhiteSpace(text)) Picks(c).Clear();
-        internalVersion++;
+        Inputs.Touch();
     }
 
     void SetSecret(ActionCardDto c, ChangeEventArgs e)
     {
-        secretValues[c.Id] = e.Value?.ToString() ?? "";
-        internalVersion++;
+        Inputs.Secrets[c.Id] = e.Value?.ToString() ?? "";
+        Inputs.Touch();
     }
 
     async Task SendSecretAsync(ActionCardDto c)
     {
-        if (secretValues.GetValueOrDefault(c.Id) is not { Length: > 0 } value || c.KeyX is null || c.KeyY is null || !cardSending.Add(c.Id)) return;
-        internalVersion++;
+        if (Inputs.Secrets.GetValueOrDefault(c.Id) is not { Length: > 0 } value || c.KeyX is null || c.KeyY is null || !Inputs.Sending.Add(c.Id)) return;
+        Inputs.Touch();
         await RunCardAsync(async () =>
         {
             try
             {
                 sealer ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AgentWeb.Shared/sealed.js");
                 var sealedValue = await sealer.InvokeAsync<string>("sealEcdhEsA256Gcm", c.KeyX, c.KeyY, value);
-                secretValues.Remove(c.Id);
+                Inputs.Secrets.Remove(c.Id);
                 await OnCardUpdated.InvokeAsync(await Ws.AnswerCardAsync(c.Id, new(null, null, sealedValue)));
             }
             catch (Exception)
@@ -318,23 +303,23 @@
             }
             finally
             {
-                cardSending.Remove(c.Id);
-                internalVersion++;
+                Inputs.Sending.Remove(c.Id);
+                Inputs.Touch();
             }
         });
     }
 
     async Task AnswerAsync(ActionCardDto c)
     {
-        if (!Ready(c) || !cardSending.Add(c.Id)) return;
-        internalVersion++;
+        if (!Ready(c) || !Inputs.Sending.Add(c.Id)) return;
+        Inputs.Touch();
         await RunCardAsync(async () =>
         {
             try
             {
-                await OnCardUpdated.InvokeAsync(await Ws.AnswerCardAsync(c.Id, new([.. Picks(c)], cardOther.GetValueOrDefault(c.Id))));
-                cardPicks.Remove(c.Id);
-                cardOther.Remove(c.Id);
+                await OnCardUpdated.InvokeAsync(await Ws.AnswerCardAsync(c.Id, new([.. Picks(c)], Inputs.Other.GetValueOrDefault(c.Id))));
+                Inputs.Picks.Remove(c.Id);
+                Inputs.Other.Remove(c.Id);
             }
             catch (Exception)
             {
@@ -344,8 +329,8 @@
             }
             finally
             {
-                cardSending.Remove(c.Id);
-                internalVersion++;
+                Inputs.Sending.Remove(c.Id);
+                Inputs.Touch();
             }
         });
     }

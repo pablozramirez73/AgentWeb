@@ -99,8 +99,8 @@ public sealed class ChannelIsolationTests : BunitContext
         Assert.Single(proj1.Replies[10]);
 
         // Unrelated UI state change: toggle focus mode in header
-        var focusBtn = cut.FindAll("button.head-btn").Last();
-        focusBtn.Click();
+        cut.FindAll(".head-actions button.head-btn").Last().Click();
+        Assert.Equal("true", cut.FindAll(".head-actions button.head-btn").Last().GetAttribute("aria-pressed"));
 
         var rooms2 = cut.Instance.Rooms;
         var directs2 = cut.Instance.Directs;
@@ -177,7 +177,7 @@ public sealed class ChannelIsolationTests : BunitContext
         Assert.Equal("bozza generale", cut.Find("form.composer textarea").GetAttribute("value"));
 
         cut.Find("form.composer").Submit();
-        Assert.Equal((1, "bozza generale"), Assert.Single(ws.Sent));
+        Assert.Equal((1, "bozza generale", null), Assert.Single(ws.Sent));
         Assert.Equal("", cut.Find("form.composer textarea").GetAttribute("value") ?? "");
 
         cut.Render(p => p.Add(c => c.ChannelId, 2));
@@ -261,7 +261,133 @@ public sealed class ChannelIsolationTests : BunitContext
         cut.Find("form.composer").Submit();
 
         cut.WaitForAssertion(() => Assert.DoesNotContain("agente non raggiungibile", cut.Markup));
-        Assert.Equal((1, "ciao"), Assert.Single(ws.Sent));
+        Assert.Equal((1, "ciao", null), Assert.Single(ws.Sent));
+    }
+
+    // Invio fallito: testo, thread e "come task" tornano nel composer, prima di ciò che si è scritto nel frattempo.
+    [Fact]
+    public void FailedSend_RestoresTextAndReply()
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        cut.Find("article.msg button[aria-label='" + Lang.T("chat.replyThread") + "']").Click();
+        cut.Find("form.composer textarea").Input("importante");
+        ws.SendGate = new();
+        cut.Find("form.composer").Submit();
+        Assert.Equal("", cut.Find("form.composer textarea").GetAttribute("value") ?? "");
+        Assert.Empty(cut.FindAll(".replying"));
+
+        cut.Find("form.composer textarea").Input("dopo");
+        ws.SendGate.SetException(new InvalidOperationException("rete assente"));
+
+        cut.WaitForAssertion(() => Assert.Equal("importante\ndopo", cut.Find("form.composer textarea").GetAttribute("value")));
+        Assert.Contains("rete assente", cut.Markup);
+        Assert.Contains("Messaggio radice", cut.Find(".replying").TextContent);
+    }
+
+    [Fact]
+    public void FailedSendAsTask_RestoresTheCheckbox()
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        cut.Find("form.composer textarea").Input("da fare");
+        cut.Find(".as-task input").Change(true);
+        cut.Find("form.composer").Submit(); // il client finto non sa creare task
+
+        Assert.Equal("da fare", cut.Find("form.composer textarea").GetAttribute("value"));
+        Assert.True(cut.Find(".as-task input").HasAttribute("checked"));
+    }
+
+    // Risposta di un thread la cui radice è più vecchia della pagina caricata: si vede a cosa si risponde e resta nel thread.
+    [Fact]
+    public void Reply_ToThreadWithUnloadedRoot_KeepsItsParent()
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        ws.Raise(new WorkspaceEvent("message", 1, Message: new MessageDto(12, 1, "bob@test.it", AuthorKind.User, "Risposta orfana", BaseTime.AddMinutes(9), ParentId: 5)));
+        cut.WaitForAssertion(() => Assert.Contains("Risposta orfana", cut.Markup));
+
+        cut.FindAll("article.msg").Single(a => a.TextContent.Contains("Risposta orfana")).QuerySelector("button[aria-label='" + Lang.T("chat.replyThread") + "']")!.Click();
+        Assert.Contains("Risposta orfana", cut.Find(".replying").TextContent);
+        cut.Find("form.composer textarea").Input("nel thread");
+        cut.Find("form.composer").Submit();
+
+        Assert.Equal((1, "nel thread", 5L), Assert.Single(ws.Sent));
+    }
+
+    // Mentre un'immagine si carica si continua a scrivere: testo e risposta nuovi non sono quelli dell'immagine.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImageUpload_KeepsTextAndReplyStartedMeanwhile(bool fails)
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        ws.SendGate = new();
+        cut.Find("form.composer textarea").Input("didascalia");
+        var image = cut.FindComponent<ChannelComposer>().FindComponents<InputFile>().First();
+        var upload = Task.Run(() => image.UploadFiles(InputFileContent.CreateFromText("img", "foto.png"))); // bUnit aspetta la fine del caricamento
+        cut.WaitForAssertion(() => Assert.Equal((1, "didascalia", null), Assert.Single(ws.Sent)));
+        cut.WaitForAssertion(() => Assert.Equal("", cut.Find("form.composer textarea").GetAttribute("value") ?? ""));
+
+        cut.Find("form.composer textarea").Input("messaggio dopo");
+        cut.Find("article.msg button[aria-label='" + Lang.T("chat.replyThread") + "']").Click();
+        if (fails) ws.SendGate.SetException(new InvalidOperationException("rete assente")); else ws.SendGate.SetResult();
+        await upload.WaitAsync(TimeSpan.FromSeconds(10));
+
+        cut.WaitForAssertion(() => Assert.False(cut.FindComponent<ChannelComposer>().FindComponents<InputFile>().First().Find("input").HasAttribute("disabled")));
+        Assert.Equal(fails ? "didascalia\nmessaggio dopo" : "messaggio dopo", cut.Find("form.composer textarea").GetAttribute("value"));
+        Assert.Single(cut.FindAll(".replying"));
+    }
+
+    // Nell'app la scheda Task smonta la lista messaggi: la risposta a una card non ancora inviata deve restare.
+    [Fact]
+    public void CardAnswer_SurvivesUnmount_AndIsClearedOnChannelSwitch()
+    {
+        ws.Cards.Add(new(7, 1, 10, null, "Capo", "Quale?", CardKind.Multiple, ["A", "B"], true, null, BaseTime, null, CardStatus.Open));
+        var cut = Render<Channels>(p => p.AddCascadingValue(new NativeShell("iOS")).Add(c => c.ChannelId, 1));
+        cut.FindAll(".qcard-option input")[1].Change(true);
+        cut.Find(".qcard-form input.form-control").Input("nota");
+
+        cut.Find("button[aria-pressed]").Click();
+        Assert.Empty(cut.FindComponents<ChannelMessageList>());
+        cut.Find("button[aria-pressed]").Click();
+
+        Assert.True(cut.FindAll(".qcard-option input")[1].HasAttribute("checked"));
+        Assert.Equal("nota", cut.Find(".qcard-form input.form-control").GetAttribute("value"));
+
+        cut.Render(p => p.Add(c => c.ChannelId, 2));
+        cut.Render(p => p.Add(c => c.ChannelId, 1));
+        Assert.DoesNotContain(cut.FindAll(".qcard-option input"), i => i.HasAttribute("checked"));
+    }
+
+    // Lo stesso per l'agente al lavoro: gli eventi arrivati con la lista smontata non si ripetono.
+    [Fact]
+    public void AgentStream_SurvivesUnmount_AndIsClearedOnChannelSwitch()
+    {
+        var cut = Render<Channels>(p => p.AddCascadingValue(new NativeShell("iOS")).Add(c => c.ChannelId, 1));
+        ws.Raise(new WorkspaceEvent("typing", 1, Agent: "Capo", Typing: true));
+        ws.Raise(new WorkspaceEvent("stream", 1, Agent: "Capo", Typing: true, Text: "prima ", Offset: 0));
+        cut.WaitForAssertion(() => Assert.Contains("prima", cut.Find(".msg-streaming").TextContent));
+
+        cut.Find("button[aria-pressed]").Click();
+        Assert.Empty(cut.FindComponents<ChannelStreamOverlay>());
+        ws.Raise(new WorkspaceEvent("stream", 1, Agent: "Capo", Typing: true, Text: "seconda", Offset: 6));
+        cut.Find("button[aria-pressed]").Click();
+
+        cut.WaitForAssertion(() => Assert.Contains("prima seconda", cut.Find(".msg-streaming").TextContent));
+        Assert.Single(cut.FindAll("button.stop-agent"));
+
+        cut.Render(p => p.Add(c => c.ChannelId, 2));
+        Assert.Empty(cut.FindAll(".msg-streaming"));
+    }
+
+    [Fact]
+    public void NewMessage_IsShownBeforeTheReadRequestCompletes()
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        ws.MarkReadGate = new();
+        ws.Raise(new WorkspaceEvent("message", 1, Message: new MessageDto(12, 1, "Capo", AuthorKind.Agent, "risposta finita", BaseTime.AddMinutes(3))));
+
+        cut.WaitForAssertion(() => Assert.Contains("risposta finita", cut.Markup));
+        Assert.False(ws.MarkReadGate.Task.IsCompleted);
+        ws.MarkReadGate.SetResult();
     }
 
     [Fact]
@@ -305,7 +431,10 @@ public sealed class ChannelIsolationTests : BunitContext
 
         public void Raise(WorkspaceEvent e) => Changed?.Invoke(e);
 
-        public List<(int Channel, string Text)> Sent { get; } = [];
+        public List<(int Channel, string? Text, long? Parent)> Sent { get; } = [];
+        public TaskCompletionSource? SendGate { get; set; }
+        public TaskCompletionSource? MarkReadGate { get; set; }
+        public List<ActionCardDto> Cards { get; } = [];
         public string? UploadError { get; set; }
         public string? StopError { get; set; }
         public string User { get; set; } = "alice@test.it";
@@ -348,8 +477,8 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task<List<MessageDto>> GetMessagesAsync(int channelId) => Task.FromResult(new List<MessageDto>(messages.GetValueOrDefault(channelId) ?? []));
         public Task<List<MessageDto>> GetConversationsAsync(int channelId, long? before = null) => Task.FromResult(new List<MessageDto>(messages.GetValueOrDefault(channelId) ?? []));
         public Task<ReplayDto> GetMessagesSinceAsync(int channelId, long afterId) => Task.FromResult(new ReplayDto([], false));
-        public Task SendMessageAsync(int channelId, string text, long? parentId = null) { Sent.Add((channelId, text)); return Task.CompletedTask; }
-        public Task MarkReadAsync(int channelId, long lastId) => Task.CompletedTask;
+        public Task SendMessageAsync(int channelId, string text, long? parentId = null) { Sent.Add((channelId, text, parentId)); return SendGate?.Task ?? Task.CompletedTask; }
+        public Task MarkReadAsync(int channelId, long lastId) => MarkReadGate?.Task ?? Task.CompletedTask;
         public Task<List<SearchHitDto>> SearchAsync(string query) => Task.FromResult(new List<SearchHitDto>());
         public Task<string> WhoAmIAsync() => Task.FromResult(User);
         public Task<ActivityDto> GetActivityAsync() => throw new NotImplementedException();
@@ -376,10 +505,10 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task<TaskDto> CreateTaskFromMessageAsync(int channelId, long messageId) => throw new NotImplementedException();
         public Task<TaskDto> SendAsTaskAsync(int channelId, string text) => throw new NotImplementedException();
         public Task SetTaskStatusAsync(int taskId, WorkStatus status) => Task.CompletedTask;
-        public Task<List<ActionCardDto>> GetCardsAsync(int channelId) => Task.FromResult(new List<ActionCardDto>());
+        public Task<List<ActionCardDto>> GetCardsAsync(int channelId) => Task.FromResult(Cards.Where(c => c.ChannelId == channelId).ToList());
         public Task<List<ReactionDto>> GetReactionsAsync(int channelId) => Task.FromResult(new List<ReactionDto>(Reactions));
         public Task ToggleReactionAsync(int channelId, long messageId, string emoji) => Task.CompletedTask;
-        public Task SendImageAsync(int channelId, string fileName, byte[] data, string? caption = null, long? parentId = null) => Task.CompletedTask;
+        public Task SendImageAsync(int channelId, string fileName, byte[] data, string? caption = null, long? parentId = null) { Sent.Add((channelId, caption, parentId)); return SendGate?.Task ?? Task.CompletedTask; }
         public Task<AttachmentDto> GetAttachmentAsync(string id) => throw new NotImplementedException();
         public Task<ActionCardDto> AnswerCardAsync(long cardId, CardAnswerRequest answer) => throw new NotImplementedException();
         public Task<List<string>> GetAgentsAsync() => Task.FromResult(new List<string> { "Capo" });

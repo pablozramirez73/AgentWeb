@@ -1,10 +1,34 @@
+using AgentWeb.Shared.Workspace;
+
 namespace AgentWeb.Shared.Pages;
+
+// Thread a cui si risponde. Quoted è il messaggio mostrato sopra il composer: la radice o, se non è caricata, quello scelto.
+public sealed record ReplyTarget(long RootId, MessageDto Quoted);
 
 // Quello che si sta scrivendo in un canale.
 public sealed class ComposerDraft
 {
     public string Text { get; set; } = "";
     public bool AsTask { get; set; }
+    public ReplyTarget? ReplyTo { get; set; }
+
+    // Svuota la bozza per l'invio, che non è istantaneo: ciò che si scrive nel frattempo è già il messaggio dopo.
+    public ComposerDraft Take()
+    {
+        var sent = new ComposerDraft { Text = Text.Trim(), AsTask = AsTask && ReplyTo is null, ReplyTo = ReplyTo };
+        Text = "";
+        AsTask = false;
+        ReplyTo = null;
+        return sent;
+    }
+
+    // Invio fallito: torna tutto al suo posto, prima di ciò che si è scritto nel frattempo.
+    public void Restore(ComposerDraft sent)
+    {
+        Text = Text.Length == 0 ? sent.Text : sent.Text.Length == 0 ? Text : sent.Text + "\n" + Text;
+        AsTask |= sent.AsTask;
+        ReplyTo ??= sent.ReplyTo;
+    }
 }
 
 // Bozze per utente e canale, finché l'app è aperta. Fuori dai componenti perché si smontano: il composer quando si cambia canale

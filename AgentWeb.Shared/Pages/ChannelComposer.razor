@@ -2,11 +2,11 @@
 @inject IWorkspaceClient Ws
 @inject IJSRuntime JS
 
-@if (ReplyTo is { } root)
+@if (Draft.ReplyTo is { Quoted: var quoted })
 {
     <div class="replying">
-        <span>@T("ch.replyingTo") <strong>@root.Author</strong>: @(root.Text.Length > 80 ? root.Text[..80] + "…" : root.Text)</span>
-        <button type="button" class="chip-x" aria-label="@T("ch.cancelReply")" @onclick="CancelReplyAsync">✕</button>
+        <span>@T("ch.replyingTo") <strong>@quoted.Author</strong>: @(quoted.Text.Length > 80 ? quoted.Text[..80] + "…" : quoted.Text)</span>
+        <button type="button" class="chip-x" aria-label="@T("ch.cancelReply")" @onclick="() => Draft.ReplyTo = null">✕</button>
     </div>
 }
 @if (MentionOptions is { Count: > 0 } options)
@@ -43,7 +43,7 @@
             <span class="visually-hidden">@T("att.document")</span>
             <InputFile OnChange="OnUploadDocument" accept=".txt,.md,.markdown,.csv,.json,.xml,.html,.log" />
         </label>
-        @if (ReplyTo is null)
+        @if (Draft.ReplyTo is null)
         {
             <label class="as-task" title="@T("ch.asTask.help")">
                 <input type="checkbox" class="form-check-input" @bind="Draft.AsTask" /> @T("ch.asTask")
@@ -71,8 +71,6 @@
     [Parameter, EditorRequired] public ComposerDraft Draft { get; set; } = default!;
     [Parameter] public (bool Ok, string Text)? UploadStatus { get; set; } // null: niente da mostrare qui (es. lo mostra la scheda Memoria)
     [Parameter] public IReadOnlyList<string> Agents { get; set; } = [];
-    [Parameter] public MessageDto? ReplyTo { get; set; }
-    [Parameter] public EventCallback OnCancelReply { get; set; }
     [Parameter] public EventCallback<InputFileChangeEventArgs> OnUploadDocument { get; set; }
     [Parameter] public EventCallback<string?> OnError { get; set; }
 
@@ -87,7 +85,7 @@
     ChannelDto? lastChannel;
     bool lastIos, lastAsTask, lastSendingImage;
     IReadOnlyList<string>? lastAgents;
-    MessageDto? lastReplyTo;
+    ReplyTarget? lastReplyTo;
     string? lastDraft;
     (bool Ok, string Text)? lastUploadStatus;
 
@@ -107,7 +105,7 @@
             || !Equals(Channel, lastChannel)
             || Ios != lastIos
             || !ReferenceEquals(Agents, lastAgents)
-            || !Equals(ReplyTo, lastReplyTo)
+            || !Equals(Draft.ReplyTo, lastReplyTo)
             || !string.Equals(Draft.Text, lastDraft, StringComparison.Ordinal)
             || Draft.AsTask != lastAsTask
             || sendingImage != lastSendingImage
@@ -118,7 +116,7 @@
         lastChannel = Channel;
         lastIos = Ios;
         lastAgents = Agents;
-        lastReplyTo = ReplyTo;
+        lastReplyTo = Draft.ReplyTo;
         lastDraft = Draft.Text;
         lastAsTask = Draft.AsTask;
         lastSendingImage = sendingImage;
@@ -153,29 +151,12 @@
         _ = Ws.SetTypingAsync(Channel.Id, true);
     }
 
-    Task CancelReplyAsync() => OnCancelReply.InvokeAsync();
-
     async Task SendAsync()
     {
         if (string.IsNullOrWhiteSpace(Draft.Text)) return;
-        await RunAsync(async () =>
-        {
-            var text = Draft.Text.Trim();
-            Draft.Text = "";
-            lastTypingSent = default;
-            var parent = ReplyTo?.Id;
-            if (ReplyTo is not null) await OnCancelReply.InvokeAsync();
-            if (Draft.AsTask && parent is null)
-            {
-                Draft.AsTask = false;
-                await Ws.SendAsTaskAsync(Channel.Id, text);
-            }
-            else
-            {
-                await Ws.SendMessageAsync(Channel.Id, text, parent);
-            }
-            _ = Ws.SetTypingAsync(Channel.Id, false);
-        });
+        await RunAsync(() => DeliverAsync(sent => sent.AsTask
+            ? Ws.SendAsTaskAsync(Channel.Id, sent.Text)
+            : Ws.SendMessageAsync(Channel.Id, sent.Text, sent.ReplyTo?.RootId)));
     }
 
     async Task SendImageAsync(InputFileChangeEventArgs e)
@@ -189,14 +170,21 @@
                 if (e.File.Size > MaxImageBytes) throw new InvalidOperationException(T("att.tooLarge", MaxImageBytes / 1024 / 1024));
                 using var ms = new MemoryStream();
                 await e.File.OpenReadStream(MaxImageBytes).CopyToAsync(ms);
-                var caption = string.IsNullOrWhiteSpace(Draft.Text) ? null : Draft.Text.Trim();
-                var parent = ReplyTo?.Id;
-                await Ws.SendImageAsync(Channel.Id, e.File.Name, ms.ToArray(), caption, parent);
-                Draft.Text = "";
-                if (ReplyTo is not null) await OnCancelReply.InvokeAsync();
+                await DeliverAsync(sent => Ws.SendImageAsync(Channel.Id, e.File.Name, ms.ToArray(), sent.Text.Length == 0 ? null : sent.Text, sent.ReplyTo?.RootId));
             }
             finally { sendingImage = false; }
         });
+    }
+
+    async Task DeliverAsync(Func<ComposerDraft, Task> send)
+    {
+        var draft = Draft;
+        var sent = draft.Take();
+        lastTypingSent = default;
+        StateHasChanged();
+        try { await send(sent); }
+        catch (Exception) { draft.Restore(sent); throw; }
+        _ = Ws.SetTypingAsync(Channel.Id, false);
     }
 
     async Task RunAsync(Func<Task> action)
