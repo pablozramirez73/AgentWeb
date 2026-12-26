@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using AgentWeb.Shared.Pages;
 using AgentWeb.Shared.Services;
 using AgentWeb.Shared.Workspace;
@@ -104,6 +105,80 @@ public sealed class TasksPageTests
         Assert.Equal(WorkStatus.Todo, (await db.Tasks.SingleAsync(t => t.Id == task.Id)).Status);
     }
 
+    [Fact]
+    public async Task DesktopBoard_RendersButtonTriggersOutsideStatusPicker()
+    {
+        var tasks = new List<TaskDto>
+        {
+            Item(1, "Primo task", WorkStatus.Todo),
+            Item(2, "Secondo task", WorkStatus.InProgress),
+        };
+        var html = await RenderAsync<ConfiguredTasks>(null, tasks, new() { [nameof(ConfiguredTasks.Board)] = true });
+
+        var cards = Regex.Matches(html, @"<article\b[^>]*\bclass=""card-task""[^>]*>.*?</article>", RegexOptions.Singleline);
+        Assert.Equal(2, cards.Count);
+
+        foreach (var task in tasks)
+        {
+            var card = Assert.Single(cards, m => m.Value.Contains(task.Title));
+            Assert.Contains(@"draggable=""true""", card.Value);
+
+            var button = Regex.Match(card.Value, @"<button\b[^>]*\bclass=""card-open""[^>]*>.*?</button>", RegexOptions.Singleline);
+            Assert.True(button.Success, $"Expected .card-open button for task #{task.Id}");
+            Assert.Contains(@"type=""button""", button.Value);
+            Assert.Contains($"#{task.Id}", button.Value);
+            Assert.Contains(task.Title, button.Value);
+            Assert.DoesNotContain("status-pick", button.Value);
+            Assert.DoesNotContain("<select", button.Value);
+
+            var pickerIndex = card.Value.IndexOf("status-pick", StringComparison.Ordinal);
+            Assert.True(pickerIndex > button.Index + button.Length, "StatusPicker must be rendered outside .card-open button");
+        }
+    }
+
+    [Fact]
+    public async Task DesktopList_RendersButtonTriggersOutsideStatusPicker()
+    {
+        var tasks = new List<TaskDto>
+        {
+            Item(1, "Primo task", WorkStatus.Todo),
+            Item(2, "Secondo task", WorkStatus.Done),
+        };
+        var html = await RenderAsync<ConfiguredTasks>(null, tasks, new() { [nameof(ConfiguredTasks.Board)] = false });
+
+        var rows = Regex.Matches(html, @"<div\b[^>]*\bclass=""row-task""[^>]*>.*?</div>", RegexOptions.Singleline);
+        Assert.Equal(2, rows.Count);
+
+        foreach (var task in tasks)
+        {
+            var row = Assert.Single(rows, m => m.Value.Contains(task.Title));
+
+            var button = Regex.Match(row.Value, @"<button\b[^>]*\bclass=""row-open""[^>]*>.*?</button>", RegexOptions.Singleline);
+            Assert.True(button.Success, $"Expected .row-open button for task #{task.Id}");
+            Assert.Contains(@"type=""button""", button.Value);
+            Assert.Contains($@"aria-label=""#{task.Id} {task.Title}""", button.Value);
+            Assert.Contains(task.Title, button.Value);
+            Assert.DoesNotContain("status-pick", button.Value);
+            Assert.DoesNotContain("<select", button.Value);
+
+            var pickerIndex = row.Value.IndexOf("status-pick", StringComparison.Ordinal);
+            Assert.True(pickerIndex > button.Index + button.Length, "StatusPicker must be rendered outside .row-open button");
+        }
+    }
+
+    [Fact]
+    public async Task DetailDrawer_RendersCloseButtonTypeAndStatusPicker()
+    {
+        var task = Item(7, "Task nel drawer", WorkStatus.Todo);
+        var html = await RenderAsync<ConfiguredTasks>(null, [task], new() { [nameof(ConfiguredTasks.Selected)] = task });
+
+        var drawer = Regex.Match(html, @"<aside\b[^>]*\bclass=""drawer""[^>]*>.*?</aside>", RegexOptions.Singleline);
+        Assert.True(drawer.Success);
+        Assert.Matches(@"<button\b[^>]*\btype=""button""[^>]*\bclass=""btn btn-icon""", drawer.Value);
+        Assert.Contains("status-pick", drawer.Value);
+        Assert.Contains("<select", drawer.Value);
+    }
+
     static TaskDto Item(int id, string title, WorkStatus status) => new(id, 1, title, "", null, false, status, null, Me, DateTimeOffset.UtcNow);
 
     // La pagina con una casella del filtro per stato già scelta (il renderer statico non ha clic).
@@ -112,6 +187,19 @@ public sealed class TasksPageTests
         [Parameter] public string Status { get; set; } = "";
         protected override void OnParametersSet() =>
             ((HashSet<string>)typeof(Tasks).GetField("statusFilter", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(this)!).Add(Status);
+    }
+
+    sealed class ConfiguredTasks : Tasks
+    {
+        [Parameter] public bool Board { get; set; } = true;
+        [Parameter] public TaskDto? Selected { get; set; }
+
+        protected override void OnParametersSet()
+        {
+            typeof(Tasks).GetField("board", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(this, Board);
+            if (Selected is not null)
+                typeof(Tasks).GetField("selected", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(this, Selected);
+        }
     }
 
     static async Task<string> RenderAsync<TPage>(string? platform, List<TaskDto> tasks, Dictionary<string, object>? parameters = null) where TPage : IComponent
