@@ -1,0 +1,2 @@
+.form-required { color: var(--danger); margin-left: .2rem; }
+.form-error { color: var(--danger); font-size: .8rem; margin-top: .25rem; }

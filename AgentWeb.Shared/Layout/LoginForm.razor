@@ -7,12 +7,27 @@
     <h1 class="h4 mb-1">@T("login.heading")</h1>
     <p class="text-muted small mb-4">@T("login.tagline")</p>
     <form @onsubmit="LoginAsync" class="d-flex flex-column gap-2">
-        <label class="form-label mb-0" for="login-email">Email</label>
-        <input id="login-email" class="form-control" type="email" autocomplete="username" @bind="email" />
-        <label class="form-label mb-0" for="login-password">Password</label>
-        <input id="login-password" class="form-control" type="password" autocomplete="current-password" @bind="password" />
-        <label class="form-label mb-0" for="login-code">@T("login.code") <span class="text-muted">@T("login.ifEnabled")</span></label>
-        <input id="login-code" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="8" @bind="code" />
+        <FormField Id="login-email" Label="Email" LabelClass="form-label mb-1" Required="true"
+                   Error="@emailError" Invalid="@(error is not null)" ExtraDescribedBy="@LoginErrorId" Context="field">
+            <input id="@field.InputId" class="form-control" type="email" autocomplete="username"
+                   required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                   @bind="email" />
+        </FormField>
+        <FormField Id="login-password" Label="Password" LabelClass="form-label mb-1" Required="true"
+                   Error="@passwordError" Invalid="@(error is not null)" ExtraDescribedBy="@LoginErrorId" Context="field">
+            <input id="@field.InputId" class="form-control" type="password" autocomplete="current-password"
+                   required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                   @bind="password" />
+        </FormField>
+        <FormField Id="login-code" LabelClass="form-label mb-1"
+                   Invalid="@(error is not null && code.Length > 0)" ExtraDescribedBy="@(error is not null && code.Length > 0 ? LoginErrorId : null)" Context="field">
+            <LabelContent>@T("login.code") <span class="text-muted">@T("login.ifEnabled")</span></LabelContent>
+            <ChildContent>
+                <input id="@field.InputId" class="form-control" inputmode="numeric" autocomplete="one-time-code" maxlength="8"
+                       aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                       @bind="code" />
+            </ChildContent>
+        </FormField>
         <div class="d-flex gap-2 mt-3">
             <button class="btn btn-primary" type="submit" disabled="@busy">@T("login.signIn")</button>
             @if (canRegister)
@@ -20,7 +35,7 @@
                 <button class="btn btn-outline-secondary" type="button" disabled="@busy" @onclick="RegisterAsync">@T("login.createFirst")</button>
             }
         </div>
-        @if (error is not null) { <div class="text-danger" role="alert">@error</div> }
+        @if (error is not null) { <div id="login-error" class="text-danger" role="alert">@error</div> }
         <p class="text-muted small mt-2 mb-0">@T(canRegister ? "login.firstIsAdmin" : "login.askAdmin")</p>
     </form>
     </div>
@@ -28,8 +43,10 @@
 
 @code {
     string email = "", password = "", code = "";
-    string? error;
+    string? error, emailError, passwordError;
     bool busy, canRegister;
+
+    string? LoginErrorId => error is not null ? "login-error" : null;
 
     protected override async Task OnInitializedAsync() => canRegister = await Session.CanRegisterAsync();
 
@@ -38,7 +55,12 @@
 
     async Task Run(Func<Task<string?>> action)
     {
-        busy = true; error = null;
+        emailError = passwordError = error = null;
+        if (string.IsNullOrWhiteSpace(email)) emailError = T("field.required", "Email");
+        if (string.IsNullOrWhiteSpace(password)) passwordError = T("field.required", "Password");
+        if (emailError is not null || passwordError is not null) return;
+
+        busy = true;
         try { error = await action(); }
         catch (Exception ex) { error = ex.GetBaseException().Message; }
         finally { busy = false; }

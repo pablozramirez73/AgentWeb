@@ -32,18 +32,15 @@
             </div>
 
             <form @onsubmit="SaveAsync" class="d-flex flex-column gap-3">
-                <div>
-                    <label class="form-label" for="display-name">@T("account.displayName")</label>
-                    <input class="form-control" id="display-name" maxlength="60" @bind="displayName" @bind:event="oninput" placeholder="@Handle(profile.UserName)" />
-                </div>
-                <div>
-                    <label class="form-label" for="username">Username</label>
+                <FormField Id="display-name" Label="@T("account.displayName")" Context="field">
+                    <input class="form-control" id="@field.InputId" autocomplete="name" maxlength="60" @bind="displayName" @bind:event="oninput" placeholder="@Handle(profile.UserName)" />
+                </FormField>
+                <FormField Id="username" Label="Username" HelpText="@T("account.usernameHelp")" Context="field">
                     <div class="input-group">
                         <span class="input-group-text">@@</span>
-                        <input class="form-control" id="username" value="@Handle(profile.UserName)" readonly aria-describedby="username-help" />
+                        <input class="form-control" id="@field.InputId" value="@Handle(profile.UserName)" readonly aria-describedby="@field.DescribedById" />
                     </div>
-                    <div class="form-text" id="username-help">@T("account.usernameHelp")</div>
-                </div>
+                </FormField>
                 <div>
                     <div class="form-label">Email</div>
                     <div class="d-flex align-items-center gap-2 flex-wrap">
@@ -86,13 +83,30 @@
         <div class="card-block">
             <p class="text-muted">@T("account.passwordIntro")</p>
             <form @onsubmit="ChangePasswordAsync" class="d-flex flex-column gap-2" style="max-width: 420px">
-                <input class="form-control" type="password" autocomplete="current-password" @bind="currentPassword" @bind:event="oninput" placeholder="@T("account.currentPassword")" aria-label="@T("account.currentPassword")" />
-                <input class="form-control" type="password" autocomplete="new-password" @bind="newPassword" @bind:event="oninput" placeholder="@T("account.newPassword")" aria-label="@T("account.newPassword")" />
-                <input class="form-control" type="password" autocomplete="new-password" @bind="confirmPassword" @bind:event="oninput" placeholder="@T("account.repeatPassword")" aria-label="@T("account.repeatPassword")" />
-                <div class="form-text">@T("account.passwordRules")</div>
+                <FormField Id="account-current-password" Label="@T("account.currentPassword")" Required="true"
+                           Invalid="@passwordServerError" ExtraDescribedBy="@PasswordServerErrorId" Context="field">
+                    <input id="@field.InputId" class="form-control" type="password" autocomplete="current-password"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                           @bind="currentPassword" @bind:event="oninput" placeholder="@T("account.currentPassword")" />
+                </FormField>
+                <FormField Id="account-new-password" Label="@T("account.newPassword")" Required="true"
+                           HelpText="@T("account.passwordRules")" Invalid="@passwordServerError" ExtraDescribedBy="@PasswordServerErrorId" Context="field">
+                    <input id="@field.InputId" class="form-control" type="password" autocomplete="new-password"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                           @bind="newPassword" @bind:event="oninput" placeholder="@T("account.newPassword")" />
+                </FormField>
+                <FormField Id="account-confirm-password" Label="@T("account.repeatPassword")" Required="true"
+                           Error="@passwordConfirmError" Context="field">
+                    <input id="@field.InputId" class="form-control" type="password" autocomplete="new-password"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"
+                           @bind="confirmPassword" @bind:event="oninput" placeholder="@T("account.repeatPassword")" />
+                </FormField>
                 <div><button class="btn btn-primary" type="submit" disabled="@(busy || currentPassword.Length == 0 || newPassword.Length == 0)">@T(busy ? "account.changing" : "account.changePassword")</button></div>
                 @* L'esito qui, accanto al modulo: l'avviso in cima alla pagina non si vede da quaggiù. *@
-                @if (passwordNotice is { } pn) { <div class="alert @(pn.Ok ? "alert-success" : "alert-danger") py-2 mb-0" role="status">@pn.Text</div> }
+                @if (passwordNotice is { } pn)
+                {
+                    <div id="@(pn.Ok ? null : "account-password-error")" class="alert @(pn.Ok ? "alert-success" : "alert-danger") py-2 mb-0" role="@(pn.Ok ? "status" : "alert")">@pn.Text</div>
+                }
             </form>
         </div>
 
@@ -125,8 +139,12 @@
     string? loadError;
     string displayName = "";
     string currentPassword = "", newPassword = "", confirmPassword = "";
+    string? passwordConfirmError;
+    bool passwordServerError;
     (bool Ok, string Text)? notice, passwordNotice;
     bool busy;
+
+    string? PasswordServerErrorId => passwordServerError && passwordNotice is { Ok: false } ? "account-password-error" : null;
 
     // L'app collega i provider dal browser: il flusso OAuth vive nei cookie del server, non nel token dell'app.
     bool InBrowser => Accounts.ServerBase.ToString() == Nav.BaseUri;
@@ -175,7 +193,14 @@
 
     async Task ChangePasswordAsync()
     {
-        if (newPassword != confirmPassword) { passwordNotice = (false, T("account.mismatch")); return; }
+        passwordConfirmError = null;
+        passwordServerError = false;
+        if (newPassword != confirmPassword)
+        {
+            passwordConfirmError = T("account.mismatch");
+            passwordNotice = (false, T("account.mismatch"));
+            return;
+        }
         busy = true; passwordNotice = null;
         try
         {
@@ -183,7 +208,11 @@
             passwordNotice = (true, T("account.passwordChanged"));
             currentPassword = newPassword = confirmPassword = "";
         }
-        catch (Exception ex) { passwordNotice = (false, ex.GetBaseException().Message); }
+        catch (Exception ex)
+        {
+            passwordServerError = true;
+            passwordNotice = (false, ex.GetBaseException().Message);
+        }
         finally { busy = false; }
     }
 
