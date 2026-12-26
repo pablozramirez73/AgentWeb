@@ -309,8 +309,7 @@ public sealed class AgentWebMcpTools(WorkspaceStore store, WorkspaceBus bus, Age
     async Task<int> ChannelAsync(string channel)
     {
         if (int.TryParse(channel, out var id)) return id;
-        var name = channel.TrimStart('#');
-        return (await store.GetChannelsAsync(User)).FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Id
+        return await store.ResolveVisibleChannelIdAsync(User, channel)
             ?? throw new McpException(T("cli.channelNotFound", channel));
     }
 
