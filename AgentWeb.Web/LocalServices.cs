@@ -15,7 +15,7 @@ namespace AgentWeb.Web;
 // Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender delle pagine WebAssembly).
 // Gli eventi passano dallo stesso filtro dell'hub: canale osservato + ChannelVisibility.
 public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, AgentStops stops,
-    WorkflowRuns workflows, DebateRuns debates, AuditTeam audits) : IWorkspaceClient, IDisposable
+    WorkflowRuns workflows, DebateRuns debates, AuditTeam audits, FlowStore flows) : IWorkspaceClient, IDisposable
 {
     bool started;
     int? watched;
@@ -62,6 +62,12 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public async Task UploadDocumentAsync(int channelId, string fileName, string text) => await store.UploadDocumentAsync(channelId, await UserAsync(), fileName, text);
     public async Task DeleteMemoryAsync(int channelId, long memoryId) => await store.DeleteChannelMemoryAsync(channelId, await UserAsync(), memoryId, null);
     public async Task DeleteDocumentAsync(int channelId, string sourceId) => await store.DeleteChannelMemoryAsync(channelId, await UserAsync(), 0, sourceId);
+
+    async Task<bool> IsAdminAsync() => (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole);
+    public async Task<List<FlowDto>> GetFlowsAsync() => await flows.ListAsync(await UserAsync(), await IsAdminAsync());
+    public async Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow) => await flows.SaveAsync(id, flow, await UserAsync(), await IsAdminAsync());
+    public async Task DeleteFlowAsync(int id) => await flows.DeleteAsync(id, await UserAsync(), await IsAdminAsync());
+    public async Task<TaskDto> RunFlowAsync(int id, RunFlowRequest request) => await flows.RunAsync(id, request, await UserAsync());
 
     async Task<string> UserAsync() =>
         (await auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? throw new UnauthorizedAccessException(T("mcp.err.unauthenticated"));

@@ -1,6 +1,7 @@
 /* Orchestrazioni: workflow MAF dei task e avvio di lavori orchestrati e audit. Solo token (DESIGN_SYSTEM.md). */
 .orch-page { display: flex; flex-direction: column; gap: .9rem; }
 .orch-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
+.orch-head .seg { margin-left: auto; }
 .orch-head h2 { font-family: var(--font-display); font-size: 1.35rem; font-weight: 700; margin: 0; }
 .seg { display: inline-flex; padding: 4px; gap: 2px; border-radius: var(--pill); background: var(--surface-2); }
 .seg button { border: 0; background: transparent; color: var(--muted); font-weight: 600; padding: .38rem .9rem; border-radius: var(--pill);
@@ -45,6 +46,7 @@
 
 /* Avvio */
 .start-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: .8rem; }
+.start-grid { align-items: start; }
 .start-card { display: flex; flex-direction: column; gap: .4rem; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg);
     box-shadow: var(--shadow); padding: 1rem 1.1rem; min-width: 0; }
 .start-card h3 { font-size: 1.05rem; font-weight: 750; letter-spacing: -.02em; margin: 0; }

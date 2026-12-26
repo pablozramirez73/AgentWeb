@@ -60,9 +60,13 @@ Agenti daemon e A2A non riportano i token: per loro vale solo il tempo massimo (
 
 Ogni task assegnato a un agente gira come workflow MAF (`TaskWorkflow.cs`): piano, fino a 4 sotto-compiti affidati in parallelo agli altri agenti del canale, composizione del risultato, con checkpoint su Postgres per riprendere dopo un riavvio.
 
-La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" dell'app) mostra solo i canali che vedi e ha due schede:
+La pagina **Orchestrazioni** (`/orchestrations`, nel binario e nel menu "Altro" dell'app) mostra solo i canali che vedi e ha tre schede:
 
-- **Workflow**: quelli in corso e gli ultimi 50 conclusi, con la fase (piano, sotto-compiti, composizione, fatto), i sotto-compiti con l'inizio della risposta, l'esito e il link al canale. API: `GET /api/workspace/workflows`. Lo stato sta in memoria per replica (`WorkflowRuns.cs`): un riavvio azzera lo storico, e un workflow ripreso da un checkpoint compare come "ripreso".
+- **Workflow**: quelli in corso e gli ultimi 50 conclusi, con la fase (piano, sotto-compiti, composizione, fatto), i sotto-compiti con l'inizio della risposta, l'esito e il link al canale. API: `GET /api/workspace/workflows`. Lo stato sta in memoria per replica (`WorkflowRuns.cs`): un riavvio azzera lo storico, e un workflow ripreso da un checkpoint compare come "ripreso" (un flusso no: elenca tutti i suoi passi, con le fasi già concluse segnate come fatte).
+- **Flussi**: orchestrazioni riutilizzabili (`FlowStore.cs`). Un flusso ha un agente che coordina e da 1 a 6 fasi in sequenza, ognuna con 1–4 agenti in parallelo e le loro istruzioni. Avviarlo in un canale crea un task con quelle fasi come piano fisso: ogni agente riceve il testo di partenza e i risultati delle fasi precedenti, poi chi coordina compone.
+  - Tutti gli utenti collegati vedono e avviano ogni flusso; lo modifica o elimina chi l'ha creato o un admin. I lavori avviati hanno la loro copia dei passi. Se chi coordina fa una domanda, dopo la risposta riprende la composizione: gli agenti delle fasi non rifanno il lavoro (si riprovano solo i passi non riusciti e le fasi successive a quelli).
+  - Tutti gli agenti del flusso devono essere già nel canale. L'intero flusso sta nel tempo massimo dell'agente che coordina (`Agents:TimeoutMinutes`).
+  - API: `GET`/`POST /api/workspace/flows`, `PUT`/`DELETE /api/workspace/flows/{id}`, `POST /api/workspace/flows/{id}/run` con `{ channelId, input }`.
 - **Avvia**: un *lavoro orchestrato* (task per un agente che coordina, scelto tra gli agenti del canale) o un *audit del codice* (sotto).
 
 Da terminale: `agentweb audit start <canale> <bersaglio>` e `agentweb a2a card <agente>` (scheda di un agente esposto; lo stesso token di `agentweb token create` vale per MCP e A2A).

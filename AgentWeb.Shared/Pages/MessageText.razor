@@ -1,6 +1,6 @@
 @* Testo di un messaggio in Markdown (MessageMarkdown): solo testo e tag fissi, mai HTML preso dal messaggio. *@
 <div class="md @Class">
-    @foreach (var block in MessageMarkdown.Parse(Text))
+    @foreach (var block in blocks)
     {
         @switch (block)
         {
@@ -35,6 +35,54 @@
 @code {
     [Parameter, EditorRequired] public string? Text { get; set; }
     [Parameter] public string? Class { get; set; }
+    [Parameter] public bool Streaming { get; set; }
+
+    string? parsedText;
+    bool hasParsed;
+    string? renderedText;
+    string? renderedClass;
+    bool hasRendered;
+    bool shouldRender = true;
+    IReadOnlyList<MdBlock> blocks = [];
+    MessageMarkdown.IncrementalParser? incrementalParser;
+
+    internal int ParseCount { get; private set; }
+    internal int RenderCount { get; private set; }
+
+    protected override void OnParametersSet()
+    {
+        var textChanged = !hasParsed || !string.Equals(Text, parsedText, StringComparison.Ordinal);
+        var classChanged = !hasRendered || !string.Equals(Class, renderedClass, StringComparison.Ordinal);
+
+        if (textChanged)
+        {
+            ParseCount++;
+            if (Streaming)
+            {
+                incrementalParser ??= new MessageMarkdown.IncrementalParser();
+                blocks = incrementalParser.Parse(Text);
+            }
+            else
+            {
+                incrementalParser = null;
+                blocks = MessageMarkdown.Parse(Text);
+            }
+            parsedText = Text;
+            hasParsed = true;
+        }
+
+        shouldRender = !hasRendered || !string.Equals(Text, renderedText, StringComparison.Ordinal) || classChanged;
+        if (shouldRender)
+        {
+            renderedText = Text;
+            renderedClass = Class;
+            hasRendered = true;
+        }
+    }
+
+    protected override bool ShouldRender() => shouldRender;
+
+    protected override void OnAfterRender(bool firstRender) => RenderCount++;
 
     RenderFragment Inlines(IReadOnlyList<MdInline> inlines) => @<text>@foreach (var i in inlines)
         {
