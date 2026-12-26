@@ -12,6 +12,7 @@ var builder = WebAssemblyHostBuilder.CreateDefault(args);
 builder.Services.AddScoped(sp => new HttpClient(new SessionExpiredHandler(sp.GetRequiredService<NavigationManager>()))
     { BaseAddress = new Uri(builder.HostEnvironment.BaseAddress), Timeout = Timeout.InfiniteTimeSpan });
 builder.Services.AddScoped<IChatClient>(sp => new AGUI.Client.AGUIChatClient(new(sp.GetRequiredService<HttpClient>(), "api/chat")));
+builder.Services.AddScoped<AgentWeb.Shared.Pages.ComposerDrafts>();
 builder.Services.AddScoped<IWorkspaceClient>(sp => new RemoteWorkspaceClient(sp.GetRequiredService<HttpClient>()));
 builder.Services.AddScoped<IAccountClient>(sp => new RemoteAccountClient(sp.GetRequiredService<HttpClient>()));
 builder.Services.AddScoped<IUserAdminService>(sp => new RemoteUserAdminService(sp.GetRequiredService<HttpClient>())); // Utenti e menu delle impostazioni

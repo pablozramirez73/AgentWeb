@@ -3,6 +3,7 @@
 @rendermode InteractiveWebAssembly
 @implements IDisposable
 @inject IWorkspaceClient Ws
+@inject ComposerDrafts Drafts
 @inject NavigationManager Nav
 
 <PageTitle>@(current is null ? T("nav.channels") : $"{(current.IsPrivate ? "🔒" : "#")} {current.Name} · AgentWeb")</PageTitle>
@@ -242,7 +243,7 @@
                                             HasOlder="hasOlder"
                                             LoadingOlder="loadingOlder"
                                             Ios="Ios"
-                                            Me="Me"
+                                            Me="@Me"
                                             OnLoadOlder="LoadOlderAsync"
                                             OnStartReply="StartReply"
                                             OnTaskFromMessage="TaskFromMessageAsync"
@@ -650,9 +651,9 @@
     string? error;
     int? loadedChannel;
     ChannelComposer? composerComponent;
-    readonly Dictionary<int, ComposerDraft> drafts = []; // bozze per canale, finché la pagina è aperta
+    readonly ComposerDraft unsavedDraft = new(); // finché non si sa chi è l'utente
 
-    ComposerDraft DraftOf(int channelId) => drafts.TryGetValue(channelId, out var d) ? d : drafts[channelId] = new();
+    ComposerDraft DraftOf(int channelId) => Me is null ? unsavedDraft : Drafts.For(Me, channelId);
 
     internal int RenderCount { get; private set; }
 

@@ -19,6 +19,7 @@ public sealed class ChannelIsolationTests : BunitContext
     public ChannelIsolationTests()
     {
         Services.AddSingleton<IWorkspaceClient>(ws);
+        Services.AddSingleton<ComposerDrafts>();
         JSInterop.Mode = JSRuntimeMode.Loose;
     }
 
@@ -161,7 +162,7 @@ public sealed class ChannelIsolationTests : BunitContext
         Assert.Equal(3, module.Invocations.Count(inv => inv.Identifier == "enterToSend"));
     }
 
-    // La bozza sta in Channels, una per canale: cambiare canale smonta il composer ma non deve perdere ciò che si stava scrivendo.
+    // Una bozza per canale: cambiare canale smonta il composer ma non deve perdere ciò che si stava scrivendo.
     [Fact]
     public void Draft_IsKeptPerChannel_AcrossChannelSwitch()
     {
@@ -181,6 +182,30 @@ public sealed class ChannelIsolationTests : BunitContext
 
         cut.Render(p => p.Add(c => c.ChannelId, 2));
         Assert.Equal("bozza per bob", cut.Find("form.composer textarea").GetAttribute("value"));
+    }
+
+    // Sul sito cambiare canale rimonta tutta la pagina; nell'app un altro utente non deve trovare la bozza di chi è uscito.
+    [Fact]
+    public void Draft_SurvivesPageRemount_ButOnlyForTheSameUser()
+    {
+        Render<Channels>(p => p.Add(c => c.ChannelId, 1)).Find("form.composer textarea").Input("da riprendere");
+
+        Assert.Equal("da riprendere", Render<Channels>(p => p.Add(c => c.ChannelId, 1)).Find("form.composer textarea").GetAttribute("value"));
+
+        ws.User = "bob@test.it";
+        Assert.Equal("", Render<Channels>(p => p.Add(c => c.ChannelId, 1)).Find("form.composer textarea").GetAttribute("value") ?? "");
+    }
+
+    // La lista messaggi deve sapere chi è l'utente: le sue reazioni sono evidenziate e può rispondere alle card rivolte a lui.
+    [Fact]
+    public void MessageList_KnowsTheCurrentUser()
+    {
+        ws.Reactions.Add(new(10, "👍", ["alice@test.it"]));
+        ws.Reactions.Add(new(10, "🎉", ["bob@test.it"]));
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+
+        Assert.Equal("alice@test.it", cut.FindComponent<ChannelMessageList>().Instance.Me);
+        Assert.Equal(["true", "false"], cut.FindAll("button.reaction").Select(b => b.GetAttribute("aria-pressed")));
     }
 
     // Nell'app il composer si smonta anche passando a Task o Memoria.
@@ -283,6 +308,8 @@ public sealed class ChannelIsolationTests : BunitContext
         public List<(int Channel, string Text)> Sent { get; } = [];
         public string? UploadError { get; set; }
         public string? StopError { get; set; }
+        public string User { get; set; } = "alice@test.it";
+        public List<ReactionDto> Reactions { get; } = [];
 
         readonly List<ChannelDto> channels =
         [
@@ -324,7 +351,7 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task SendMessageAsync(int channelId, string text, long? parentId = null) { Sent.Add((channelId, text)); return Task.CompletedTask; }
         public Task MarkReadAsync(int channelId, long lastId) => Task.CompletedTask;
         public Task<List<SearchHitDto>> SearchAsync(string query) => Task.FromResult(new List<SearchHitDto>());
-        public Task<string> WhoAmIAsync() => Task.FromResult("alice@test.it");
+        public Task<string> WhoAmIAsync() => Task.FromResult(User);
         public Task<ActivityDto> GetActivityAsync() => throw new NotImplementedException();
         public Task<List<WorkflowRunDto>> GetWorkflowsAsync() => Task.FromResult(new List<WorkflowRunDto>());
         public Task<WorkflowGraphDto?> GetWorkflowGraphAsync() => Task.FromResult<WorkflowGraphDto?>(null);
@@ -350,7 +377,7 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task<TaskDto> SendAsTaskAsync(int channelId, string text) => throw new NotImplementedException();
         public Task SetTaskStatusAsync(int taskId, WorkStatus status) => Task.CompletedTask;
         public Task<List<ActionCardDto>> GetCardsAsync(int channelId) => Task.FromResult(new List<ActionCardDto>());
-        public Task<List<ReactionDto>> GetReactionsAsync(int channelId) => Task.FromResult(new List<ReactionDto>());
+        public Task<List<ReactionDto>> GetReactionsAsync(int channelId) => Task.FromResult(new List<ReactionDto>(Reactions));
         public Task ToggleReactionAsync(int channelId, long messageId, string emoji) => Task.CompletedTask;
         public Task SendImageAsync(int channelId, string fileName, byte[] data, string? caption = null, long? parentId = null) => Task.CompletedTask;
         public Task<AttachmentDto> GetAttachmentAsync(string id) => throw new NotImplementedException();
