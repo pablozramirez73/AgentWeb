@@ -34,7 +34,7 @@ public sealed class TaskWorkflowTests
             },
             (results, _) => Task.FromResult(Compose(results)));
 
-        var result = await runner.RunAsync(1, steps, CancellationToken.None).WaitAsync(Timeout);
+        var result = (await runner.RunAsync(1, steps, CancellationToken.None).WaitAsync(Timeout)).Text;
 
         Assert.Equal("risultato: Alfa=alfa | Beta=beta | Gamma=gamma", result);
     }
@@ -51,7 +51,7 @@ public sealed class TaskWorkflowTests
             (_, _) => { Interlocked.Increment(ref consulted); return Task.FromResult(""); },
             (results, _) => { seen = results; return Task.FromResult("da solo"); });
 
-        Assert.Equal("da solo", await runner.RunAsync(2, steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.Equal("da solo", (await runner.RunAsync(2, steps, CancellationToken.None).WaitAsync(Timeout)).Text);
         Assert.Equal(0, consulted);
         Assert.Empty(seen!);
     }
@@ -67,7 +67,7 @@ public sealed class TaskWorkflowTests
             (s, _) => { consulted.Add(s.Agent); return Task.FromResult("ok"); },
             (results, _) => Task.FromResult(results.Count.ToString()));
 
-        Assert.Equal(TaskWorkflow.MaxSubtasks.ToString(), await runner.RunAsync(3, steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.Equal(TaskWorkflow.MaxSubtasks.ToString(), (await runner.RunAsync(3, steps, CancellationToken.None).WaitAsync(Timeout)).Text);
         Assert.Equal(["A", "B", "C", "D"], consulted.Order());
     }
 
@@ -106,7 +106,7 @@ public sealed class TaskWorkflowTests
             (_, _) => { Interlocked.Increment(ref consulted); return Task.FromResult(""); },
             (results, _) => Task.FromResult(Compose(results)));
 
-        var result = await restarted.Services.GetRequiredService<TaskWorkflowRunner>().RunAsync(taskId, again, CancellationToken.None).WaitAsync(Timeout);
+        var result = (await restarted.Services.GetRequiredService<TaskWorkflowRunner>().RunAsync(taskId, again, CancellationToken.None).WaitAsync(Timeout)).Text;
 
         Assert.Equal("risultato: Alfa=Alfa fatto | Beta=Beta fatto", result);
         Assert.Equal(0, planned);
@@ -171,12 +171,12 @@ public sealed class TaskWorkflowApprovalTests
         var runner = app.Services.GetRequiredService<TaskWorkflowRunner>();
         var fake = new Fake { OpenAfterCompose = 9 };
 
-        Assert.Equal("aspetto l'ok", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.Equal("aspetto l'ok", (await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout)).Text);
         Assert.True(await runner.HasCheckpointAsync(taskId, CancellationToken.None));
         Assert.Equal(0, fake.Resumed);
 
         fake.Answers[9] = new(true, "alice@test.it");
-        var result = await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
+        var result = (await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout)).Text;
 
         Assert.Equal("fatto con stato-9: sì da alice@test.it", result);
         Assert.Equal((1, 1, 1), (fake.Planned, fake.Composed, fake.Resumed)); // né piano né composizione rifatti
@@ -190,13 +190,13 @@ public sealed class TaskWorkflowApprovalTests
     {
         const int taskId = 52;
         using var first = new TestApp();
-        Assert.Equal("aspetto l'ok", await first.Services.GetRequiredService<TaskWorkflowRunner>()
+        Assert.Equal(new TaskWorkflowResult("aspetto l'ok", Waiting: true), await first.Services.GetRequiredService<TaskWorkflowRunner>()
             .RunAsync(taskId, new Fake { OpenAfterCompose = 3 }.Steps, CancellationToken.None).WaitAsync(Timeout));
 
         using var restarted = new TestApp(sharedDatabase: first.Database);
         var fake = new Fake();
         fake.Answers[3] = new(false, "bob@test.it");
-        var result = await restarted.Services.GetRequiredService<TaskWorkflowRunner>().RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
+        var result = (await restarted.Services.GetRequiredService<TaskWorkflowRunner>().RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout)).Text;
 
         Assert.Equal("fatto con stato-3: no da bob@test.it", result);
         Assert.Equal((0, 0, 1), (fake.Planned, fake.Composed, fake.Resumed));
@@ -213,11 +213,11 @@ public sealed class TaskWorkflowApprovalTests
         await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
 
         fake.Answers[1] = new(true, "alice@test.it");
-        Assert.Equal("fatto con stato-1: sì da alice@test.it", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.Equal("fatto con stato-1: sì da alice@test.it", (await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout)).Text);
         Assert.True(await runner.HasCheckpointAsync(taskId, CancellationToken.None)); // ferma sulla card 2
 
         fake.Answers[2] = new(true, "alice@test.it");
-        Assert.Equal("fatto con stato-2: sì da alice@test.it", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.Equal("fatto con stato-2: sì da alice@test.it", (await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout)).Text);
         Assert.Equal([1L, 2L], fake.Decisions.Select(d => d.Request.CardId));
         Assert.False(await runner.HasCheckpointAsync(taskId, CancellationToken.None));
     }
@@ -232,7 +232,7 @@ public sealed class TaskWorkflowApprovalTests
         var fake = new Fake { OpenAfterCompose = 4 };
         await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout);
 
-        Assert.Equal("aspetto l'ok", await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout));
+        Assert.Equal("aspetto l'ok", (await runner.RunAsync(taskId, fake.Steps, CancellationToken.None).WaitAsync(Timeout)).Text);
 
         Assert.Equal((2, 2, 0), (fake.Planned, fake.Composed, fake.Resumed));
         Assert.False(await runner.HasCheckpointAsync(taskId, CancellationToken.None)); // nessuna card nuova: lavoro concluso

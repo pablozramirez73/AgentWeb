@@ -439,9 +439,29 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
     public async Task<string> WhoAmIAsync() => (await GetAsync<AccountInfo>("api/account/me")).UserName;
     public Task<ActivityDto> GetActivityAsync() => GetAsync<ActivityDto>("api/workspace/activity");
     public Task<List<WorkflowRunDto>> GetWorkflowsAsync() => GetAsync<List<WorkflowRunDto>>("api/workspace/workflows");
-    public Task<WorkflowGraphDto> GetWorkflowGraphAsync() => GetAsync<WorkflowGraphDto>("api/workspace/workflows/graph");
+    public async Task<WorkflowGraphDto?> GetWorkflowGraphAsync()
+    {
+        using var r = await http.GetAsync("api/workspace/workflows/graph");
+        if (r.StatusCode == HttpStatusCode.NotFound) return null;
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+        return await r.Content.ReadFromJsonAsync<WorkflowGraphDto>();
+    }
     public Task<List<DebateRunDto>> GetDebatesAsync() => GetAsync<List<DebateRunDto>>("api/workspace/workflows/debates");
     public Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) => PostAsync<AuditRunDto>("api/workspace/audits", request);
+    public Task<List<FlowDto>> GetFlowsAsync() => GetAsync<List<FlowDto>>("api/workspace/flows");
+    public async Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow)
+    {
+        if (id is null) return await PostAsync<FlowDto>("api/workspace/flows", flow);
+        using var r = await http.PutAsJsonAsync($"api/workspace/flows/{id}", flow);
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+        return (await r.Content.ReadFromJsonAsync<FlowDto>())!;
+    }
+    public async Task DeleteFlowAsync(int id)
+    {
+        using var r = await http.DeleteAsync($"api/workspace/flows/{id}");
+        await RemoteAgentSettingsService.EnsureOkAsync(r, default);
+    }
+    public Task<TaskDto> RunFlowAsync(int id, RunFlowRequest request) => PostAsync<TaskDto>($"api/workspace/flows/{id}/run", request);
     public Task<StatsDto> GetStatsAsync(int days) => GetAsync<StatsDto>($"api/workspace/stats?days={days}");
     public Task<AgentLogDto> GetAgentLogAsync(string agent, int days) => GetAsync<AgentLogDto>($"api/workspace/agents/{Uri.EscapeDataString(agent)}/log?days={days}");
     public Task<List<FeedItemDto>> GetFeedAsync() => GetAsync<List<FeedItemDto>>("api/workspace/feed");

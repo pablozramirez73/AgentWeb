@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -100,10 +101,16 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (!NotifyLevels.Values.Contains(level)) throw new ArgumentException(T("ws.badNotifyLevel", level));
         await using var db = await dbf.CreateDbContextAsync();
         await channelCache.EnsureAccessAsync(channelId, user);
-        await db.ChannelNotify.Where(n => n.UserName == user && n.ChannelId == channelId).ExecuteDeleteAsync();
-        if (level == NotifyLevels.Default) return;
-        db.ChannelNotify.Add(new() { UserName = user, ChannelId = channelId, Level = level });
-        await db.SaveChangesAsync();
+        if (level == NotifyLevels.Default)
+        {
+            await db.ChannelNotify.Where(n => n.UserName == user && n.ChannelId == channelId).ExecuteDeleteAsync();
+            return;
+        }
+        // Upsert in un solo statement (come i ReadCursors): niente finestra in cui la preferenza sparisce, niente conflitto di chiave.
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO "ChannelNotify" ("UserName", "ChannelId", "Level") VALUES ({user}, {channelId}, {level})
+            ON CONFLICT ("UserName", "ChannelId") DO UPDATE SET "Level" = EXCLUDED."Level"
+            """);
     }
 
     public async Task MarkThreadReadAsync(int channelId, string user, long rootId, long lastId)
@@ -621,9 +628,13 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         await EnsureOwnerAsync(channelId, user);
         var name = settings.Get().EnabledAgentNames().FirstOrDefault(a => a.Equals(agent?.Trim().TrimStart('@'), StringComparison.OrdinalIgnoreCase))
             ?? throw new ArgumentException(T("ws.agentNotFound", agent));
-        if (await db.ChannelAgents.AnyAsync(a => a.ChannelId == channelId && a.AgentName == name)) return;
-        db.ChannelAgents.Add(new() { ChannelId = channelId, AgentName = name, AddedAt = DateTimeOffset.UtcNow });
-        await db.SaveChangesAsync();
+        // Senza maiuscole, come RemoveChannelAgentAsync e ChannelAgentNamesAsync: un agente rinominato solo nelle maiuscole
+        // non si aggiunge due volte. ON CONFLICT: due aggiunte contemporanee (doppio clic, due audit) non diventano un 500.
+        var lower = name.ToLowerInvariant(); // come lower() di Postgres, qualunque sia la cultura del server
+        if (await db.ChannelAgents.AnyAsync(a => a.ChannelId == channelId && a.AgentName.ToLower() == lower)) return;
+        var now = DateTimeOffset.UtcNow;
+        if (await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""INSERT INTO "ChannelAgents" ("ChannelId", "AgentName", "AddedAt") VALUES ({channelId}, {name}, {now}) ON CONFLICT DO NOTHING""") == 0) return;
         channelCache.Invalidate(channelId);
         bus.Publish(new("agents", channelId));
         await PostAsync(channelId, "Sistema", AuthorKind.System, T("sys.addedAgent", user, name));
@@ -819,7 +830,33 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return (await db.Tasks.Where(t => t.ChannelId == channelId).OrderBy(t => t.Id).ToListAsync()).Select(ToDto).ToList();
     }
 
-    public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest req, string user)
+    // I passi del flusso da cui nasce il task (FlowStore.RunAsync), null per ogni altro task.
+    public async Task<IReadOnlyList<Subtask>?> FlowPlanAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var plan = await db.Tasks.Where(t => t.Id == taskId).Select(t => t.FlowPlan).FirstOrDefaultAsync(ct);
+        return plan is null ? null : JsonSerializer.Deserialize<List<Subtask>>(plan);
+    }
+
+    // I passi del flusso già riusciti, se il task riprende dopo essersi fermato su una persona (vuoto = niente da riusare).
+    public async Task<IReadOnlyList<SubtaskResult>> FlowResultsAsync(int taskId, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var results = await db.Tasks.Where(t => t.Id == taskId).Select(t => t.FlowResults).FirstOrDefaultAsync(ct);
+        return results is null ? [] : JsonSerializer.Deserialize<List<SubtaskResult>>(results) ?? [];
+    }
+
+    // Aggiunge un passo riuscito. In una sola istruzione: i passi di una fase finiscono in parallelo e non devono sovrascriversi.
+    public async Task AddFlowResultAsync(int taskId, SubtaskResult result, CancellationToken ct)
+    {
+        await using var db = await dbf.CreateDbContextAsync(ct);
+        var json = JsonSerializer.Serialize(new[] { result });
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE "Tasks" SET "FlowResults" = COALESCE("FlowResults", '[]'::jsonb) || {json}::jsonb WHERE "Id" = {taskId}""", ct);
+    }
+
+    // flow: i passi di un flusso riutilizzabile, che diventano il piano fisso del task.
+    public async Task<TaskDto> CreateTaskAsync(int channelId, NewTaskRequest req, string user, IReadOnlyList<Subtask>? flow = null)
     {
         var title = Required(req.Title, 200, "field.title");
         var description = (req.Description ?? "").Trim();
@@ -840,6 +877,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         {
             ChannelId = channelId, Title = title, Description = description, Assignee = assignee, AssigneeIsAgent = isAgent, Agent = isAgent ? assignee : null,
             Status = WorkStatus.Todo, CreatedBy = user, UpdatedAt = DateTimeOffset.UtcNow,
+            FlowPlan = flow is null ? null : JsonSerializer.Serialize(flow),
         };
         db.Tasks.Add(t);
         await db.SaveChangesAsync();
@@ -866,7 +904,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var t = await db.Tasks.FindAsync(taskId);
         if (t is null || !await channelCache.CanAccessAsync(t.ChannelId, user)) throw new KeyNotFoundException(T("nf.task", taskId));
         if (status == t.Status) return;
-        if (status == WorkStatus.Failed) throw new ArgumentException(T("ws.statusNotAllowed"));
+        // Il JSON dell'API accetta anche un numero qualsiasi: uno stato che non esiste non si salva.
+        if (status == WorkStatus.Failed || !Enum.IsDefined(status)) throw new ArgumentException(T("ws.statusNotAllowed"));
         // Gli agenti gestiscono da soli "In corso" e "Fatto"; mentre ci lavorano il task non si sposta.
         if (t.AssigneeIsAgent && status is WorkStatus.InProgress or WorkStatus.Done) throw new ArgumentException(T("ws.agentTasksCloseThemselves"));
         if (t.AssigneeIsAgent && t.Status == WorkStatus.InProgress) throw new ArgumentException(T("ws.agentWorking", t.Assignee));
@@ -875,7 +914,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         var result = status == WorkStatus.Todo ? null : t.Result;
         var now = DateTimeOffset.UtcNow;
         var changed = await db.Tasks.Where(x => x.Id == taskId && x.Status == observed)
-            .ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status).SetProperty(x => x.Result, result).SetProperty(x => x.UpdatedAt, now));
+            .ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, status).SetProperty(x => x.Result, result).SetProperty(x => x.UpdatedAt, now)
+                .SetProperty(x => x.FlowResults, (string?)null)); // riaperto da una persona: il flusso si rifà da capo
         if (changed == 0)
             throw new ArgumentException(t.AssigneeIsAgent ? T("ws.agentWorking", t.Assignee) : T("ws.taskChanged"));
         t.Status = status; t.Result = result; t.UpdatedAt = now;
@@ -903,10 +943,27 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return dto;
     }
 
+    // Dal worker, dopo HandToRequesterAsync: la risposta alla card è arrivata prima del passaggio, quando il task era ancora
+    // "In corso", e quindi nessuno lo ha rimesso in coda. Torna all'agente e "In corso" in un'unica scrittura condizionata.
+    // Null se non è più in attesa della persona: una risposta lo ha già rimesso in coda (ci pensa quel job) o qualcuno lo ha chiuso.
+    public async Task<TaskDto?> ReclaimTaskAsync(int taskId)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        var taken = await db.Tasks.Where(t => t.Id == taskId && t.Status == WorkStatus.Todo && !t.AssigneeIsAgent && t.Agent != null)
+            .ExecuteUpdateAsync(u => u.SetProperty(t => t.Assignee, t => t.Agent).SetProperty(t => t.AssigneeIsAgent, true)
+                .SetProperty(t => t.Status, WorkStatus.InProgress).SetProperty(t => t.Result, (string?)null).SetProperty(t => t.UpdatedAt, DateTimeOffset.UtcNow));
+        if (taken == 0) return null;
+        var dto = ToDto(await db.Tasks.AsNoTracking().SingleAsync(t => t.Id == taskId));
+        bus.Publish(new("task", dto.ChannelId, Task: dto));
+        return dto;
+    }
+
     public async Task FinishTaskAsync(int taskId, WorkStatus status, string result)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        if (await db.Tasks.FindAsync(taskId) is { } t) await SaveStatusAsync(db, t, status, result);
+        if (await db.Tasks.FindAsync(taskId) is not { } t) return;
+        t.FlowResults = null; // lavoro chiuso: se si riapre, il flusso si rifà
+        await SaveStatusAsync(db, t, status, result);
     }
 
     // All'avvio: i task rimasti "In corso" (server spento a metà) tornano "Da fare" e si rimettono in coda.

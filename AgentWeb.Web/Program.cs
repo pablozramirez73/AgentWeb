@@ -138,6 +138,7 @@ builder.Services.AddSingleton<WorkflowCheckpointStore>(); // checkpoint dei work
 builder.Services.AddSingleton<TaskWorkflowRunner>(); // i task degli agenti come workflow MAF (piano, sotto-compiti in parallelo, composizione)
 builder.Services.AddSingleton<A2APeers>(); // agenti A2A remoti: card, conversazioni, task da continuare
 builder.Services.AddSingleton<WorkflowRuns>(); // stato dei workflow dei task per la pagina Orchestrazioni (in memoria, per replica)
+builder.Services.AddSingleton<FlowStore>(); // flussi riutilizzabili della pagina Orchestrazioni
 builder.Services.AddSingleton<AuditTeam>(); // audit del codice: tre revisori in parallelo e un coordinatore, come workflow di un task
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddHostedService<AgentWorker>();

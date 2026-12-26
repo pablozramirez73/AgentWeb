@@ -138,6 +138,9 @@ public sealed class McpServerConfig
     public string Command { get; set; } = "";
     public string Arguments { get; set; } = "";
     public string Headers { get; set; } = ""; // una per riga: "Chiave: Valore"
+    // Fidato (lo decide un admin): i suoi strumenti partono senza la card di approvazione, anche nei sotto-compiti in parallelo
+    // di un workflow, dove una card non si può chiedere. Per server di sola lettura (es. lettura del codice di un repo).
+    public bool Trusted { get; set; }
 }
 
 public sealed class A2AAgentConfig

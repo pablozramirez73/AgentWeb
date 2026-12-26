@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
 using System.Text.Json;
@@ -26,7 +27,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     public const int MaxDelegationDepth = 2; // A chiede a B, B può chiedere a C; C non delega oltre (niente catene infinite)
 
     // stream: se c'è, la risposta di un agente locale arriva a pezzi nel canale mentre la scrive (daemon e A2A restano interi).
-    public async Task<string> AskAsync(string agent, string prompt, CancellationToken ct, AgentCall? call = null, AgentStream? stream = null)
+    // needsInput: chiamato se il testo non è una risposta ma la domanda di un agente remoto che aspetta un chiarimento.
+    public async Task<string> AskAsync(string agent, string prompt, CancellationToken ct, AgentCall? call = null, AgentStream? stream = null, Action? needsInput = null)
     {
         var s = store.Get();
         if (s.FindLocal(agent) is { DaemonOwner: { } owner } onDaemon)
@@ -44,6 +46,7 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         {
             var reply = await peers.AskAsync(remote, prompt, ConversationKey(call), ct, resumable: call is not { Depth: > 0 });
             if (!reply.NeedsInput) return reply.Text.Trim();
+            needsInput?.Invoke();
             // L'agente remoto aspetta una risposta. Nel suo task: il task passa a chi l'ha chiesto e, alla sua risposta nel thread,
             // torna qui e continua lo stesso task A2A. Altrove (risposta in chat, delega): la sua domanda è la risposta.
             return call is { TaskId: not null, Depth: 0 } ? T("agent.handMarker") + " " + reply.Text.Trim() : T("conn.needsInput", reply.Text.Trim());
@@ -105,11 +108,12 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     async Task<string> RunLocalAsync(AgentSettings s, LocalAgentConfig local, AgentCall? call, List<ChatMessage> messages, JsonElement? savedSession,
         AgentStream? stream, CancellationToken ct, DelegateAnswer? delegated = null)
     {
-        // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente; ogni tool MCP passa dalla card di approvazione.
-        var (byServer, clients, notices) = await AgentConnections.ConnectMcpByServerAsync(
-            s.McpServers.Where(m => local.Can(AgentTools.McpPrefix + m.Name)), store.AllowStdio, ct);
+        // Solo i server MCP e gli strumenti nativi che la scheda dell'agente consente; ogni tool MCP passa dalla card di approvazione,
+        // tranne quelli dei server fidati.
+        var servers = s.McpServers.Where(m => local.Can(AgentTools.McpPrefix + m.Name)).ToList();
+        var (byServer, clients, notices) = await AgentConnections.ConnectMcpByServerAsync(servers, store.AllowStdio, ct);
         foreach (var n in notices) log.LogWarning("{Notice}", n);
-        var tools = ToolApprovals.Tools(byServer);
+        var tools = ToolApprovals.Tools(byServer, [.. servers.Where(m => m.Trusted).Select(m => m.Name)]);
         var pause = new PendingDelegation(); // un delegato fermo su un'approvazione durante questo giro
         if (call is not null)
         {
@@ -282,11 +286,17 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     // Sotto-compito del workflow di un task (TaskWorkflow): come una chiamata ask_agent di self (domanda e risposta nel canale),
     // ma fuori da un giro del modello, quindi senza una sessione di chi coordina da mettere in pausa. Se il delegato vuole
     // uno strumento da approvare la risposta lo dice, e chi coordina può chiederlo di nuovo con ask_agent nella composizione.
-    public async Task<string> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct) =>
-        await DelegateAsync(store.Get(), self, target, question, call, await ws.ChannelAgentNamesAsync(call.ChannelId), new PendingDelegation(), ct);
+    // context: altro materiale per il delegato (es. i risultati delle fasi prima di un flusso), che non si ripete nel canale.
+    // Answered: il delegato ha risposto davvero; false se Text spiega perché non l'ha fatto (errore, approvazione, domanda, non nel canale).
+    public async Task<(string Text, bool Answered)> ConsultAsync(string self, string target, string question, AgentCall call, CancellationToken ct, string context = "")
+    {
+        var delegation = new PendingDelegation();
+        var text = await DelegateAsync(store.Get(), self, target, question, call, await ws.ChannelAgentNamesAsync(call.ChannelId), delegation, ct, context);
+        return (text, delegation.Answered);
+    }
 
     async Task<string> DelegateAsync(AgentSettings s, string self, string target, string question, AgentCall call, List<string> team,
-        PendingDelegation pause, CancellationToken ct)
+        PendingDelegation pause, CancellationToken ct, string context = "")
     {
         var name = team.FirstOrDefault(n => n.Equals(target.TrimStart('@'), StringComparison.OrdinalIgnoreCase));
         if (name is null) return T("agent.notInChannel", target, Directory(s, self, team));
@@ -298,10 +308,14 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
         await ws.PostAsync(call.ChannelId, self, AuthorKind.Agent, T("agent.asks", name, question), WorkspaceStore.NoMentions);
         try
         {
-            var prompt = T("agent.prompt.delegate", name, self, question, await ws.TranscriptAsync(call.ChannelId));
-            var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1, token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }), ct);
+            var prompt = T("agent.prompt.delegate", name, self, question + context, await ws.TranscriptAsync(call.ChannelId));
+            var asksBack = false;
+            var answer = await AsDelegateAsync(call.ChannelId, name, call.Depth + 1,
+                token => AskAsync(name, prompt, token, call with { Depth = call.Depth + 1 }, needsInput: () => asksBack = true), ct);
+            var answered = answer.Length > 0 && !asksBack;
             if (answer.Length == 0) answer = T("agent.noAnswer");
             await ws.PostAsync(call.ChannelId, name, AuthorKind.Agent, answer, WorkspaceStore.NoMentions);
+            pause.Answered = answered;
             return answer;
         }
         // Il delegato aspetta un'approvazione: il giro di questo agente si chiude qui (Terminate) e RunLocalAsync risale la catena.
@@ -349,6 +363,8 @@ public sealed class AgentRuntime(LlmClients llms, AgentSettingsStore store, Work
     {
         (IReadOnlyList<PausedAgent> Chain, string CallId)? value;
         readonly Lock gate = new();
+
+        public bool Answered { get; set; } // letto solo da ConsultAsync, che ne crea una per ogni delega
 
         public (IReadOnlyList<PausedAgent> Chain, string CallId)? Value { get { lock (gate) return value; } }
 
@@ -413,7 +429,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         {
             log.LogWarning(ex, "Agente {Agent} fallito", job.Agent);
             // Il canale può essere stato cancellato nel frattempo: un errore qui non deve uscire dal worker (spegnerebbe l'host).
-            try { await ws.PostAsync(job.ChannelId, "Sistema", AuthorKind.System, T("agent.couldNotAnswer", job.Agent, ex.GetBaseException().Message)); }
+            try { await ws.PostAsync(job.ChannelId, "Sistema", AuthorKind.System, T("agent.couldNotAnswer", job.Agent, ex.GetBaseException().Message),
+                parentId: job.TaskId is null ? job.ParentId : null); } // in chat nel thread della richiesta
             catch (Exception postEx) { log.LogWarning(postEx, "Avviso di errore non pubblicato nel canale {Channel}", job.ChannelId); }
         }
         finally
@@ -543,8 +560,17 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
     }
 
-    static string Subtasks(IReadOnlyList<SubtaskResult> results) => results.Count == 0 ? ""
-        : T("agent.prompt.taskSubtasks", string.Join("\n\n", results.Select(r => $"[{r.Subtask!.Agent}] {r.Subtask.Question}\n{r.Answer}")));
+    static string Subtasks(IReadOnlyList<SubtaskResult> results) => results.Count == 0 ? "" : T("agent.prompt.taskSubtasks", Answers(results));
+
+    static string Answers(IReadOnlyList<SubtaskResult> results) =>
+        string.Join("\n\n", results.Select(r => $"[{r.Subtask!.Agent}] {r.Subtask.Question}\n{r.Answer}"));
+
+    // Cosa riceve ogni passo di un flusso oltre alle sue istruzioni: il testo di partenza, i risultati delle fasi precedenti e
+    // le risposte già date dalle persone alle schede del task.
+    static string FlowContext(TaskDto task, IReadOnlyList<SubtaskResult> earlier, string answers) =>
+        (task.Description.Length == 0 ? "" : T("agent.prompt.flowInput", task.Description))
+        + (earlier.Count == 0 ? "" : T("agent.prompt.flowEarlier", Answers(earlier)))
+        + (answers.Length == 0 ? "" : "\n\n" + T("agent.prompt.taskAnswers", answers));
 
     async Task RunTaskAsync(AgentJob job, int taskId, AgentStops.Scope stop, CancellationToken ct)
     {
@@ -568,8 +594,9 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
     {
         var taskId = task.Id;
         string result;
-        ApprovalCard? pendingApproval = null;
         var startedAt = DateTimeOffset.UtcNow;
+        HashSet<long> decided = []; // card di approvazione la cui risposta è già stata usata dal workflow in questo giro
+        stream.Reset(); // se il task riparte (sotto), l'anteprima del giro precedente si svuota
         try
         {
             var call = new AgentCall(job.ChannelId, 0, $"{task.Title}\n{task.Description}", task.Id, task.MessageId);
@@ -587,20 +614,37 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                 var answers = await ws.CardAnswersForTaskAsync(taskId);
                 var context = (thread is null ? "" : T("agent.prompt.taskThread", thread)) + (answers.Length == 0 ? "" : T("agent.prompt.taskAnswers", answers));
                 startedAt = DateTimeOffset.UtcNow;
-                runs.Started(taskId, job.ChannelId, task.Title, job.Agent);
+                // Task nato da un flusso: i passi sono quelli del flusso, fase per fase, non scelti dal modello.
+                var flow = await ws.FlowPlanAsync(taskId, ct);
+                // I passi riusciti prima che il task si fermasse su una persona: quegli agenti non rifanno il lavoro. Un passo si salva solo
+                // se sono riusciti anche tutti quelli delle fasi prima: altrimenti ha lavorato su un errore e va rifatto con loro.
+                var succeeded = new ConcurrentDictionary<(int Stage, string Agent), string>();
+                if (flow is not null)
+                    foreach (var done in await ws.FlowResultsAsync(taskId, ct)) succeeded[(done.Subtask!.Stage, done.Subtask.Agent)] = done.Answer ?? ""; // doppione: vale l'ultimo
+                List<int>? stages = flow?.CountBy(s => s.Stage).OrderBy(g => g.Key).Select(g => g.Value).ToList();
+                runs.Started(taskId, job.ChannelId, task.Title, job.Agent, flow, stages is null ? null : WorkflowGraph.ForStages(stages));
                 // Workflow MAF con checkpoint: piano, sotto-compiti in parallelo, composizione. Riprende dopo un riavvio.
                 // Tutto il workflow sta nel tempo massimo dell'agente che coordina (AgentLimits).
-                result = (await limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
+                Task<TaskWorkflowResult> RunWorkflowAsync() => limits.WithinTimeLimitAsync(job.Agent, work => workflows.RunAsync(taskId, new TaskWorkflowSteps(
                     PlanAsync: async token =>
                     {
-                        var plan = await PlanAsync(job, task, context, token);
+                        var plan = flow ?? await PlanAsync(job, task, context, token);
                         runs.Planned(taskId, plan);
                         return plan;
                     },
                     ConsultAsync: async (subtask, token) =>
                     {
                         runs.SubtaskStarted(taskId, subtask);
-                        var answer = await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token);
+                        if (!succeeded.TryGetValue((subtask.Stage, subtask.Agent), out var answer))
+                        {
+                            (answer, var answered) = await runtime.ConsultAsync(job.Agent, subtask.Agent, subtask.Question, call, token,
+                                flow is null ? "" : FlowContext(task, subtask.Earlier, answers));
+                            if (answered && flow is not null && flow.Where(s => s.Stage < subtask.Stage).All(s => succeeded.ContainsKey((s.Stage, s.Agent))))
+                            {
+                                await ws.AddFlowResultAsync(taskId, new(0, subtask, answer), token);
+                                succeeded[(subtask.Stage, subtask.Agent)] = answer;
+                            }
+                        }
                         runs.SubtaskDone(taskId, subtask, answer);
                         return answer;
                     },
@@ -613,16 +657,45 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     },
                     // Strumenti da approvare: il workflow aspetta la card nel suo RequestPort e riprende con la decisione.
                     AwaitingApprovalAsync: (since, _) => ws.PendingApprovalForTaskAsync(taskId, since),
-                    DecisionAsync: (cardId, _) => ws.TakeCardApprovalAsync(taskId, cardId),
+                    DecisionAsync: async (cardId, _) =>
+                    {
+                        var answer = await ws.TakeCardApprovalAsync(taskId, cardId);
+                        if (answer is not null) decided.Add(cardId);
+                        return answer;
+                    },
                     ResumeAsync: (decision, token) =>
                     {
                         runs.Resuming(taskId);
+                        stream.Reset();
                         return runtime.ResumeApprovalAsync(job.Agent, decision.Request.State, decision.Approved, decision.By, call, token, stream);
-                    }), work), ct)).Trim();
-                // Il task aspetta la persona solo se il checkpoint ha ancora una card di approvazione valida.
-                if (await workflows.HasCheckpointAsync(taskId, ct))
-                    pendingApproval = await ws.PendingApprovalForTaskAsync(taskId, startedAt);
-                runs.Finished(taskId, pendingApproval is not null ? WorkflowPhases.Waiting : WorkflowPhases.Succeeded);
+                    },
+                    Stages: stages), work), ct);
+                var outcome = await RunWorkflowAsync();
+                while (outcome.Waiting)
+                {
+                    var pending = await ws.OpenCardForTaskAsync(taskId, startedAt);
+                    if (pending is null)
+                    {
+                        // La card è stata risposta mentre il workflow si fermava: riprende dal checkpoint.
+                        outcome = await RunWorkflowAsync();
+                        continue;
+                    }
+                    if (await ws.HandToRequesterAsync(taskId, pending.Question))
+                        await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
+                            WorkspaceStore.NoMentions, parentId: task.MessageId);
+                    // Dopo il passaggio a una persona, una risposta successiva rimette sempre il task in coda.
+                    // Se è arrivata fra la prima lettura e il passaggio, il task torna all'agente e il workflow riprende subito.
+                    // Se non si può riprendere, è già in coda per un altro job o una persona lo ha chiuso: qui non si tocca più.
+                    if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null && await ws.ReclaimTaskAsync(taskId) is not null)
+                    {
+                        outcome = await RunWorkflowAsync();
+                        continue;
+                    }
+                    runs.Finished(taskId, WorkflowPhases.Waiting);
+                    return;
+                }
+                result = outcome.Text.Trim();
+                runs.Finished(taskId, WorkflowPhases.Succeeded);
             }
         }
         catch (Exception) when (ct.IsCancellationRequested)
@@ -639,13 +712,6 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         }
         // Da qui il lavoro è fatto: un errore nel pubblicare non deve trasformare il task in «Fallito» perdendo il risultato.
         if (result.Length == 0) result = T("agent.noResult");
-        if (pendingApproval is { } pending)
-        {
-            if (await ws.HandOffApprovalAsync(taskId, pending.CardId))
-                await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
-                    WorkspaceStore.NoMentions, parentId: task.MessageId);
-            return;
-        }
         // Agente daemon che chiede un segreto: scheda cifrata per il suo computer nel thread del task (OpenCardForTaskAsync lo ferma qui sotto).
         if (IsDaemon(job.Agent) && SecretRules.ParseMarker(result) is { } asked)
         {
@@ -653,7 +719,7 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             catch (ArgumentException ex) // computer senza chiave o task chiesto da un agente: il task si ferma con il motivo
             {
                 await ws.FinishTaskAsync(taskId, WorkStatus.Failed, ex.Message);
-                await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("agent.stuck", task.Id, task.Title, ex.Message), WorkspaceStore.NoMentions, parentId: task.MessageId);
+                await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("agent.taskFailed", task.Id, task.Title, ex.Message), WorkspaceStore.NoMentions, parentId: task.MessageId);
                 return;
             }
         }
@@ -664,6 +730,16 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
             if (await ws.HandToRequesterAsync(taskId, card.Question))
                 await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, T("card.handedOver", task.CreatedBy.Split('@')[0], task.Id),
                     WorkspaceStore.NoMentions, parentId: task.MessageId);
+            // Come nel workflow: risposta arrivata fra la lettura della card e il passaggio, il task riparte con la risposta nel contesto.
+            if (await ws.OpenCardForTaskAsync(taskId, startedAt) is null && await ws.ReclaimTaskAsync(taskId) is { } reclaimed)
+                await RunTaskAsync(job, reclaimed, stream, ct);
+            return;
+        }
+        // Risposta arrivata mentre l'agente scriveva ancora: non l'ha vista, quindi il testo di questo giro non è il risultato.
+        // Il task è ancora suo e "In corso": riparte con la risposta. Ogni ripartenza richiede una nuova risposta di una persona.
+        if (await ws.HasAnsweredCardForTaskAsync(taskId, startedAt, decided))
+        {
+            await RunTaskAsync(job, task, stream, ct);
             return;
         }
         if (result.StartsWith(HandMarker, StringComparison.OrdinalIgnoreCase))

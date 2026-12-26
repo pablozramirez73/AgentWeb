@@ -8,7 +8,7 @@ namespace AgentWeb.Web;
 // shortcut: in memoria e per replica, come WorkflowRuns. Un riavvio azzera lo storico (un dibattito non riprende comunque).
 public sealed class DebateRuns(TimeProvider time)
 {
-    public const int KeepFinished = 20;
+    public const int KeepFinished = 20; // per utente
 
     sealed class Entry(int id, string user, WorkflowGraphDto graph, DateTimeOffset startedAt)
     {
@@ -56,7 +56,14 @@ public sealed class DebateRuns(TimeProvider time)
             e.FinishedAt = time.GetUtcNow();
             if (status != WorkflowPhases.Succeeded) e.Speakers = [.. e.Speakers.Select(s => s with { Speaking = false })];
             finished.AddFirst(e);
-            while (finished.Count > KeepFinished) finished.RemoveLast();
+            // Il limite vale per utente: i dibattiti di uno non cancellano lo storico degli altri.
+            var kept = 0;
+            for (var n = finished.First; n is not null;)
+            {
+                var following = n.Next;
+                if (n.Value.User == e.User && ++kept > KeepFinished) finished.Remove(n);
+                n = following;
+            }
         }
     }
 

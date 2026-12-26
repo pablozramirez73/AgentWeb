@@ -70,9 +70,9 @@ APNS=0; CORECLR=0; CLEAN=0; INSTALL=1; LAUNCH=1
 # ---------- argomenti ----------
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -s|--server) SERVER="${2:?manca l'URL}"; shift 2 ;;
+    -s|--server) SERVER="${2:?URL mancante}"; shift 2 ;;
     -d|--device) DEVICE="${2:?manca il dispositivo}"; shift 2 ;;
-    --identity) IDENTITY="${2:?manca l'identità}"; shift 2 ;;
+    --identity) IDENTITY="${2:?identità mancante}"; shift 2 ;;
     --profile) PROFILE="${2:?manca il profilo}"; shift 2 ;;
     --team) TEAM="${2:?manca il team}"; shift 2 ;;
     --bundle-id) BUNDLE_ID="${2:?manca il bundle id}"; shift 2 ;;

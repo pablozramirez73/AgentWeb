@@ -64,11 +64,11 @@ CLEAN=0; INSTALL=1; LAUNCH=1
 # ---------- argomenti ----------
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    -s|--server) SERVER="${2:?manca l'URL}"; shift 2 ;;
+    -s|--server) SERVER="${2:?URL mancante}"; shift 2 ;;
     -d|--device) DEVICE="${2:?manca il dispositivo}"; shift 2 ;;
     --format) FORMAT="${2:?manca il formato}"; shift 2 ;;
     --keystore) KEYSTORE="${2:?manca il keystore}"; shift 2 ;;
-    --alias) ALIAS="${2:?manca l'alias}"; shift 2 ;;
+    --alias) ALIAS="${2:?alias mancante}"; shift 2 ;;
     --clean) CLEAN=1; shift ;;
     --no-install) INSTALL=0; LAUNCH=0; shift ;;
     --no-launch) LAUNCH=0; shift ;;

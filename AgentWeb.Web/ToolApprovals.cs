@@ -15,8 +15,10 @@ public static class ToolApprovals
 {
     const int MaxArgs = 150;
 
-    // Gli strumenti MCP che l'agente può usare, tutti incartati: nessuno parte senza il sì di una persona.
-    public static List<AITool> Tools(Dictionary<string, List<AITool>> byServer) => byServer.Values.SelectMany(t => t).Select(Guard).ToList();
+    // Gli strumenti MCP che l'agente può usare, incartati: nessuno parte senza il sì di una persona, tranne quelli dei server
+    // che un admin ha segnato come fidati (McpServerConfig.Trusted).
+    public static List<AITool> Tools(Dictionary<string, List<AITool>> byServer, IReadOnlyCollection<string> trusted) =>
+        byServer.SelectMany(kv => trusted.Contains(kv.Key, StringComparer.OrdinalIgnoreCase) ? kv.Value : kv.Value.Select(Guard)).ToList();
 
     static AITool Guard(AITool tool) => tool is AIFunction f and not ApprovalRequiredAIFunction ? new ApprovalRequiredAIFunction(f) : tool;
 

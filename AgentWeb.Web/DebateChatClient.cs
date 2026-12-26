@@ -56,7 +56,7 @@ public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, 
             {
                 // yield non può stare in un try con catch: l'errore del workflow si registra qui e poi si rilancia.
                 try { if (!await updates.MoveNextAsync()) break; }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                catch (Exception ex) when (IsFailure(ex, cancellationToken))
                 {
                     error = ex.GetBaseException().Message;
                     throw;
@@ -83,6 +83,11 @@ public sealed class DebateChatClient(LlmClients llms, AgentSettingsStore store, 
         yield return State(end.Delta);
         yield return State(end.Summary);
     }
+
+    // Fallito, non fermato: un'eccezione che non viene dall'annullamento di chi ha chiesto il dibattito. Un timeout HTTP del
+    // provider è una TaskCanceledException con il token della richiesta ancora valido: è un errore, con il suo messaggio.
+    public static bool IsFailure(Exception ex, CancellationToken requestAborted) =>
+        ex is not OperationCanceledException || !requestAborted.IsCancellationRequested;
 
     // Update senza testo né MessageId: /api/chat lo traduce in STATE_SNAPSHOT/STATE_DELTA/ACTIVITY_SNAPSHOT (AgUiState.WithAgUiStateEvents).
     static ChatResponseUpdate State(AIContent content) => new() { Role = ChatRole.Assistant, Contents = [content] };

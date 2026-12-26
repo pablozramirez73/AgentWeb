@@ -15,7 +15,7 @@ namespace AgentWeb.Web;
 // Implementazioni "in processo" per le pagine Blazor renderizzate sul server (prerender delle pagine WebAssembly).
 // Gli eventi passano dallo stesso filtro dell'hub: canale osservato + ChannelVisibility.
 public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus, AuthenticationStateProvider auth, AgentActivity activity, AgentStops stops,
-    WorkflowRuns workflows, DebateRuns debates, AuditTeam audits) : IWorkspaceClient, IDisposable
+    WorkflowRuns workflows, DebateRuns debates, AuditTeam audits, FlowStore flows) : IWorkspaceClient, IDisposable
 {
     bool started;
     int? watched;
@@ -63,6 +63,12 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public async Task DeleteMemoryAsync(int channelId, long memoryId) => await store.DeleteChannelMemoryAsync(channelId, await UserAsync(), memoryId, null);
     public async Task DeleteDocumentAsync(int channelId, string sourceId) => await store.DeleteChannelMemoryAsync(channelId, await UserAsync(), 0, sourceId);
 
+    async Task<bool> IsAdminAsync() => (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole);
+    public async Task<List<FlowDto>> GetFlowsAsync() => await flows.ListAsync(await UserAsync(), await IsAdminAsync());
+    public async Task<FlowDto> SaveFlowAsync(int? id, SaveFlowRequest flow) => await flows.SaveAsync(id, flow, await UserAsync(), await IsAdminAsync());
+    public async Task DeleteFlowAsync(int id) => await flows.DeleteAsync(id, await UserAsync(), await IsAdminAsync());
+    public async Task<TaskDto> RunFlowAsync(int id, RunFlowRequest request) => await flows.RunAsync(id, request, await UserAsync());
+
     async Task<string> UserAsync() =>
         (await auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? throw new UnauthorizedAccessException(T("mcp.err.unauthenticated"));
 
@@ -80,7 +86,7 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     public Task<string> WhoAmIAsync() => UserAsync();
     public async Task<ActivityDto> GetActivityAsync() => await store.GetActivityAsync(await UserAsync(), activity);
     public async Task<List<WorkflowRunDto>> GetWorkflowsAsync() => await store.GetWorkflowsAsync(await UserAsync(), workflows);
-    public Task<WorkflowGraphDto> GetWorkflowGraphAsync() => Task.FromResult(WorkflowGraph.ForTasks);
+    public Task<WorkflowGraphDto?> GetWorkflowGraphAsync() => Task.FromResult<WorkflowGraphDto?>(WorkflowGraph.ForTasks);
     public async Task<List<DebateRunDto>> GetDebatesAsync() => debates.Snapshot(await UserAsync());
     public async Task<AuditRunDto> StartAuditAsync(StartAuditRequest request) =>
         await audits.StartAsync(request.ChannelId, await UserAsync(), (await auth.GetAuthenticationStateAsync()).User.IsInRole(AccountEndpoints.AdminRole), request.Target);
