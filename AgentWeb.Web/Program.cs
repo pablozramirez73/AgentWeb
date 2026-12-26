@@ -146,6 +146,7 @@ builder.Services.AddSingleton<PushSender>();
 builder.Services.AddHostedService<PushNotifier>(); // notifiche push per menzioni, canali privati e task
 builder.Services.AddHostedService<WorkspaceHubBridge>();
 builder.Services.AddScoped<IWorkspaceClient, LocalWorkspaceClient>();
+builder.Services.AddScoped<AgentWeb.Shared.Pages.ComposerDrafts>();
 builder.Services.AddScoped<IUserSession, LocalUserSession>();
 builder.Services.AddScoped<IAccountClient, LocalAccountClient>();
 builder.Services.AddScoped<AgentWeb.Shared.Services.IDevicePush, AgentWeb.Shared.Services.BrowserPush>();

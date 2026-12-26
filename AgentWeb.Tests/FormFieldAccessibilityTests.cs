@@ -413,9 +413,9 @@ public sealed partial class FormFieldAccessibilityTests
         }
     }
 
-    sealed class ActionCardsHarness : Channels
+    sealed class ActionCardsHarness : ChannelMessageList
     {
-        static readonly ActionCardDto[] Cards =
+        static readonly ActionCardDto[] SampleCards =
         [
             new(101, 1, 1, null, "Bot", "Provide API key", CardKind.Secret, [], false, null, DateTimeOffset.UtcNow, null, CardStatus.Open, SecretName: "OPENAI_API_KEY", Machine: "devbox"),
             new(102, 1, 2, null, "Bot", "Provide DB token", CardKind.Secret, [], false, null, DateTimeOffset.UtcNow, null, CardStatus.Open, SecretName: "DB_TOKEN", Machine: "devbox"),
@@ -423,13 +423,12 @@ public sealed partial class FormFieldAccessibilityTests
             new(202, 1, 4, null, "Bot", "Pick an option", CardKind.Single, ["Yes", "No"], true, null, DateTimeOffset.UtcNow, null, CardStatus.Open),
         ];
 
-        protected override Task OnInitializedAsync() => Task.CompletedTask;
-        protected override Task OnParametersSetAsync() => Task.CompletedTask;
+        protected override void OnInitialized() => Inputs = new CardInputs();
 
         protected override void BuildRenderTree(RenderTreeBuilder builder)
         {
-            var cardMethod = typeof(Channels).GetMethod("Card", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            foreach (var c in Cards)
+            var cardMethod = typeof(ChannelMessageList).GetMethod("Card", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            foreach (var c in SampleCards)
             {
                 var fragment = (RenderFragment)cardMethod.Invoke(this, [c])!;
                 builder.AddContent(0, fragment);
