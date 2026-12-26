@@ -170,8 +170,10 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     {
         await using var db = await dbf.CreateDbContextAsync();
         var channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
+        if (channels.Count == 0) return new([], [], []);
         var ids = channels.Keys.ToList();
-        var open = await db.Tasks.Where(t => ids.Contains(t.ChannelId) && (t.Status == WorkStatus.Todo || t.Status == WorkStatus.InProgress))
+        var open = await db.Tasks.AsNoTracking()
+            .Where(t => ids.Contains(t.ChannelId) && (t.Status == WorkStatus.Todo || t.Status == WorkStatus.InProgress))
             .OrderByDescending(t => t.UpdatedAt).Take(50).ToListAsync();
         var (running, recent) = activity.Snapshot();
         List<AgentRunDto> Visible(IEnumerable<AgentActivity.Run> runs) => runs.Where(r => channels.ContainsKey(r.ChannelId))
@@ -187,38 +189,191 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         return runs.Snapshot(channels.ContainsKey).Select(r => r with { ChannelName = channels[r.ChannelId] }).ToList();
     }
 
-    // Aggregati calcolati in SQL (al massimo 90 giorni): dal database escono solo righe per giorno/agente/modello e gli ultimi 20 errori.
+    // Un'unica scansione di AgentRuns (CTE materializzata) per aggregati giornalieri, per agente, per modello e ultimi 20 errori.
+    public const string AgentRunStatsSql = """
+        WITH filtered AS MATERIALIZED (
+            SELECT "Agent", "ChannelId", "Kind", "Model", "StartedAt", "Seconds", "Error", "InputTokens", "OutputTokens"
+            FROM "AgentRuns"
+            WHERE "StartedAt" >= @since AND "ChannelId" = ANY(@ids)
+        )
+        SELECT
+            'day' AS "Section",
+            date_trunc('day', "StartedAt", 'UTC') AS "Ts",
+            NULL::text AS "Key",
+            NULL::integer AS "ChannelId",
+            NULL::text AS "Kind",
+            NULL::text AS "Error",
+            COUNT(*)::integer AS "Runs",
+            COUNT(*) FILTER (WHERE "Error" IS NOT NULL)::integer AS "Errors",
+            COALESCE(SUM("InputTokens"), 0)::bigint AS "InputTokens",
+            COALESCE(SUM("OutputTokens"), 0)::bigint AS "OutputTokens",
+            0::double precision AS "AvgSeconds",
+            0::double precision AS "MaxSeconds"
+        FROM filtered
+        GROUP BY date_trunc('day', "StartedAt", 'UTC')
+        UNION ALL
+        SELECT
+            'agent',
+            NULL::timestamptz,
+            "Agent",
+            NULL::integer,
+            NULL::text,
+            NULL::text,
+            COUNT(*)::integer,
+            COUNT(*) FILTER (WHERE "Error" IS NOT NULL)::integer,
+            COALESCE(SUM("InputTokens"), 0)::bigint,
+            COALESCE(SUM("OutputTokens"), 0)::bigint,
+            AVG("Seconds")::double precision,
+            MAX("Seconds")::double precision
+        FROM filtered
+        GROUP BY "Agent"
+        UNION ALL
+        SELECT
+            'model',
+            NULL::timestamptz,
+            "Model",
+            NULL::integer,
+            NULL::text,
+            NULL::text,
+            COUNT(*)::integer,
+            0::integer,
+            COALESCE(SUM("InputTokens"), 0)::bigint,
+            COALESCE(SUM("OutputTokens"), 0)::bigint,
+            0::double precision,
+            0::double precision
+        FROM filtered
+        WHERE "Model" IS NOT NULL
+        GROUP BY "Model"
+        UNION ALL
+        (
+            SELECT
+                'error',
+                "StartedAt",
+                "Agent",
+                "ChannelId",
+                "Kind",
+                "Error",
+                0::integer,
+                0::integer,
+                0::bigint,
+                0::bigint,
+                "Seconds"::double precision,
+                0::double precision
+            FROM filtered
+            WHERE "Error" IS NOT NULL
+            ORDER BY "StartedAt" DESC
+            LIMIT 20
+        )
+        """;
+
+    sealed class AgentRunStatsRow
+    {
+        public string Section { get; set; } = "";
+        public DateTimeOffset? Ts { get; set; }
+        public string? Key { get; set; }
+        public int? ChannelId { get; set; }
+        public string? Kind { get; set; }
+        public string? Error { get; set; }
+        public int Runs { get; set; }
+        public int Errors { get; set; }
+        public long InputTokens { get; set; }
+        public long OutputTokens { get; set; }
+        public double AvgSeconds { get; set; }
+        public double MaxSeconds { get; set; }
+    }
+
+    static DateOnly UtcDay(DateTimeOffset at) => DateOnly.FromDateTime(at.UtcDateTime);
+
+    // Aggregati calcolati in SQL (al massimo 90 giorni): 1 pass su AgentRuns + query parallele limitate (max 3 contesti).
     public async Task<StatsDto> GetStatsAsync(string user, int days)
     {
         days = Math.Clamp(days, 1, 90);
         var since = new DateTimeOffset(DateTime.UtcNow.Date.AddDays(1 - days), TimeSpan.Zero);
-        await using var db = await dbf.CreateDbContextAsync();
-        var channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
-        var ids = channels.Keys.ToList();
-        var runs = db.AgentRuns.AsNoTracking().Where(r => r.StartedAt >= since && ids.Contains(r.ChannelId));
-        var runsByDay = (await runs.GroupBy(r => EF.Functions.DateTrunc("day", r.StartedAt, "UTC"))
-            .Select(g => new { Day = g.Key, Runs = g.Count(), Errors = g.Count(r => r.Error != null), In = g.Sum(r => r.InputTokens), Out = g.Sum(r => r.OutputTokens) })
-            .ToListAsync()).ToDictionary(x => Day(x.Day));
-        var messagesByDay = (await db.Messages.Where(m => m.At >= since && ids.Contains(m.ChannelId) && m.Kind != AuthorKind.System)
-            .GroupBy(m => EF.Functions.DateTrunc("day", m.At, "UTC")).Select(g => new { Day = g.Key, Count = g.Count() })
-            .ToListAsync()).ToDictionary(x => Day(x.Day), x => x.Count);
-        var agents = (await runs.GroupBy(r => r.Agent).Select(g => new AgentStatDto(g.Key, g.Count(), g.Count(r => r.Error != null),
-                g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens), g.Average(r => r.Seconds), g.Max(r => r.Seconds))).ToListAsync())
-            .OrderByDescending(a => a.InputTokens + a.OutputTokens).ThenByDescending(a => a.Runs).ToList();
-        var models = (await runs.Where(r => r.Model != null).GroupBy(r => r.Model!)
-                .Select(g => new ModelStatDto(g.Key, g.Count(), g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens))).ToListAsync())
-            .OrderByDescending(m => m.InputTokens + m.OutputTokens).ToList();
-        var errors = await runs.Where(r => r.Error != null).OrderByDescending(r => r.StartedAt).Take(20)
-            .Select(r => new { r.Agent, r.ChannelId, r.Kind, r.StartedAt, r.Seconds, r.Error }).ToListAsync();
-        var tasks = await db.Tasks.Where(t => ids.Contains(t.ChannelId)).GroupBy(t => t.Status).Select(g => new { g.Key, Count = g.Count() }).ToListAsync();
+        Dictionary<int, string> channels;
+        await using (var db = await dbf.CreateDbContextAsync())
+            channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
+        if (channels.Count == 0)
+        {
+            var emptyDaily = Enumerable.Range(0, days)
+                .Select(i => new DayStatDto(DateOnly.FromDateTime(since.UtcDateTime).AddDays(i), 0, 0, 0, 0, 0))
+                .ToList();
+            return new(days, emptyDaily, [], [], [], []);
+        }
 
-        static DateOnly Day(DateTimeOffset at) => DateOnly.FromDateTime(at.UtcDateTime);
+        var ids = channels.Keys.ToArray();
+        var runsTask = QueryAgentRunStatsAsync(ids, since);
+        var messagesTask = QueryMessagesByDayAsync(ids, since);
+        var tasksTask = QueryTaskStatusCountsAsync(ids);
+        await Task.WhenAll(runsTask, messagesTask, tasksTask);
+
+        var rows = await runsTask;
+        var messagesByDay = await messagesTask;
+        var tasks = await tasksTask;
+
+        var runsByDay = new Dictionary<DateOnly, (int Runs, int Errors, long In, long Out)>();
+        var agents = new List<AgentStatDto>();
+        var models = new List<ModelStatDto>();
+        var errors = new List<AgentRunDto>();
+        foreach (var r in rows)
+        {
+            switch (r.Section)
+            {
+                case "day":
+                    runsByDay[UtcDay(r.Ts!.Value)] = (r.Runs, r.Errors, r.InputTokens, r.OutputTokens);
+                    break;
+                case "agent":
+                    agents.Add(new(r.Key!, r.Runs, r.Errors, r.InputTokens, r.OutputTokens, r.AvgSeconds, r.MaxSeconds));
+                    break;
+                case "model":
+                    models.Add(new(r.Key!, r.Runs, r.InputTokens, r.OutputTokens));
+                    break;
+                case "error":
+                    errors.Add(new(r.Key!, r.ChannelId!.Value, channels[r.ChannelId.Value], r.Kind!, r.Ts!.Value, r.AvgSeconds, r.Error));
+                    break;
+            }
+        }
+
+        agents.Sort((a, b) =>
+        {
+            var cmp = (b.InputTokens + b.OutputTokens).CompareTo(a.InputTokens + a.OutputTokens);
+            return cmp != 0 ? cmp : b.Runs.CompareTo(a.Runs);
+        });
+        models.Sort((a, b) => (b.InputTokens + b.OutputTokens).CompareTo(a.InputTokens + a.OutputTokens));
+        errors.Sort((a, b) => b.StartedAt.CompareTo(a.StartedAt));
+
         var daily = Enumerable.Range(0, days).Select(i => DateOnly.FromDateTime(since.UtcDateTime).AddDays(i)).Select(d =>
             runsByDay.TryGetValue(d, out var r) ? new DayStatDto(d, r.Runs, r.Errors, r.In, r.Out, messagesByDay.GetValueOrDefault(d))
                 : new DayStatDto(d, 0, 0, 0, 0, messagesByDay.GetValueOrDefault(d))).ToList();
-        return new(days, daily, agents, models,
-            errors.Select(r => new AgentRunDto(r.Agent, r.ChannelId, channels[r.ChannelId], r.Kind, r.StartedAt, r.Seconds, r.Error)).ToList(),
-            tasks.Select(t => new StatusCountDto(t.Key, t.Count)).OrderBy(t => t.Status).ToList());
+        return new(days, daily, agents, models, errors, tasks);
+    }
+
+    async Task<List<AgentRunStatsRow>> QueryAgentRunStatsAsync(int[] ids, DateTimeOffset since)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return await db.Database.SqlQueryRaw<AgentRunStatsRow>(
+            AgentRunStatsSql,
+            new Npgsql.NpgsqlParameter("since", since),
+            new Npgsql.NpgsqlParameter("ids", ids)).ToListAsync();
+    }
+
+    async Task<Dictionary<DateOnly, int>> QueryMessagesByDayAsync(int[] ids, DateTimeOffset since)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return (await db.Messages.AsNoTracking()
+            .Where(m => m.At >= since && ids.Contains(m.ChannelId) && m.Kind != AuthorKind.System)
+            .GroupBy(m => EF.Functions.DateTrunc("day", m.At, "UTC"))
+            .Select(g => new { Day = g.Key, Count = g.Count() })
+            .ToListAsync()).ToDictionary(x => UtcDay(x.Day), x => x.Count);
+    }
+
+    async Task<List<StatusCountDto>> QueryTaskStatusCountsAsync(int[] ids)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return (await db.Tasks.AsNoTracking()
+            .Where(t => ids.Contains(t.ChannelId))
+            .GroupBy(t => t.Status)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToListAsync()).Select(t => new StatusCountDto(t.Key, t.Count)).OrderBy(t => t.Status).ToList();
     }
 
     // Statistiche → Agenti: cosa fa un agente (storico dei lavori) e la sua comunicazione con persone e altri agenti
@@ -227,26 +382,57 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     {
         agent = Required(agent, 256, "field.agent");
         var since = DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days, 1, 90));
-        await using var db = await dbf.CreateDbContextAsync();
-        var channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
-        var ids = channels.Keys.ToList();
-        var all = db.AgentRuns.Where(r => r.Agent == agent && r.StartedAt >= since && ids.Contains(r.ChannelId));
-        var runs = await all.OrderByDescending(r => r.StartedAt).Take(200).ToListAsync();
-        // Totali su tutto il periodo (l'elenco si ferma a 200), per canale così la pagina li filtra.
-        var totals = await all.GroupBy(r => r.ChannelId).Select(g => new RunTotalsDto(g.Key, g.Count(), g.Count(r => r.Error != null),
-            g.Count(r => r.Kind == "delega"), g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens))).ToListAsync();
+        Dictionary<int, string> channels;
+        await using (var db = await dbf.CreateDbContextAsync())
+            channels = await ChannelVisibility.Visible(db, user).ToDictionaryAsync(c => c.Id, c => c.Name);
+        if (channels.Count == 0) return new(agent, [], [], []);
+
+        var ids = channels.Keys.ToArray();
         // @nome seguito da un carattere che non può stare in un nome (come MentionRegex): @Ricercatore non trova @RicercatoreSenior.
         var name = Regex.Escape(agent);
         // Deleghe ("→ chiedo a X:"): in ogni lingua, perché restano salvate in quella attiva quando sono state scritte.
         string mention = $"@{name}([^[:alnum:]_-]|$)",
             asked = string.Join("|", Every("agent.asks").Select(t => Regex.Escape(string.Format(t, "\u0001", "").TrimEnd()).Replace("\u0001", name)));
-        var messages = await db.Messages
-            .Where(m => m.At >= since && ids.Contains(m.ChannelId) && m.Kind != AuthorKind.System
-                && (m.Author == agent || Regex.IsMatch(m.Text, mention, RegexOptions.IgnoreCase) || Regex.IsMatch(m.Text, asked, RegexOptions.IgnoreCase)))
-            .OrderByDescending(m => m.Id).Take(200).ToListAsync();
+
+        var runsTask = QueryAgentRunsAsync(agent, ids, since);
+        var totalsTask = QueryAgentRunTotalsAsync(agent, ids, since);
+        var messagesTask = QueryAgentMessagesAsync(agent, ids, since, mention, asked);
+        await Task.WhenAll(runsTask, totalsTask, messagesTask);
+
+        var runs = await runsTask;
+        var totals = await totalsTask;
+        var messages = await messagesTask;
         return new(agent, totals,
             runs.Select(r => new RunLogDto(r.ChannelId, channels[r.ChannelId], r.Kind, r.StartedAt, r.Seconds, r.Error, r.Model, r.InputTokens, r.OutputTokens)).ToList(),
             messages.Select(m => new SearchHitDto(ToDto(m), channels[m.ChannelId])).ToList());
+    }
+
+    async Task<List<AgentRunEntity>> QueryAgentRunsAsync(string agent, int[] ids, DateTimeOffset since)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return await db.AgentRuns.AsNoTracking()
+            .Where(r => r.Agent == agent && r.StartedAt >= since && ids.Contains(r.ChannelId))
+            .OrderByDescending(r => r.StartedAt).Take(200).ToListAsync();
+    }
+
+    async Task<List<RunTotalsDto>> QueryAgentRunTotalsAsync(string agent, int[] ids, DateTimeOffset since)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return await db.AgentRuns.AsNoTracking()
+            .Where(r => r.Agent == agent && r.StartedAt >= since && ids.Contains(r.ChannelId))
+            .GroupBy(r => r.ChannelId)
+            .Select(g => new RunTotalsDto(g.Key, g.Count(), g.Count(r => r.Error != null),
+                g.Count(r => r.Kind == "delega"), g.Sum(r => r.InputTokens), g.Sum(r => r.OutputTokens)))
+            .ToListAsync();
+    }
+
+    async Task<List<MessageEntity>> QueryAgentMessagesAsync(string agent, int[] ids, DateTimeOffset since, string mention, string asked)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return await db.Messages.AsNoTracking()
+            .Where(m => m.At >= since && ids.Contains(m.ChannelId) && m.Kind != AuthorKind.System
+                && (m.Author == agent || Regex.IsMatch(m.Text, mention, RegexOptions.IgnoreCase) || Regex.IsMatch(m.Text, asked, RegexOptions.IgnoreCase)))
+            .OrderByDescending(m => m.Id).Take(200).ToListAsync();
     }
 
     public async Task<List<SearchHitDto>> SearchAsync(string user, string query, int take = 50)
