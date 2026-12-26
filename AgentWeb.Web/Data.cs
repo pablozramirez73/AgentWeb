@@ -339,6 +339,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<AppUser>().Property(u => u.NotifyPrivate).HasDefaultValue(true);
         b.Entity<AppUser>().Property(u => u.NotifyTasks).HasDefaultValue(true);
         b.Entity<AgentRunEntity>().HasIndex(r => r.StartedAt);
+        b.Entity<AgentRunEntity>().HasIndex(r => new { r.Agent, r.StartedAt });
         b.Entity<AgentRunEntity>().Property(r => r.Agent).HasMaxLength(100);
         b.Entity<AgentRunEntity>().Property(r => r.Kind).HasMaxLength(20);
         b.Entity<AgentRunEntity>().Property(r => r.Model).HasMaxLength(200);
@@ -356,6 +357,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<ChannelEntity>().HasIndex(c => c.DirectKey).IsUnique();
         // (ChannelId, Id): i non letti (Id > cursore) si contano leggendo solo i messaggi nuovi, non tutta la storia del canale.
         b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Id });
+        // (ChannelId, At): statistiche giornaliere e log agente filtrano per canale e finestra temporale senza scansionare tutta la storia.
+        b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.At });
         // Feed della pagina Attività: ultimo messaggio e non letti fuori dai thread di ogni canale letti dal solo indice (index-only scan).
         b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Id }, "IX_Messages_ChannelId_Id_Roots")
             .IncludeProperties(m => new { m.Author, m.Kind }).HasFilter("\"ParentId\" IS NULL");
@@ -368,7 +371,8 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<DaemonDeliveryEntity>().HasIndex(d => new { d.Owner, d.Sid });
         b.Entity<DaemonMachineEntity>().HasKey(m => m.Sid);
         b.Entity<DaemonMachineEntity>().HasIndex(m => m.Owner);
-        b.Entity<TaskEntity>().HasIndex(t => t.ChannelId);
+        // (ChannelId, UpdatedAt): copre sia il filtro per canale che l'ordinamento per aggiornamento recente (Attività e pagina Task).
+        b.Entity<TaskEntity>().HasIndex(t => new { t.ChannelId, t.UpdatedAt });
         b.Entity<A2ASessionEntity>().HasIndex(s => new { s.Agent, s.Key }).IsUnique();
         b.Entity<A2AExchangeEntity>().HasIndex(e => new { e.Agent, e.Caller, e.ContextId, e.Id });
         b.Entity<TaskEntity>().HasIndex(t => t.MessageId).IsUnique().HasFilter("\"MessageId\" IS NOT NULL"); // un messaggio, al massimo un task
