@@ -1,0 +1,240 @@
+@implements IAsyncDisposable
+@inject IWorkspaceClient Ws
+@inject IJSRuntime JS
+
+@if (ReplyTo is { } root)
+{
+    <div class="replying">
+        <span>@T("ch.replyingTo") <strong>@root.Author</strong>: @(root.Text.Length > 80 ? root.Text[..80] + "…" : root.Text)</span>
+        <button type="button" class="chip-x" aria-label="@T("ch.cancelReply")" @onclick="CancelReplyAsync">✕</button>
+    </div>
+}
+@if (MentionOptions is { Count: > 0 } options)
+{
+    @* Dopo "@": gli agenti del canale che si possono menzionare. Tocco, Invio o Tab sceglie (il primo con la tastiera). *@
+    <ul class="mention-menu" role="listbox" aria-label="@T("ch.mentionable")">
+        @foreach (var a in options)
+        {
+            <li><button type="button" role="option" @onclick="() => PickMention(a)">@@@a</button></li>
+        }
+    </ul>
+}
+@* Riquadro unico con il testo sopra e gli strumenti sotto: immagine, (fotocamera nell'app), documento, "come task", invia. *@
+<form @onsubmit="SendAsync" class="composer @(Ios ? "composer-ios" : "composer-box")">
+    <textarea class="form-control" rows="@(Ios ? 1 : 2)" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
+              placeholder="@(Ios ? IosPlaceholder : T("ch.composer", Channel.Name))"></textarea>
+    <div class="composer-tools">
+        <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9M18 2v4M16 4h4" /></svg>
+            <span class="visually-hidden">@T("att.add")</span>
+            <InputFile OnChange="SendImageAsync" accept="image/png,image/jpeg,image/webp,image/gif" disabled="@sendingImage" />
+        </label>
+        @if (Ios)
+        {
+            <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.camera")">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4Z" /><circle cx="12" cy="13" r="3.5" /></svg>
+                <span class="visually-hidden">@T("att.camera")</span>
+                @* capture: apre direttamente la fotocamera; iOS converte lo scatto in JPEG. *@
+                <InputFile OnChange="SendImageAsync" accept="image/jpeg,image/png" capture="environment" disabled="@sendingImage" />
+            </label>
+        }
+        <label class="tool attach" title="@T("att.document")">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9" /></svg>
+            <span class="visually-hidden">@T("att.document")</span>
+            <InputFile OnChange="UploadAsync" accept=".txt,.md,.markdown,.csv,.json,.xml,.html,.log" />
+        </label>
+        @if (ReplyTo is null)
+        {
+            <label class="as-task" title="@T("ch.asTask.help")">
+                <input type="checkbox" class="form-check-input" @bind="asTask" /> @T("ch.asTask")
+            </label>
+        }
+        <button class="send" type="submit" disabled="@string.IsNullOrWhiteSpace(draft)" aria-label="@T("chat.send")">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z" /></svg>
+        </button>
+    </div>
+</form>
+@if (uploadStatus is { } up && ShowStatus)
+{
+    <div class="composer-status small @(up.Ok ? "text-success" : "text-danger")" role="status">@up.Text</div>
+}
+<p class="composer-hint @(Ios ? "d-none" : "")">
+    @T("ch.enterHint")
+    @if (Agents.Count > 0) { <span> · @string.Join("  ", Agents.Select(a => "@" + a))</span> }
+</p>
+
+@code {
+    const int MaxImageBytes = 5 * 1024 * 1024;
+
+    [Parameter, EditorRequired] public ChannelDto Channel { get; set; } = default!;
+    [Parameter] public bool Ios { get; set; }
+    [Parameter] public bool ShowStatus { get; set; } = true;
+    [Parameter] public IReadOnlyList<string> Agents { get; set; } = [];
+    [Parameter] public MessageDto? ReplyTo { get; set; }
+    [Parameter] public EventCallback OnCancelReply { get; set; }
+    [Parameter] public EventCallback OnDocumentUploaded { get; set; }
+    [Parameter] public EventCallback<string?> OnError { get; set; }
+
+    string draft = "";
+    bool asTask;
+    bool sendingImage;
+    (bool Ok, string Text)? uploadStatus;
+    DateTimeOffset lastTypingSent;
+    bool reportedError;
+
+    ElementReference composer;
+    string? wiredComposerId;
+    IJSObjectReference? module;
+
+    bool hasRendered;
+    ChannelDto? lastChannel;
+    bool lastIos, lastShowStatus, lastAsTask, lastSendingImage;
+    IReadOnlyList<string>? lastAgents;
+    MessageDto? lastReplyTo;
+    string? lastDraft;
+    (bool Ok, string Text)? lastUploadStatus;
+
+    internal int RenderCount { get; private set; }
+
+    string IosPlaceholder => T("ch.messageTo", Channel.With is { } to ? ChannelUiHelpers.ShortName(to) : "#" + Channel.Name);
+
+    List<string> MentionOptions => MentionTail().Match(draft) is { Success: true } m
+        ? Agents.Where(a => a.StartsWith(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase)).Take(8).ToList()
+        : [];
+
+    public ValueTask FocusAsync() => composer.FocusAsync();
+
+    protected override bool ShouldRender()
+    {
+        var changed = !hasRendered
+            || !Equals(Channel, lastChannel)
+            || Ios != lastIos
+            || ShowStatus != lastShowStatus
+            || !ReferenceEquals(Agents, lastAgents)
+            || !Equals(ReplyTo, lastReplyTo)
+            || !string.Equals(draft, lastDraft, StringComparison.Ordinal)
+            || asTask != lastAsTask
+            || sendingImage != lastSendingImage
+            || uploadStatus != lastUploadStatus;
+        if (!changed) return false;
+
+        hasRendered = true;
+        lastChannel = Channel;
+        lastIos = Ios;
+        lastShowStatus = ShowStatus;
+        lastAgents = Agents;
+        lastReplyTo = ReplyTo;
+        lastDraft = draft;
+        lastAsTask = asTask;
+        lastSendingImage = sendingImage;
+        lastUploadStatus = uploadStatus;
+        return true;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        RenderCount++;
+        if (string.IsNullOrEmpty(composer.Id) || wiredComposerId == composer.Id) return;
+        wiredComposerId = composer.Id;
+        try
+        {
+            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AgentWeb.Shared/Pages/Channels.razor.js");
+            await module.InvokeVoidAsync("enterToSend", composer);
+        }
+        catch (JSException) { } // senza JS resta il pulsante Invia
+    }
+
+    void PickMention(string agent)
+    {
+        draft = MentionTail().Replace(draft, "@" + agent + " ");
+        _ = composer.FocusAsync();
+    }
+
+    void OnDraftChanged()
+    {
+        if (string.IsNullOrWhiteSpace(draft)) return;
+        if (DateTimeOffset.UtcNow - lastTypingSent < TimeSpan.FromSeconds(3)) return;
+        lastTypingSent = DateTimeOffset.UtcNow;
+        _ = Ws.SetTypingAsync(Channel.Id, true);
+    }
+
+    Task CancelReplyAsync() => OnCancelReply.InvokeAsync();
+
+    async Task SendAsync()
+    {
+        if (string.IsNullOrWhiteSpace(draft)) return;
+        await RunAsync(async () =>
+        {
+            var text = draft.Trim();
+            draft = "";
+            lastTypingSent = default;
+            var parent = ReplyTo?.Id;
+            if (ReplyTo is not null) await OnCancelReply.InvokeAsync();
+            if (asTask && parent is null)
+            {
+                asTask = false;
+                await Ws.SendAsTaskAsync(Channel.Id, text);
+            }
+            else
+            {
+                await Ws.SendMessageAsync(Channel.Id, text, parent);
+            }
+            _ = Ws.SetTypingAsync(Channel.Id, false);
+        });
+    }
+
+    async Task SendImageAsync(InputFileChangeEventArgs e)
+    {
+        if (sendingImage) return;
+        sendingImage = true;
+        await RunAsync(async () =>
+        {
+            try
+            {
+                if (e.File.Size > MaxImageBytes) throw new InvalidOperationException(T("att.tooLarge", MaxImageBytes / 1024 / 1024));
+                using var ms = new MemoryStream();
+                await e.File.OpenReadStream(MaxImageBytes).CopyToAsync(ms);
+                var caption = string.IsNullOrWhiteSpace(draft) ? null : draft.Trim();
+                var parent = ReplyTo?.Id;
+                await Ws.SendImageAsync(Channel.Id, e.File.Name, ms.ToArray(), caption, parent);
+                draft = "";
+                if (ReplyTo is not null) await OnCancelReply.InvokeAsync();
+            }
+            finally { sendingImage = false; }
+        });
+    }
+
+    async Task UploadAsync(InputFileChangeEventArgs e)
+    {
+        uploadStatus = (true, T("ch.uploading", e.File.Name));
+        try
+        {
+            if (e.File.Size > 1_000_000) throw new InvalidOperationException(T("ch.fileTooBig"));
+            using var reader = new StreamReader(e.File.OpenReadStream(1_000_000));
+            await Ws.UploadDocumentAsync(Channel.Id, e.File.Name, await reader.ReadToEndAsync());
+            uploadStatus = (true, T("ch.uploaded", e.File.Name));
+            await OnDocumentUploaded.InvokeAsync();
+        }
+        catch (Exception ex) { uploadStatus = (false, ex.GetBaseException().Message); }
+    }
+
+    async Task RunAsync(Func<Task> action)
+    {
+        if (reportedError)
+        {
+            reportedError = false;
+            await OnError.InvokeAsync(null);
+        }
+        try { await action(); }
+        catch (Exception ex)
+        {
+            reportedError = true;
+            await OnError.InvokeAsync(ex.GetBaseException().Message);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (module is not null) try { await module.DisposeAsync(); } catch (JSDisconnectedException) { }
+    }
+}
