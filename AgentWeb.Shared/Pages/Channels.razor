@@ -1,9 +1,8 @@
 @page "/"
 @page "/channels/{ChannelId:int}"
 @rendermode InteractiveWebAssembly
-@implements IAsyncDisposable
+@implements IDisposable
 @inject IWorkspaceClient Ws
-@inject IJSRuntime JS
 @inject NavigationManager Nav
 
 <PageTitle>@(current is null ? T("nav.channels") : $"{(current.IsPrivate ? "🔒" : "#")} {current.Name} · AgentWeb")</PageTitle>
@@ -229,134 +228,49 @@
                 @* column-reverse: la vista resta ancorata all'ultimo messaggio senza JavaScript *@
                 <div class="feed" role="log" aria-live="polite">
                     <div class="feed-inner">
-                        @{
-                            // Thread: le risposte si mostrano sotto la loro radice; se la radice non è tra i messaggi caricati, restano nel flusso.
-                            var loaded = messages.Select(x => x.Id).ToHashSet();
-                            var replies = messages.Where(x => x.ParentId is { } p && loaded.Contains(p)).ToLookup(x => x.ParentId!.Value);
-                            var flow = messages.Where(x => x.ParentId is not { } p || !loaded.Contains(p)).ToList();
-                        }
-                        @if (!Ios && !hasOlder && messages.All(x => x.Kind == AuthorKind.System) && typing.Count == 0 && peopleTyping.Count == 0)
-                        {
-                            <div class="feed-empty">
-                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4Z" /></svg>
-                                <p>@T("ch.noMessages")</p>
-                            </div>
-                        }
-                        @if (hasOlder)
-                        {
-                            <div class="text-center my-2">
-                                <button class="btn btn-sm btn-outline-secondary" disabled="@loadingOlder" @onclick="LoadOlderAsync">@T("ch.olderMessages")</button>
-                            </div>
-                        }
-                        @for (var i = 0; i < flow.Count; i++)
-                        {
-                            var m = flow[i];
-                            if (m.Kind == AuthorKind.System && m.ParentId is null)
-                            {
-                                <div class="msg-system fade-in" @key="m.Id"><span>@m.Text</span><time>@m.At.ToLocalTime().ToString("HH:mm")</time></div>
-                                continue;
-                            }
-                            var prev = i > 0 ? flow[i - 1] : null;
-                            var grouped = prev is not null && prev.Kind != AuthorKind.System && prev.Author == m.Author && m.At - prev.At < TimeSpan.FromMinutes(5) && !replies.Contains(prev.Id) && m.ParentId is null;
-                            @Message((m, grouped, false))
-                            @if (replies.Contains(m.Id))
-                            {
-                                <div class="thread" aria-label="@T("ch.repliesTo", m.Author)">
-                                    @foreach (var r in replies[m.Id]) { @Message((r, false, true)) }
-                                </div>
-                            }
-                        }
-                        @foreach (var a in typing.Union(streams.Keys).ToList())
-                        {
-                            @if (streams.TryGetValue(a, out var live) && live is { Lost: false, Text.Length: > 0 })
-                            {
-                                @* La risposta mentre l'agente la scrive: il messaggio salvato la sostituisce a fine lavoro. *@
-                                <article class="msg msg-streaming fade-in" aria-busy="true">
-                                    @AgentAvatar(a, "2rem")
-                                    <div class="msg-body">
-                                        <div class="msg-head">
-                                            <strong>@a</strong>
-                                            <span class="tag">@T("log.agentTag")</span>
-                                            @if (live.ParentId is not null) { <span class="tag">@T("log.inThread")</span> }
-                                            <span class="typing-dots" role="status" aria-label="@T("ch.working", a)"><i></i><i></i><i></i></span>
-                                            @StopButton(a)
-                                        </div>
-                                        <MessageText Text="@live.Text" Class="msg-text" />
-                                    </div>
-                                </article>
-                            }
-                            else if (typing.Contains(a))
-                            {
-                                <div class="typing fade-in">@AgentAvatar(a, "1.5rem")@T("ch.working", a) <span class="typing-dots"><i></i><i></i><i></i></span>@StopButton(a)</div>
-                            }
-                        }
-                        @foreach (var p in peopleTyping.Keys)
-                        {
-                            <div class="typing fade-in"><span class="avatar" style="@AvatarColor.Style(p, "1.5rem")">@Initials(p)</span>@T("ch.typing", p) <span class="typing-dots"><i></i><i></i><i></i></span></div>
-                        }
+                        <ChannelMessageList
+                            ChannelId="@current.Id"
+                            Ios="@Ios"
+                            Me="@Me"
+                            Projection="@threadProjection"
+                            Messages="@messages"
+                            MessagesVersion="@messagesVersion"
+                            Cards="@cards"
+                            CardsVersion="@cardsVersion"
+                            Tasks="@tasks"
+                            TasksVersion="@tasksVersion"
+                            Reactions="@reactions"
+                            ReactionsVersion="@reactionsVersion"
+                            ReactingTo="@reactingTo"
+                            AgentIcons="@agentIcons"
+                            HasOlder="@hasOlder"
+                            LoadingOlder="@loadingOlder"
+                            OnLoadOlder="LoadOlderAsync"
+                            OnStartReply="StartReply"
+                            OnTaskFromMessage="TaskFromMessageAsync"
+                            OnToggleReaction="ToggleReactionAsync"
+                            OnReactingToChanged="id => reactingTo = id"
+                            OnCardUpdated="UpsertCard"
+                            OnError="msg => error = msg" />
+                        <ChannelStreamOverlay
+                            ChannelId="@current.Id"
+                            AgentIcons="@agentIcons"
+                            OnError="msg => error = msg" />
                     </div>
                 </div>
 
-                @if (replyTo is { } rt && messages.FirstOrDefault(x => x.Id == rt) is { } root)
-                {
-                    <div class="replying">
-                        <span>@T("ch.replyingTo") <strong>@root.Author</strong>: @(root.Text.Length > 80 ? root.Text[..80] + "…" : root.Text)</span>
-                        <button type="button" class="chip-x" aria-label="@T("ch.cancelReply")" @onclick="() => replyTo = null">✕</button>
-                    </div>
-                }
-                @if (MentionOptions is { Count: > 0 } options)
-                {
-                    @* Dopo "@": gli agenti del canale che si possono menzionare. Tocco, Invio o Tab sceglie (il primo con la tastiera). *@
-                    <ul class="mention-menu" role="listbox" aria-label="@T("ch.mentionable")">
-                        @foreach (var a in options)
-                        {
-                            <li><button type="button" role="option" @onclick="() => PickMention(a)">@@@a</button></li>
-                        }
-                    </ul>
-                }
-                @* Riquadro unico con il testo sopra e gli strumenti sotto: immagine, (fotocamera nell'app), documento, "come task", invia. *@
-                <form @onsubmit="SendAsync" class="composer @(Ios ? "composer-ios" : "composer-box")">
-                    <textarea class="form-control" rows="@(Ios ? 1 : 2)" @ref="composer" @bind="draft" @bind:event="oninput" @bind:after="OnDraftChanged" maxlength="4000" aria-label="@T("chat.message")"
-                              placeholder="@(Ios ? IosPlaceholder : T("ch.composer", current!.Name))"></textarea>
-                    <div class="composer-tools">
-                        <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.add")">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9M18 2v4M16 4h4" /></svg>
-                            <span class="visually-hidden">@T("att.add")</span>
-                            <InputFile OnChange="SendImageAsync" accept="image/png,image/jpeg,image/webp,image/gif" disabled="@sendingImage" />
-                        </label>
-                        @if (Ios)
-                        {
-                            <label class="tool attach @(sendingImage ? "disabled" : "")" title="@T("att.camera")">
-                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4Z" /><circle cx="12" cy="13" r="3.5" /></svg>
-                                <span class="visually-hidden">@T("att.camera")</span>
-                                @* capture: apre direttamente la fotocamera; iOS converte lo scatto in JPEG. *@
-                                <InputFile OnChange="SendImageAsync" accept="image/jpeg,image/png" capture="environment" disabled="@sendingImage" />
-                            </label>
-                        }
-                        <label class="tool attach" title="@T("att.document")">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 11-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l7.9-7.9" /></svg>
-                            <span class="visually-hidden">@T("att.document")</span>
-                            <InputFile OnChange="UploadAsync" accept=".txt,.md,.markdown,.csv,.json,.xml,.html,.log" />
-                        </label>
-                        @if (replyTo is null)
-                        {
-                            <label class="as-task" title="@T("ch.asTask.help")">
-                                <input type="checkbox" class="form-check-input" @bind="asTask" /> @T("ch.asTask")
-                            </label>
-                        }
-                        <button class="send" type="submit" disabled="@string.IsNullOrWhiteSpace(draft)" aria-label="@T("chat.send")">
-                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 3 10 14M21 3l-7 18-4-7-7-4Z" /></svg>
-                        </button>
-                    </div>
-                </form>
-                @if (memoryStatus is { } up && (Ios || tab != "mem"))
-                {
-                    <div class="composer-status small @(up.Ok ? "text-success" : "text-danger")" role="status">@up.Text</div>
-                }
-                <p class="composer-hint @(Ios ? "d-none" : "")">
-                    @T("ch.enterHint")
-                    @if (channelAgents.Agents.Count > 0) { <span> · @string.Join("  ", channelAgents.Agents.Select(a => "@" + a))</span> }
-                </p>
+                <ChannelComposer @key="current.Id"
+                    @ref="composerRef"
+                    Channel="@current"
+                    Ios="@Ios"
+                    Tab="@tab"
+                    Agents="@channelAgents.Agents"
+                    ReplyToMessage="@ReplyToMessage"
+                    MemoryStatus="@memoryStatus"
+                    OnCancelReply="() => replyTo = null"
+                    OnError="msg => error = msg"
+                    OnMemoryStatusChanged="status => memoryStatus = status"
+                    OnDocumentUploaded="RefreshMemoryAfterUploadAsync" />
             }
             else if (tab == "mem")
             {
@@ -632,8 +546,6 @@
                 </ul>
         </text>;
 
-    string IosPlaceholder => current is null ? "" : T("ch.messageTo", current.With is { } to ? ShortName(to) : "#" + current.Name);
-
     string IosMeta => current is null ? "" :
         (current.IsPrivate ? T("ch.privateMembers", members.Count) : T("ch.public"))
         + (channelAgents.Agents.Count > 0 ? " · " + T(channelAgents.Agents.Count == 1 ? "ch.oneAgent" : "ch.agents", channelAgents.Agents.Count) : "");
@@ -661,8 +573,40 @@
     [SupplyParameterFromQuery(Name = "q")] public string? Query { get; set; }
     string appliedQuery = "";
 
-    List<ChannelDto> Rooms => (ChannelList ?? []).Where(c => c.With is null).ToList();
-    List<ChannelDto> Directs => (ChannelList ?? []).Where(c => c.With is not null).ToList();
+    List<ChannelDto> rooms = [];
+    List<ChannelDto> directs = [];
+    List<ChannelDto>? cachedChannelList;
+
+    internal IReadOnlyList<ChannelDto> Rooms
+    {
+        get
+        {
+            if (!ReferenceEquals(cachedChannelList, ChannelList)) RebuildChannelLists();
+            return rooms;
+        }
+    }
+
+    internal IReadOnlyList<ChannelDto> Directs
+    {
+        get
+        {
+            if (!ReferenceEquals(cachedChannelList, ChannelList)) RebuildChannelLists();
+            return directs;
+        }
+    }
+
+    void RebuildChannelLists()
+    {
+        cachedChannelList = ChannelList;
+        if (ChannelList is null)
+        {
+            rooms = [];
+            directs = [];
+            return;
+        }
+        rooms = ChannelList.Where(c => c.With is null).ToList();
+        directs = ChannelList.Where(c => c.With is not null).ToList();
+    }
 
     // Stato persistito dal prerender (.NET 10+): il browser riceve i dati già caricati sul server dentro la pagina
     // e non li richiede di nuovo. Dopo l'iscrizione al canale basta una richiesta "dal messaggio N in poi".
@@ -674,266 +618,55 @@
 
     static readonly ChannelAgentsDto NoAgents = new([], [], false);
     ChannelAgentsDto channelAgents = NoAgents;
-    readonly Dictionary<string, DateTimeOffset> peopleTyping = []; // persona -> quando scompare l'indicatore se non arriva lo stop
-    DateTimeOffset lastTypingSent;
-    System.Threading.Timer? typingSweep;
 
     List<MessageDto> messages = [];
+    ChannelThreadProjection threadProjection = ChannelThreadProjection.Empty;
+    internal ChannelThreadProjection ThreadProjection => threadProjection;
+    int messagesVersion, cardsVersion, tasksVersion, reactionsVersion;
     bool hasOlder, loadingOlder; // "Messaggi precedenti": la pagina apre sulle ultime ChannelPaging.ConversationPage conversazioni
     List<TaskDto> tasks = [];
     List<ActionCardDto> cards = [];
     Dictionary<long, List<ReactionDto>> reactions = [];
     long? reactingTo;          // messaggio con la tavolozza delle reazioni aperta
-    bool sendingImage;
     List<string> members = [];
-    readonly HashSet<string> typing = [];
-    // Risposte in arrivo (evento "stream"), per agente. Lost: perso un pezzo, si aspetta il messaggio salvato.
-    sealed record LiveReply(string Text, long? ParentId, bool Lost);
-    readonly Dictionary<string, LiveReply> streams = [];
     ChannelDto? current;
-    string tab = "msg", newChannel = "", draft = "", newTitle = "", newDescription = "", newAssignee = "", newMember = "";
+    string tab = "msg", newChannel = "", newTitle = "", newDescription = "", newAssignee = "", newMember = "";
     bool newPrivate;
     string? error;
     int? loadedChannel;
-    ElementReference composer;
-    IJSObjectReference? module;
+    ChannelComposer? composerRef;
 
     int OpenTasks => tasks.Count(t => t.Status is WorkStatus.Todo or WorkStatus.InProgress);
 
     long? replyTo;
-    bool asTask;              // "Come task" nel composer
+    MessageDto? ReplyToMessage => replyTo is { } rt ? messages.FirstOrDefault(x => x.Id == rt) : null;
+
+    void RebuildThreadProjection()
+    {
+        threadProjection = ChannelThreadProjection.Build(messages);
+        messagesVersion++;
+    }
 
     Task TaskFromMessageAsync(MessageDto m) => Run(async () =>
     {
         var t = await Ws.CreateTaskFromMessageAsync(m.ChannelId, m.Id);
-        if (tasks.All(x => x.Id != t.Id)) tasks.Add(t); // l'evento "task" lo aggiunge comunque; così compare subito
+        if (tasks.All(x => x.Id != t.Id)) { tasks.Add(t); tasksVersion++; } // l'evento "task" lo aggiunge comunque; così compare subito
     });            // radice del thread a cui risponde il composer
     long lastMarked;          // ultimo id segnato come letto sul server (evita una richiesta per ogni evento)
     string searchQuery = "", searchedFor = "";
     List<SearchHitDto>? searchResults;
 
-    RenderFragment Message((MessageDto M, bool Grouped, bool Reply) x) => @<text>
-        @if (x.M.Kind == AuthorKind.System)
-        {
-            <div class="msg-system fade-in" @key="x.M.Id"><span>@x.M.Text</span><time>@x.M.At.ToLocalTime().ToString("HH:mm")</time></div>
-        }
-        else
-        {
-            <article class="msg fade-in @(x.Grouped ? "grouped" : "") @(x.Reply ? "reply" : "")" @key="x.M.Id" tabindex="@(Ios ? "-1" : null)">
-                @if (x.Grouped)
-                {
-                    <span class="msg-gutter"><time>@x.M.At.ToLocalTime().ToString("HH:mm")</time></span>
-                }
-                else
-                {
-                    @if (x.M.Kind == AuthorKind.Agent) { @AgentAvatar(x.M.Author, "2rem") }
-                    else { <span class="avatar" style="@AvatarColor.Style(x.M.Author)" aria-hidden="true">@Initials(x.M.Author)</span> }
-                }
-                <div class="msg-body">
-                    @if (!x.Grouped)
-                    {
-                        <div class="msg-head">
-                            <strong>@x.M.Author</strong>
-                            @if (x.M.Kind == AuthorKind.Agent) { <span class="tag">@T("log.agentTag")</span> }
-                            @if (x.M.ParentId is not null && !x.Reply) { <span class="tag">@T("log.inThread")</span> }
-                            <time>@x.M.At.ToLocalTime().ToString("HH:mm")</time>
-                        </div>
-                    }
-                    <MessageText Text="@x.M.Text" Class="msg-text" />
-                    @if (ReactionsOf(x.M.Id) is { Count: > 0 } rs)
-                    {
-                        <div class="reactions" role="group" aria-label="@T("react.label")">
-                            @foreach (var r in rs)
-                            {
-                                var mine = Me is not null && r.Users.Contains(Me);
-                                <button type="button" class="reaction @(mine ? "mine" : "")" aria-pressed="@(mine ? "true" : "false")"
-                                        title="@string.Join(", ", r.Users.Select(u => u.Split('@')[0]))" @onclick="() => ToggleReactionAsync(x.M, r.Emoji)">
-                                    <span aria-hidden="true">@r.Emoji</span> @r.Users.Count
-                                </button>
-                            }
-                        </div>
-                    }
-                    @foreach (var c in cards.Where(c => c.MessageId == x.M.Id)) { @Card(c) }
-                    @foreach (var t in tasks.Where(t => t.MessageId == x.M.Id))
-                    {
-                        @* Il task della richiesta: il suo lavoro e il risultato stanno nel thread di questo messaggio. *@
-                        <button type="button" class="msg-task" @onclick="() => StartReply(x.M)" title="@T("ch.openTaskThread")">
-                            <span class="sq st-@t.Status" aria-hidden="true"></span>
-                            <span>Task #@t.Id · @Label(t.Status)</span>
-                            @if (t.Assignee is { } who) { <span class="msg-task-who">· @(t.AssigneeIsAgent ? who : who.Split('@')[0])</span> }
-                        </button>
-                    }
-                </div>
-                <span class="msg-actions">
-                    @if (x.M.ParentId is null && tasks.All(t => t.MessageId != x.M.Id))
-                    {
-                        <button type="button" class="msg-reply" @onclick="() => TaskFromMessageAsync(x.M)" aria-label="@T("ch.taskFromMessage")">Task</button>
-                    }
-                    <button type="button" class="msg-reply" @onclick="() => StartReply(x.M)" aria-label="@T("chat.replyThread")">@T("ch.reply")</button>
-                    <button type="button" class="msg-reply" @onclick="() => reactingTo = reactingTo == x.M.Id ? null : x.M.Id"
-                            aria-label="@T("react.add")" aria-expanded="@(reactingTo == x.M.Id ? "true" : "false")">☺</button>
-                    @if (reactingTo == x.M.Id)
-                    {
-                        <span class="reaction-palette" role="menu" aria-label="@T("react.add")">
-                            @foreach (var emoji in Reactions.Allowed)
-                            {
-                                <button type="button" role="menuitem" @onclick="() => ToggleReactionAsync(x.M, emoji)">@emoji</button>
-                            }
-                        </span>
-                    }
-                </span>
-            </article>
-        }
-    </text>;
-
-    // ---------- Action card: la domanda è il testo del messaggio, qui le risposte possibili ----------
-    readonly Dictionary<long, HashSet<string>> cardPicks = []; // card -> opzioni scelte (non ancora inviate)
-    readonly Dictionary<long, string> cardOther = [];          // card -> testo libero
-    readonly HashSet<long> cardSending = [];
-
-    RenderFragment Card(ActionCardDto c) => @<div class="qcard qcard-@c.Status.ToString().ToLowerInvariant()" @key="c.Id">
-        @if (c.Status == CardStatus.Answered)
-        {
-            <div class="qcard-answer"><span class="qcard-check" aria-hidden="true">✓</span><span>@AnswerText(c)</span></div>
-            <div class="qcard-meta">@Who(c.AnsweredBy) · @c.AnsweredAt?.ToLocalTime().ToString("d MMM, HH:mm")</div>
-        }
-        else if (c.Status == CardStatus.Expired)
-        {
-            <div class="qcard-meta">@T("card.ui.expired")</div>
-        }
-        else if (c.Kind == CardKind.Secret && CanAnswer(c))
-        {
-            @* Il valore si cifra qui, nel browser, per la chiave del computer dell'agente: al server arriva solo il testo cifrato. *@
-            <form class="qcard-form" @onsubmit="() => SendSecretAsync(c)">
-                <label class="qcard-secret-name">🔒 <code>@c.SecretName</code></label>
-                <input type="password" class="form-control form-control-sm" autocomplete="off" spellcheck="false" maxlength="4000"
-                       value="@secretValues.GetValueOrDefault(c.Id)" @oninput="e => SetSecret(c, e)"
-                       aria-label="@T("secret.ui.value", c.SecretName)" placeholder="@T("secret.ui.value", c.SecretName)" />
-                <div class="qcard-row">
-                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(string.IsNullOrEmpty(secretValues.GetValueOrDefault(c.Id)) || cardSending.Contains(c.Id))">@T("secret.ui.send")</button>
-                    <span class="qcard-meta">@T("secret.ui.note", c.Machine, c.Author)</span>
-                </div>
-            </form>
-        }
-        else if (!CanAnswer(c))
-        {
-            <ul class="qcard-options qcard-readonly">@foreach (var o in c.Options) { <li>@o</li> }</ul>
-            <div class="qcard-meta">@T("card.ui.waiting", Who(c.Audience), Remaining(c))</div>
-        }
-        else
-        {
-            <form class="qcard-form" @onsubmit="() => AnswerAsync(c)">
-                @if (c.Kind != CardKind.Text)
-                {
-                    <fieldset class="qcard-options">
-                        <legend class="visually-hidden">@c.Question</legend>
-                        @foreach (var o in c.Options)
-                        {
-                            <label class="qcard-option">
-                                <input type="@(c.Kind == CardKind.Multiple ? "checkbox" : "radio")" name="card-@c.Id" class="form-check-input"
-                                       checked="@Picks(c).Contains(o)" @onchange="() => TogglePick(c, o)" />
-                                <span>@o</span>
-                            </label>
-                        }
-                    </fieldset>
-                }
-                @if (c.Kind == CardKind.Text || c.AllowOther)
-                {
-                    <input class="form-control form-control-sm" value="@cardOther.GetValueOrDefault(c.Id)" @oninput="e => SetOther(c, e.Value?.ToString())"
-                           placeholder="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.other"))" aria-label="@(c.Kind == CardKind.Text ? T("card.ui.yourAnswer") : T("card.ui.otherLabel"))" maxlength="1000" />
-                }
-                <div class="qcard-row">
-                    <button class="btn btn-primary btn-sm" type="submit" disabled="@(!Ready(c) || cardSending.Contains(c.Id))">@T("card.ui.answer")</button>
-                    <span class="qcard-meta">@(c.TaskId is { } tid ? T("card.ui.task", tid) : "")@Remaining(c)</span>
-                </div>
-            </form>
-        }
-    </div>;
-
-    bool CanAnswer(ActionCardDto c) => c.Status == CardStatus.Open && (c.Audience is null || c.Audience == Me);
-    HashSet<string> Picks(ActionCardDto c) => cardPicks.TryGetValue(c.Id, out var p) ? p : (cardPicks[c.Id] = []);
-    bool Ready(ActionCardDto c) => Picks(c).Count > 0 || !string.IsNullOrWhiteSpace(cardOther.GetValueOrDefault(c.Id));
-
-    // Scelta singola: un'opzione esclude le altre e il testo libero (e viceversa), come chiede il server.
-    void TogglePick(ActionCardDto c, string option)
-    {
-        var picks = Picks(c);
-        if (c.Kind == CardKind.Single) { picks.Clear(); picks.Add(option); cardOther.Remove(c.Id); }
-        else if (!picks.Remove(option)) picks.Add(option);
-    }
-
-    void SetOther(ActionCardDto c, string? text)
-    {
-        cardOther[c.Id] = text ?? "";
-        if (c.Kind == CardKind.Single && !string.IsNullOrWhiteSpace(text)) Picks(c).Clear();
-    }
-
-    // ---------- Segreti: cifrati qui con Web Crypto (sealed.js), il testo in chiaro non lascia mai il browser ----------
-    readonly Dictionary<long, string> secretValues = [];
-    IJSObjectReference? sealer;
-
-    void SetSecret(ActionCardDto c, ChangeEventArgs e) => secretValues[c.Id] = e.Value?.ToString() ?? "";
-
-    Task SendSecretAsync(ActionCardDto c) => Run(async () =>
-    {
-        if (secretValues.GetValueOrDefault(c.Id) is not { Length: > 0 } value || c.KeyX is null || c.KeyY is null || !cardSending.Add(c.Id)) return;
-        try
-        {
-            sealer ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AgentWeb.Shared/sealed.js");
-            var sealedValue = await sealer.InvokeAsync<string>("sealEcdhEsA256Gcm", c.KeyX, c.KeyY, value);
-            secretValues.Remove(c.Id); // il valore non resta nella pagina un attimo più del necessario
-            UpsertCard(await Ws.AnswerCardAsync(c.Id, new(null, null, sealedValue)));
-        }
-        catch (Exception)
-        {
-            if ((await Ws.GetCardsAsync(c.ChannelId)).FirstOrDefault(x => x.Id == c.Id) is { } fresh) UpsertCard(fresh);
-            throw;
-        }
-        finally { cardSending.Remove(c.Id); }
-    });
-
-    Task AnswerAsync(ActionCardDto c) => Run(async () =>
-    {
-        if (!Ready(c) || !cardSending.Add(c.Id)) return;
-        try
-        {
-            UpsertCard(await Ws.AnswerCardAsync(c.Id, new([.. Picks(c)], cardOther.GetValueOrDefault(c.Id))));
-            cardPicks.Remove(c.Id); cardOther.Remove(c.Id);
-        }
-        catch (Exception)
-        {
-            // Già risposta da un altro o scaduta: la card aggiornata spiega meglio dell'errore da sola.
-            if ((await Ws.GetCardsAsync(c.ChannelId)).FirstOrDefault(x => x.Id == c.Id) is { } fresh) UpsertCard(fresh);
-            throw;
-        }
-        finally { cardSending.Remove(c.Id); }
-    });
-
     void UpsertCard(ActionCardDto card)
     {
         var i = cards.FindIndex(x => x.Id == card.Id);
-        if (i < 0) cards.Add(card);
-        else if (cards[i].Status == CardStatus.Open || card.Status != CardStatus.Open) cards[i] = card; // una risposta non torna aperta (eventi fuori ordine)
-    }
-
-    static string AnswerText(ActionCardDto c) => c.Kind == CardKind.Secret ? T("secret.ui.sent", c.SecretName, c.Machine)
-        : string.Join("; ", (c.Selected ?? []).Concat(c.Other is { } o ? [o] : []));
-
-    static string Who(string? user) => user is null ? T("card.ui.anyone") : user.Split('@')[0];
-
-    static string Remaining(ActionCardDto c)
-    {
-        if (c.ExpiresAt is not { } e) return T("card.ui.noExpiry");
-        var left = e - DateTimeOffset.UtcNow;
-        if (left <= TimeSpan.Zero) return T("card.ui.expiredShort");
-        return left.TotalHours >= 24 ? T("card.ui.leftDays", (int)left.TotalDays, left.Hours)
-            : left.TotalMinutes >= 60 ? T("card.ui.leftHours", (int)left.TotalHours) : T("card.ui.leftMinutes", Math.Max(1, (int)left.TotalMinutes));
+        if (i < 0) { cards.Add(card); cardsVersion++; }
+        else if (cards[i].Status == CardStatus.Open || card.Status != CardStatus.Open) { cards[i] = card; cardsVersion++; } // una risposta non torna aperta (eventi fuori ordine)
     }
 
     void StartReply(MessageDto m)
     {
         replyTo = m.ParentId ?? m.Id;
-        _ = composer.FocusAsync();
+        if (composerRef is not null) _ = composerRef.FocusAsync();
     }
 
     // Letto fino all'ultimo messaggio visibile: il badge del canale si azzera qui e sul server (il cursore avanza soltanto).
@@ -941,7 +674,11 @@
     {
         if (current is null || messages.LastOrDefault()?.Id is not { } last || last <= lastMarked) return;
         lastMarked = last;
-        if (ChannelList?.FindIndex(c => c.Id == current.Id) is int i and >= 0) ChannelList[i] = ChannelList[i] with { Unread = 0, Mentions = 0 };
+        if (ChannelList?.FindIndex(c => c.Id == current.Id) is int i and >= 0)
+        {
+            ChannelList[i] = ChannelList[i] with { Unread = 0, Mentions = 0 };
+            RebuildChannelLists();
+        }
         try { await Ws.MarkReadAsync(current.Id, last); } catch (Exception) { lastMarked = 0; } // si riprova al prossimo messaggio
     }
 
@@ -959,6 +696,7 @@
         {
             await Ws.StartAsync();
             ChannelList ??= await Ws.GetChannelsAsync();
+            RebuildChannelLists();
             Me ??= await Ws.WhoAmIAsync();
         });
         await LoadIconsAsync();
@@ -993,28 +731,42 @@
         current = ChannelList?.FirstOrDefault(c => c.Id == ChannelId);
         _ = LoadIconsAsync(); // a ogni cambio di canale: le icone appena disegnate sostituiscono quelle provvisorie
         hasOlder = false; // niente "Messaggi precedenti" finché il nuovo canale non è caricato (cursore del canale vecchio)
-        typing.Clear(); streams.Clear(); peopleTyping.Clear(); tab = "msg"; memoryItems = null; replyTo = null; lastMarked = 0; searchResults = null;
+        tab = "msg"; memoryItems = null; replyTo = null; reactingTo = null; lastMarked = 0; searchResults = null;
         menuOpen = detailsOpen = searchOpen = false; memoryStatus = null;
         await Run(async () =>
         {
-            if (current is null) { await Ws.WatchChannelAsync(null); messages = []; tasks = []; cards = []; reactions = []; members = []; channelAgents = NoAgents; Snapshot = null; return; }
-            cardPicks.Clear(); cardOther.Clear();
+            if (current is null)
+            {
+                await Ws.WatchChannelAsync(null);
+                messages = []; RebuildThreadProjection();
+                tasks = []; tasksVersion++;
+                cards = []; cardsVersion++;
+                reactions = []; reactionsVersion++;
+                members = []; channelAgents = NoAgents; Snapshot = null;
+                return;
+            }
 
             if (Snapshot is { } s && s.ChannelId == current.Id)
             {
                 (messages, tasks, members, channelAgents) = (s.Messages, s.Tasks, s.Members, s.Agents);
+                tasksVersion++;
                 cards = s.Cards ?? await Ws.GetCardsAsync(current.Id);
+                cardsVersion++;
                 SetReactions(s.Reactions ?? await Ws.GetReactionsAsync(current.Id));
                 // Iscrizione + ciò che è arrivato tra il prerender e l'avvio nel browser: una sola chiamata sull'hub.
-                Merge(await Ws.WatchChannelAsync(current.Id, messages.LastOrDefault()?.Id ?? 0), current.Id);
+                Merge(await Ws.WatchChannelAsync(current.Id, messages.LastOrDefault()?.Id ?? 0), current.Id, rebuildProjection: false);
+                RebuildThreadProjection();
             }
             else
             {
                 // Solo il canale osservato manda eventi: lo si osserva prima di leggere, così nessun messaggio cade nel mezzo.
                 await Ws.WatchChannelAsync(current.Id);
                 messages = await Ws.GetConversationsAsync(current.Id);
+                RebuildThreadProjection();
                 tasks = await Ws.GetTasksAsync(current.Id);
+                tasksVersion++;
                 cards = await Ws.GetCardsAsync(current.Id);
+                cardsVersion++;
                 SetReactions(await Ws.GetReactionsAsync(current.Id));
                 members = current.IsPrivate ? await Ws.GetMembersAsync(current.Id) : [];
                 channelAgents = await Ws.GetChannelAgentsAsync(current.Id);
@@ -1023,17 +775,6 @@
             Snapshot = new(current.Id, messages, tasks, members, channelAgents, cards, [.. reactions.Values.SelectMany(r => r)]);
             await MarkReadAsync();
         });
-    }
-
-    protected override async Task OnAfterRenderAsync(bool firstRender)
-    {
-        if (current is null || tab != "msg") return; // (durante il prerender OnAfterRender non viene eseguito)
-        try
-        {
-            module ??= await JS.InvokeAsync<IJSObjectReference>("import", "./_content/AgentWeb.Shared/Pages/Channels.razor.js");
-            await module.InvokeVoidAsync("enterToSend", composer);
-        }
-        catch (JSException) { } // senza JS resta il pulsante Invia
     }
 
     // Una pagina piena di radici vuol dire che ce ne possono essere di più vecchie (al massimo un clic a vuoto).
@@ -1048,27 +789,35 @@
         {
             var older = await Ws.GetConversationsAsync(channelId, oldest.Id);
             if (current?.Id != channelId) return; // nel frattempo si è cambiato canale
-            foreach (var m in older) AddMessage(m);
+            var added = false;
+            foreach (var m in older) added |= AddMessage(m);
+            if (added) RebuildThreadProjection();
             hasOlder = older.Count(m => m.ParentId is null) >= ChannelPaging.ConversationPage;
         });
         loadingOlder = false;
     }
 
     // Ordine monotono per canale: si inserisce per Id, i duplicati (evento + replay) si scartano.
-    void AddMessage(MessageDto m)
+    bool AddMessage(MessageDto m)
     {
-        if (messages.Any(x => x.Id == m.Id)) return;
+        if (messages.Any(x => x.Id == m.Id)) return false;
         var i = messages.FindIndex(x => x.Id > m.Id);
         if (i < 0) messages.Add(m); else messages.Insert(i, m);
+        return true;
     }
 
     async Task CatchUpAsync(int channelId) => Merge(await Ws.GetMessagesSinceAsync(channelId, messages.LastOrDefault()?.Id ?? 0), channelId);
 
-    void Merge(ReplayDto? replay, int channelId)
+    void Merge(ReplayDto? replay, int channelId, bool rebuildProjection = true)
     {
         if (replay is null) return;
-        if (replay.Reset) _ = Run(async () => { messages = await Ws.GetConversationsAsync(channelId); UpdateHasOlder(); StateHasChanged(); });
-        else foreach (var m in replay.Messages) AddMessage(m);
+        if (replay.Reset) _ = Run(async () => { messages = await Ws.GetConversationsAsync(channelId); RebuildThreadProjection(); UpdateHasOlder(); StateHasChanged(); });
+        else
+        {
+            var added = false;
+            foreach (var m in replay.Messages) added |= AddMessage(m);
+            if (added && rebuildProjection) RebuildThreadProjection();
+        }
     }
 
     // Dopo una riconnessione lunga (oltre il buffer della riconnessione con stato): replay e task aggiornati.
@@ -1076,70 +825,70 @@
     {
         await CatchUpAsync(channelId);
         tasks = await Ws.GetTasksAsync(channelId);
+        tasksVersion++;
         cards = await Ws.GetCardsAsync(channelId);
+        cardsVersion++;
         SetReactions(await Ws.GetReactionsAsync(channelId));
         StateHasChanged();
     });
 
-    void OnEvent(WorkspaceEvent e) => InvokeAsync(async () =>
+    void OnEvent(WorkspaceEvent e)
     {
-        switch (e.Kind)
+        // "typing" e "stream" sono gestiti direttamente da ChannelStreamOverlay senza ri-renderizzare Channels.
+        if (e.Kind is "typing" or "stream") return;
+
+        _ = InvokeAsync(async () =>
         {
-            case "channel" when e.Channel is { } c:
-                ChannelList ??= [];
-                if (ChannelList.All(x => x.Id != c.Id)) ChannelList.Add(c);
-                if (c.Id == ChannelId && current?.IsPrivate == true) members = await Ws.GetMembersAsync(c.Id);
-                break;
-            case "message" when e.ChannelId == ChannelId && e.Message is { } m:
-                AddMessage(m);
-                if (m.Kind == AuthorKind.Agent) typing.Remove(m.Author); else peopleTyping.Remove(m.Author);
-                await MarkReadAsync();
-                break;
-            case "message" when e.ChannelId != ChannelId && e.Message is { } m && m.Kind != AuthorKind.System && m.Author != Me:
-                if (ChannelList?.FindIndex(c => c.Id == e.ChannelId) is int i and >= 0)
-                {
-                    var mention = Me is not null && m.Text.Contains("@" + Me.Split('@')[0], StringComparison.OrdinalIgnoreCase);
-                    ChannelList[i] = ChannelList[i] with { Unread = ChannelList[i].Unread + 1, Mentions = ChannelList[i].Mentions + (mention ? 1 : 0) };
-                }
-                break;
-            case "resync" when e.ChannelId == ChannelId:
-                await ResyncAsync(e.ChannelId);
-                return;
-            case "task" when e.ChannelId == ChannelId && e.Task is { } t:
-                tasks.RemoveAll(x => x.Id == t.Id);
-                tasks.Add(t);
-                break;
-            case "reactions" when e.ChannelId == ChannelId && e.MessageId is { } rid:
-                reactions[rid] = e.Reactions ?? [];
-                break;
-            case "card" when e.ChannelId == ChannelId && e.Card is { } card:
-                UpsertCard(card);
-                break;
-            case "typing" when e.ChannelId == ChannelId && e.Agent is { } a && e.Human:
-                if (e.Typing) { peopleTyping[a] = DateTimeOffset.UtcNow.AddSeconds(6); StartTypingSweep(); } else peopleTyping.Remove(a);
-                break;
-            case "typing" when e.ChannelId == ChannelId && e.Agent is { } a:
-                if (e.Typing) typing.Add(a); else { typing.Remove(a); streams.Remove(a); }
-                break;
-            case "stream" when e.ChannelId == ChannelId && e.Agent is { } a:
-                if (!e.Typing) streams.Remove(a);
-                else streams[a] = NextLive(streams.GetValueOrDefault(a), e);
-                break;
-            case "agents" when e.ChannelId == ChannelId:
-                channelAgents = await Ws.GetChannelAgentsAsync(e.ChannelId);
-                break;
-            default:
-                return;
-        }
-        StateHasChanged();
-    });
+            switch (e.Kind)
+            {
+                case "channel" when e.Channel is { } c:
+                    ChannelList ??= [];
+                    if (ChannelList.All(x => x.Id != c.Id)) { ChannelList.Add(c); RebuildChannelLists(); }
+                    if (c.Id == ChannelId && current?.IsPrivate == true) members = await Ws.GetMembersAsync(c.Id);
+                    break;
+                case "message" when e.ChannelId == ChannelId && e.Message is { } m:
+                    if (AddMessage(m)) RebuildThreadProjection();
+                    await MarkReadAsync();
+                    break;
+                case "message" when e.ChannelId != ChannelId && e.Message is { } m && m.Kind != AuthorKind.System && m.Author != Me:
+                    if (ChannelList?.FindIndex(c => c.Id == e.ChannelId) is int i and >= 0)
+                    {
+                        var mention = Me is not null && m.Text.Contains("@" + Me.Split('@')[0], StringComparison.OrdinalIgnoreCase);
+                        ChannelList[i] = ChannelList[i] with { Unread = ChannelList[i].Unread + 1, Mentions = ChannelList[i].Mentions + (mention ? 1 : 0) };
+                        RebuildChannelLists();
+                    }
+                    break;
+                case "resync" when e.ChannelId == ChannelId:
+                    await ResyncAsync(e.ChannelId);
+                    return;
+                case "task" when e.ChannelId == ChannelId && e.Task is { } t:
+                    tasks.RemoveAll(x => x.Id == t.Id);
+                    tasks.Add(t);
+                    tasksVersion++;
+                    break;
+                case "reactions" when e.ChannelId == ChannelId && e.MessageId is { } rid:
+                    reactions[rid] = e.Reactions ?? [];
+                    reactionsVersion++;
+                    break;
+                case "card" when e.ChannelId == ChannelId && e.Card is { } card:
+                    UpsertCard(card);
+                    break;
+                case "agents" when e.ChannelId == ChannelId:
+                    channelAgents = await Ws.GetChannelAgentsAsync(e.ChannelId);
+                    break;
+                default:
+                    return;
+            }
+            StateHasChanged();
+        });
+    }
 
     Task CreateChannelAsync() => Run(async () =>
     {
         if (string.IsNullOrWhiteSpace(newChannel)) return;
         var c = await Ws.CreateChannelAsync(newChannel, newPrivate);
         ChannelList ??= [];
-        if (ChannelList.All(x => x.Id != c.Id)) ChannelList.Add(c);
+        if (ChannelList.All(x => x.Id != c.Id)) { ChannelList.Add(c); RebuildChannelLists(); }
         newChannel = "";
         newPrivate = false;
     });
@@ -1152,51 +901,18 @@
         newMember = "";
     });
 
-    // ---------- Reazioni e immagini ----------
-    List<ReactionDto> ReactionsOf(long messageId) => reactions.GetValueOrDefault(messageId) ?? [];
-    void SetReactions(IEnumerable<ReactionDto> all) => reactions = all.GroupBy(r => r.MessageId).ToDictionary(g => g.Key, g => g.ToList());
-
-    // L'evento "reactions" aggiorna tutti; qui solo chiudere la tavolozza (niente aggiornamento ottimistico da riconciliare).
-    Task ToggleReactionAsync(MessageDto m, string emoji) => Run(async () =>
+    // ---------- Reazioni ----------
+    void SetReactions(IEnumerable<ReactionDto> all)
     {
-        reactingTo = null;
-        await Ws.ToggleReactionAsync(m.ChannelId, m.Id, emoji);
-    });
-
-    // Immagine con la bozza come didascalia (e nel thread a cui si sta rispondendo). Limite e formato li ricontrolla il server.
-    async Task SendImageAsync(InputFileChangeEventArgs e)
-    {
-        if (current is null || sendingImage) return;
-        sendingImage = true;
-        await Run(async () =>
-        {
-            try
-            {
-                if (e.File.Size > MaxImageBytes) throw new InvalidOperationException(T("att.tooLarge", MaxImageBytes / 1024 / 1024));
-                using var ms = new MemoryStream();
-                await e.File.OpenReadStream(MaxImageBytes).CopyToAsync(ms);
-                var caption = string.IsNullOrWhiteSpace(draft) ? null : draft.Trim();
-                var parent = replyTo;
-                await Ws.SendImageAsync(current.Id, e.File.Name, ms.ToArray(), caption, parent);
-                draft = ""; replyTo = null;
-            }
-            finally { sendingImage = false; }
-        });
+        reactions = all.GroupBy(r => r.MessageId).ToDictionary(g => g.Key, g => g.ToList());
+        reactionsVersion++;
     }
 
-    const int MaxImageBytes = 5 * 1024 * 1024;
-
-    Task SendAsync() => Run(async () =>
+    // L'evento "reactions" aggiorna tutti; qui solo chiudere la tavolozza (niente aggiornamento ottimistico da riconciliare).
+    Task ToggleReactionAsync((MessageDto Message, string Emoji) args) => Run(async () =>
     {
-        if (current is null || string.IsNullOrWhiteSpace(draft)) return;
-        var text = draft.Trim();
-        draft = "";
-        lastTypingSent = default;
-        var parent = replyTo;
-        replyTo = null;
-        if (asTask && parent is null) { asTask = false; await Ws.SendAsTaskAsync(current.Id, text); } // messaggio e task tornano come eventi
-        else await Ws.SendMessageAsync(current.Id, text, parent); // sull'hub; il messaggio arriva poi come evento, a tutti i client
-        _ = Ws.SetTypingAsync(current.Id, false);
+        reactingTo = null;
+        await Ws.ToggleReactionAsync(args.Message.ChannelId, args.Message.Id, args.Emoji);
     });
 
     Task CreateTaskAsync() => Run(async () =>
@@ -1208,46 +924,6 @@
 
     Task SetStatusAsync(TaskDto t, WorkStatus s) => Run(() => Ws.SetTaskStatusAsync(t.Id, s));
 
-    // "Sta scrivendo": al massimo un avviso ogni 3 s mentre si scrive (un frame minuscolo sull'hub, mai una richiesta HTTP).
-    List<string> MentionOptions => MentionTail().Match(draft) is { Success: true } m
-        ? channelAgents.Agents.Where(a => a.StartsWith(m.Groups[1].Value, StringComparison.OrdinalIgnoreCase)).Take(8).ToList()
-        : [];
-
-    // shortcut: completa la menzione in fondo al testo (dove si scrive di solito), non a metà frase.
-    void PickMention(string agent)
-    {
-        draft = MentionTail().Replace(draft, "@" + agent + " ");
-        _ = composer.FocusAsync();
-    }
-
-    // MentionTail (regex generata) è in Channels.razor.cs: il generatore di regex non vede sempre il codice dei .razor.
-
-    void OnDraftChanged()
-    {
-        if (current is null || string.IsNullOrWhiteSpace(draft)) return;
-        if (DateTimeOffset.UtcNow - lastTypingSent < TimeSpan.FromSeconds(3)) return;
-        lastTypingSent = DateTimeOffset.UtcNow;
-        _ = Ws.SetTypingAsync(current.Id, true);
-    }
-
-    // Se lo "stop" non arriva (scheda chiusa, rete persa), l'indicatore sparisce da solo.
-    // Un pezzo va dopo i primi Offset caratteri: se non combacia con quanto già ricevuto, l'anteprima è incompleta.
-    static LiveReply NextLive(LiveReply? prev, WorkspaceEvent e)
-    {
-        var text = e.Text ?? "";
-        if (e.Offset is null or 0) return new(text, e.ParentId, false);
-        return prev is { Lost: false } p && p.Text.Length == e.Offset ? p with { Text = p.Text + text } : new(prev?.Text ?? "", e.ParentId, true);
-    }
-
-    void StartTypingSweep() => typingSweep ??= new System.Threading.Timer(_ => InvokeAsync(() =>
-    {
-        var now = DateTimeOffset.UtcNow;
-        var expired = peopleTyping.Where(p => p.Value < now).Select(p => p.Key).ToList();
-        if (expired.Count == 0) return;
-        foreach (var p in expired) peopleTyping.Remove(p);
-        StateHasChanged();
-    }), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
-
     // ---------- Memoria (caricata solo quando si apre la scheda) ----------
     List<MemoryDto>? memoryItems;
     (bool Ok, string Text)? memoryStatus;
@@ -1257,6 +933,11 @@
         tab = "mem";
         memoryStatus = null;
         if (current is not null) await Run(async () => memoryItems = await Ws.GetChannelMemoryAsync(current.Id));
+    }
+
+    async Task RefreshMemoryAfterUploadAsync()
+    {
+        if (current is not null) memoryItems = await Ws.GetChannelMemoryAsync(current.Id);
     }
 
     async Task UploadAsync(InputFileChangeEventArgs e)
@@ -1295,20 +976,6 @@
         channelAgents = await Ws.GetChannelAgentsAsync(current.Id);
     });
 
-    // "Ferma" accanto a un agente al lavoro: interrompe la risposta; il testo già scritto arriva come messaggio interrotto
-    // e l'evento "typing" di fine toglie anteprima e pulsante. Disattivato mentre la richiesta è in corso (niente doppi clic).
-    readonly HashSet<string> stopping = new(StringComparer.OrdinalIgnoreCase);
-
-    RenderFragment StopButton(string agent) => @<button type="button" class="btn btn-outline-secondary btn-sm stop-agent" disabled="@stopping.Contains(agent)"
-        aria-label="@T("ch.stopAgent", agent)" title="@T("ch.stopAgent", agent)" @onclick="() => StopAsync(agent)">⏹ @T("ch.stop")</button>;
-
-    async Task StopAsync(string agent)
-    {
-        if (current is not { } channel || !stopping.Add(agent)) return;
-        try { await Run(() => Ws.StopAgentAsync(channel.Id, agent)); }
-        finally { stopping.Remove(agent); }
-    }
-
     async Task Run(Func<Task> action)
     {
         error = null;
@@ -1335,22 +1002,18 @@
             <text>✦</text>
         }</span>;
 
-    static string Initials(string user)
-    {
-        var name = user.Split('@')[0];
-        var parts = name.Split(['.', '_', '-', ' '], StringSplitOptions.RemoveEmptyEntries);
-        return parts.Length >= 2 ? $"{parts[0][0]}{parts[1][0]}" : name[..Math.Min(2, name.Length)];
-    }
+    static string Initials(string user) => ChannelUiHelpers.Initials(user);
 
-    static string ShortName(string user) => user.Split('@')[0];
+    static string ShortName(string user) => ChannelUiHelpers.ShortName(user);
 
     static string Label(WorkStatus s) => TaskStatusText.Label(s);
 
-    public async ValueTask DisposeAsync()
+    internal int SelfRenderCount { get; private set; }
+
+    protected override void OnAfterRender(bool firstRender) => SelfRenderCount++;
+
+    public void Dispose()
     {
         Ws.Changed -= OnEvent;
-        typingSweep?.Dispose();
-        if (module is not null) try { await module.DisposeAsync(); } catch (JSDisconnectedException) { }
-        if (sealer is not null) try { await sealer.DisposeAsync(); } catch (JSDisconnectedException) { }
     }
 }

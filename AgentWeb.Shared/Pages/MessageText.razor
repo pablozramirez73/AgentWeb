@@ -1,6 +1,6 @@
 @* Testo di un messaggio in Markdown (MessageMarkdown): solo testo e tag fissi, mai HTML preso dal messaggio. *@
 <div class="md @Class">
-    @foreach (var block in MessageMarkdown.Parse(Text))
+    @foreach (var block in blocks)
     {
         @switch (block)
         {
@@ -35,6 +35,63 @@
 @code {
     [Parameter, EditorRequired] public string? Text { get; set; }
     [Parameter] public string? Class { get; set; }
+    [Parameter] public bool Streaming { get; set; }
+
+    string? lastText;
+    string? lastClass;
+    bool hasRendered;
+    bool shouldRender = true;
+    IReadOnlyList<MdBlock> blocks = [];
+    MessageMarkdown.IncrementalParser? incrementalParser;
+
+    internal int ParseCount { get; private set; }
+    internal int SelfRenderCount { get; private set; }
+
+    protected override void OnParametersSet()
+    {
+        var textChanged = !hasRendered || !string.Equals(lastText, Text, StringComparison.Ordinal);
+        var classChanged = !hasRendered || !string.Equals(lastClass, Class, StringComparison.Ordinal);
+
+        if (!textChanged && !classChanged)
+        {
+            shouldRender = false;
+            return;
+        }
+
+        if (textChanged)
+        {
+            ParseCount++;
+            var isPrefixAppend = hasRendered
+                && lastText is { Length: > 0 } prev
+                && Text is { Length: > 0 } next
+                && next.Length > prev.Length
+                && next.StartsWith(prev, StringComparison.Ordinal);
+
+            if (Streaming || incrementalParser is not null || isPrefixAppend)
+            {
+                incrementalParser ??= new MessageMarkdown.IncrementalParser();
+                blocks = incrementalParser.Update(Text);
+            }
+            else
+            {
+                blocks = MessageMarkdown.Parse(Text);
+            }
+            lastText = Text;
+        }
+
+        lastClass = Class;
+        hasRendered = true;
+        shouldRender = true;
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (!shouldRender) return false;
+        shouldRender = false;
+        return true;
+    }
+
+    protected override void OnAfterRender(bool firstRender) => SelfRenderCount++;
 
     RenderFragment Inlines(IReadOnlyList<MdInline> inlines) => @<text>@foreach (var i in inlines)
         {
