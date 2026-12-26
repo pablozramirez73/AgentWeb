@@ -55,8 +55,10 @@ public sealed class ChannelLive
                 break;
             case "message" when e.Message is { } m:
                 changed = m.Kind == AuthorKind.Agent ? typing.Remove(m.Author) : peopleTyping.Remove(m.Author);
-                // Il messaggio salvato sostituisce la sua anteprima: la fine dello stream arriva dopo.
-                if (m.Kind == AuthorKind.Agent && Reply(m.Author) is { } r && r.ParentId == m.ParentId) changed |= streams.Remove(m.Author);
+                // Il messaggio salvato sostituisce la sua anteprima: la fine dello stream arriva dopo. Si confronta il testo perché
+                // un agente può mandare altri messaggi a metà lavoro (es. una domanda a un collega) e l'anteprima deve restare.
+                if (m.Kind == AuthorKind.Agent && Reply(m.Author) is { } r && r.ParentId == m.ParentId
+                    && m.Text.TrimStart().StartsWith(r.Text.Trim(), StringComparison.Ordinal)) changed |= streams.Remove(m.Author);
                 break;
         }
         if (changed) Notify();

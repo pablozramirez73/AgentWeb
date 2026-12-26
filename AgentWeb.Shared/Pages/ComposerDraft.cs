@@ -18,7 +18,7 @@ public sealed class ComposerDraft
     {
         var sent = new ComposerDraft { Text = Text.Trim(), AsTask = !keepAsTask && AsTask && ReplyTo is null, ReplyTo = ReplyTo };
         Text = "";
-        AsTask &= keepAsTask;
+        AsTask &= keepAsTask || ReplyTo is not null; // in un thread la scelta non vale e non si vede: resta com'era
         ReplyTo = null;
         return sent;
     }

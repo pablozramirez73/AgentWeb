@@ -21,6 +21,7 @@ public sealed class ChannelIsolationTests : BunitContext
         Services.AddSingleton<IWorkspaceClient>(ws);
         Services.AddSingleton<ComposerDrafts>();
         JSInterop.Mode = JSRuntimeMode.Loose;
+        DefaultWaitTimeout = TimeSpan.FromSeconds(10); // 1 s non basta con la suite in parallelo
     }
 
     [Fact]
@@ -324,7 +325,9 @@ public sealed class ChannelIsolationTests : BunitContext
         cut.Find(".as-task input").Change(true);
         var image = cut.FindComponent<ChannelComposer>().FindComponents<InputFile>().First();
         var upload = Task.Run(() => image.UploadFiles(InputFileContent.CreateFromText("img", "foto.png"))); // bUnit aspetta la fine del caricamento
-        cut.WaitForAssertion(() => Assert.Equal((1, "didascalia", null), Assert.Single(ws.Sent)));
+        // Non WaitForAssertion: ricontrolla solo a ogni ridisegno, e l'invio parte dopo l'ultimo.
+        Assert.True(SpinWait.SpinUntil(() => ws.Sent.Count == 1, TimeSpan.FromSeconds(10)));
+        Assert.Equal((1, "didascalia", null), ws.Sent[0]);
         cut.WaitForAssertion(() => Assert.Equal("", cut.Find("form.composer textarea").GetAttribute("value") ?? ""));
 
         Assert.True(cut.Find(".as-task input").HasAttribute("checked")); // un'immagine non diventa un task: la scelta resta
@@ -378,6 +381,32 @@ public sealed class ChannelIsolationTests : BunitContext
 
         cut.Render(p => p.Add(c => c.ChannelId, 2));
         Assert.Empty(cut.FindAll(".msg-streaming"));
+    }
+
+    // Un messaggio mandato a metà lavoro (es. una domanda a un collega) non è la risposta in anteprima: questa continua.
+    [Fact]
+    public void AgentStream_ContinuesAfterAMidWorkMessage()
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        ws.Raise(new WorkspaceEvent("stream", 1, Agent: "Capo", Typing: true, Text: "Sto ", Offset: 0));
+        ws.Raise(new WorkspaceEvent("message", 1, Message: new MessageDto(12, 1, "Capo", AuthorKind.Agent, "@Revisore controlli?", BaseTime.AddMinutes(3))));
+        ws.Raise(new WorkspaceEvent("stream", 1, Agent: "Capo", Typing: true, Text: "finendo", Offset: 4));
+
+        cut.WaitForAssertion(() => Assert.Contains("Sto finendo", cut.Find(".msg-streaming").TextContent));
+        Assert.Single(cut.FindAll("button.stop-agent"));
+    }
+
+    [Fact]
+    public void AsTaskChoice_SurvivesAThreadReply()
+    {
+        var cut = Render<Channels>(p => p.Add(c => c.ChannelId, 1));
+        cut.Find(".as-task input").Change(true);
+        cut.Find("article.msg button[aria-label='" + Lang.T("chat.replyThread") + "']").Click();
+        cut.Find("form.composer textarea").Input("nel thread");
+        cut.Find("form.composer").Submit();
+
+        Assert.Equal((1, "nel thread", 10L), Assert.Single(ws.Sent));
+        Assert.True(cut.Find(".as-task input").HasAttribute("checked"));
     }
 
     // Utente non ancora noto: la bozza è una sola, ma il thread di un canale non vale in un altro.
