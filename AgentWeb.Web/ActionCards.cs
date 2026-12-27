@@ -68,7 +68,7 @@ public sealed partial class WorkspaceStore
     // Autorità interna: chiamato dallo strumento dell'agente, sempre nel canale in cui lavora.
     // Nei task la domanda è per chi l'ha chiesto, che deve essere una persona (un agente non compila schede).
     public async Task<ActionCardDto> CreateCardAsync(int channelId, string agent, string question, CardKind kind, IEnumerable<string>? options,
-        bool allowOther, int hours, int? taskId, long? threadId, string? approvalState = null, string? audience = null)
+        bool allowOther, int hours, int? taskId, long? threadId, string? approvalState = null, string? audience = null, long? requestId = null)
     {
         var (q, opts) = CardRules.ValidateNew(question, options, kind);
         if (taskId is { } id)
@@ -89,7 +89,7 @@ public sealed partial class WorkspaceStore
         {
             ChannelId = channelId, MessageId = message.Id, TaskId = taskId, Author = agent, Question = q, Kind = kind, Options = opts,
             AllowOther = kind != CardKind.Text && allowOther, Audience = audience, CreatedAt = now,
-            ExpiresAt = now.AddHours(Math.Clamp(hours, 1, CardRules.MaxHours)), ApprovalState = approvalState,
+            ExpiresAt = now.AddHours(Math.Clamp(hours, 1, CardRules.MaxHours)), ApprovalState = approvalState, RequestId = requestId,
         };
         await using (var db = await dbf.CreateDbContextAsync())
         {
@@ -147,7 +147,7 @@ public sealed partial class WorkspaceStore
             if (await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.Id == taskId) is { } task) await TryResumeTaskAsync(task, inChannel, root);
         }
         else if (inChannel.FirstOrDefault(a => a.Equals(card.Author, StringComparison.OrdinalIgnoreCase)) is { } agent)
-            queue.Enqueue(new(card.ChannelId, agent, null, 1, root, reply.Id, CardAnswer: true));
+            queue.Enqueue(new(card.ChannelId, agent, null, 1, root, reply.Id, OriginId: card.RequestId));
         return dto;
     }
 

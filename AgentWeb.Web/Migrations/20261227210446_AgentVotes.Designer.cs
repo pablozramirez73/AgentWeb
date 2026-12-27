@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentWeb.Web.Migrations;
 
 [DbContext(typeof(AppDb))]
-[Migration("20261227204229_AgentVotes")]
-partial class _20261227204229_AgentVotes
+[Migration("20261227210446_AgentVotes")]
+partial class _20261227210446_AgentVotes
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -175,6 +175,9 @@ partial class _20261227204229_AgentVotes
                 b.Property<string>("RecipientOwner")
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
+
+                b.Property<long?>("RequestId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("Sealed")
                     .HasMaxLength(8192)

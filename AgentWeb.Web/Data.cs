@@ -223,6 +223,7 @@ public sealed class ActionCardEntity
     public CardKind Kind { get; set; }
     public List<string> Options { get; set; } = [];
     public bool AllowOther { get; set; }
+    public long? RequestId { get; set; } // in chat: il messaggio a cui l'agente stava rispondendo quando ha fatto la domanda
     public string? Audience { get; set; } // chi può rispondere (null = chi vede il canale)
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }

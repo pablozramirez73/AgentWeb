@@ -82,7 +82,7 @@ public static class ToolApprovals
 
 // Un agente fermo su un'approvazione: la sua sessione MAF serializzata. Requests: le chiamate da approvare (solo per l'agente
 // più interno, quello che vuole lo strumento); CallId: per chi delegava, la chiamata ask_agent che aspetta la risposta del delegato.
-// Focus: la richiesta su cui lavorava (AgentCall.Focus); alla ripresa il messaggio che riattiva l'agente è solo la risposta alla card.
+// Focus: la richiesta su cui lavorava (AgentCall.Topic); alla ripresa il messaggio che riattiva l'agente è solo la risposta alla card.
 public sealed record PausedAgent(string Agent, JsonElement Session, IReadOnlyList<ToolApprovalRequestContent> Requests, string? CallId = null, string? Focus = null);
 
 // Un delegato (Depth > 0) si è fermato su un'approvazione: risale la catena delle deleghe fino all'agente di primo livello,

@@ -5,11 +5,17 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace AgentWeb.Web.Migrations;
 
 /// <inheritdoc />
-public partial class _20261227204229_AgentVotes : Migration
+public partial class _20261227210446_AgentVotes : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.AddColumn<long>(
+            name: "RequestId",
+            table: "ActionCards",
+            type: "bigint",
+            nullable: true);
+
         migrationBuilder.CreateTable(
             name: "AgentReplies",
             columns: table => new
@@ -40,5 +46,9 @@ public partial class _20261227204229_AgentVotes : Migration
     {
         migrationBuilder.DropTable(
             name: "AgentReplies");
+
+        migrationBuilder.DropColumn(
+            name: "RequestId",
+            table: "ActionCards");
     }
 }

@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261227204229_AgentVotes";
+    public override string LastMigrationId => "20261227210446_AgentVotes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -177,6 +177,9 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.Property<string>("RecipientOwner")
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
+
+                b.Property<long?>("RequestId")
+                    .HasColumnType("bigint");
 
                 b.Property<string>("Sealed")
                     .HasMaxLength(8192)
