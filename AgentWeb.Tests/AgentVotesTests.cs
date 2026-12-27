@@ -33,7 +33,7 @@ public sealed class AgentVotesTests : IAsyncLifetime
         {
             LocalAgents = [Agent("Vendite", "vendite", AgentTools.Memory), Agent("Smemorato", "smemorato"),
                 Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory), Agent("Muto", "muto"),
-                Agent("Curioso", """tool:ask_question:{"question":"Con IVA?","options":["Sì","No"]}""", AgentTools.Ask)],
+                Agent("Curioso", """tool:ask_question:{"question":"Con IVA?","options":["Sì","No"]}""", AgentTools.Ask, AgentTools.Memory)],
         }));
         app.Services.GetRequiredService<MemoryStore>().UseEmbedder(new FakeEmbedder());
         await app.CreateUserAsync("alice@test.it");
@@ -225,6 +225,17 @@ public sealed class AgentVotesTests : IAsyncLifetime
             return rows.Count >= 2 ? rows : null; // il messaggio che accompagna la card e la risposta dopo la scelta
         }, "risposte registrate");
         Assert.All(replies, r => Assert.Equal(text, r.Request));
+
+        // Anche gli esempi si cercano con la richiesta iniziale: dopo la scelta sulla seconda card l'agente riceve quello votato.
+        await ReactAsync(alice, replies[0], Reactions.Like);
+        await WaitIndexedAsync(replies[0]);
+        var model = llm.SystemSeen.Keys.Single(k => k.StartsWith("tool:ask_question"));
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var request = await store.PostAsync(channel, "alice@test.it", AuthorKind.User, Similar, WorkspaceStore.NoMentions);
+        var second = await store.CreateCardAsync(channel, "Curioso", "Quale valuta?", CardKind.Single, ["Euro", "Dollari"], false, 24, null, thread, requestId: request.Id);
+        llm.SystemSeen.TryRemove(model, out _);
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{second.Id}/answer", new CardAnswerRequest(["Euro"], null))).EnsureSuccessStatusCode();
+        Assert.Contains(Liked, await UntilAsync(() => Task.FromResult(llm.SystemSeen.GetValueOrDefault(model)), "esecuzione dopo la seconda card"));
     }
 
     // Il servizio di embedding è spento quando arriva il voto: il clic riesce lo stesso e il voto si recupera dopo.

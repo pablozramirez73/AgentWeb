@@ -527,7 +527,11 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
                     request is { Kind: AuthorKind.User } r ? r.Author : null, origin?.Id);
                 return;
             }
-            catch (ArgumentException ex) { reply = ex.Message; } // es. computer senza chiave: lo si dice nel canale invece della scheda
+            catch (ArgumentException ex) // es. computer senza chiave: lo si dice nel canale invece della scheda
+            {
+                reply = ex.Message;
+                asked = null; // è un errore del server, non una risposta dell'agente: i voti non ne fanno un esempio
+            }
         }
         // Lavoro vero: diventa un task della richiesta (conferma nel suo thread, poi il lavoro parte dalla coda).
         if (reply.TrimStart().StartsWith(TakeMarker, StringComparison.OrdinalIgnoreCase))
