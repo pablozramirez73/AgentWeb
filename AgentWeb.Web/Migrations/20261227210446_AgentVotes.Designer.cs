@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentWeb.Web.Migrations;
 
 [DbContext(typeof(AppDb))]
-[Migration("20261226201242_StatsAndTimeIndexes")]
-partial class _20261226201242_StatsAndTimeIndexes
+[Migration("20261227210446_AgentVotes")]
+partial class _20261227210446_AgentVotes
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -176,6 +176,9 @@ partial class _20261226201242_StatsAndTimeIndexes
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
 
+                b.Property<long?>("RequestId")
+                    .HasColumnType("bigint");
+
                 b.Property<string>("Sealed")
                     .HasMaxLength(8192)
                     .HasColumnType("character varying(8192)");
@@ -204,6 +207,34 @@ partial class _20261226201242_StatsAndTimeIndexes
                     .HasFilter("\"Sealed\" IS NOT NULL");
 
                 b.ToTable("ActionCards");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.AgentReplyEntity", b =>
+            {
+                b.Property<long>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Model")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string>("Request")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("MessageId");
+
+                b.HasIndex("ChannelId");
+
+                b.ToTable("AgentReplies");
             });
 
         modelBuilder.Entity("AgentWeb.Web.AgentRunEntity", b =>
@@ -250,8 +281,6 @@ partial class _20261226201242_StatsAndTimeIndexes
                 b.HasKey("Id");
 
                 b.HasIndex("StartedAt");
-
-                b.HasIndex("Agent", "StartedAt");
 
                 b.ToTable("AgentRuns");
             });
@@ -673,8 +702,6 @@ partial class _20261226201242_StatsAndTimeIndexes
 
                 NpgsqlIndexBuilderExtensions.HasMethod(index, "GIN");
 
-                b.HasIndex("ChannelId", "At");
-
                 b.HasIndex("ChannelId", "Id");
 
                 b.HasIndex("ChannelId", "Author", "ClientId")
@@ -869,11 +896,11 @@ partial class _20261226201242_StatsAndTimeIndexes
 
                 b.HasKey("Id");
 
+                b.HasIndex("ChannelId");
+
                 b.HasIndex("MessageId")
                     .IsUnique()
                     .HasFilter("\"MessageId\" IS NOT NULL");
-
-                b.HasIndex("ChannelId", "UpdatedAt");
 
                 b.ToTable("Tasks");
             });

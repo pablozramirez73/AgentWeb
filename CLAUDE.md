@@ -25,7 +25,7 @@ dotnet test AgentWeb.Tests/AgentWeb.Tests.csproj --filter "FullyQualifiedName~Li
 ```
 
 - I test creano un DB usa-e-getta: servono `AGENTWEB_TEST_PG` (es. `Host=localhost;Username=agentweb;Password=agentweb;Database=postgres`) oppure gli user-secrets `ConnectionStrings:Default` di `AgentWeb.Web`. Il ruolo deve avere `CREATEDB`.
-- Non compilare la soluzione intera su Linux/CI: l'app MAUI non serve al server. La CI (`.github/workflows/ci.yml`) esegue solo `AgentWeb.Tests` con `pgvector/pgvector:pg17`.
+- Non compilare la soluzione intera su Linux/CI: l'app MAUI non serve al server. La CI (`.github/workflows/ci.yml`) esegue `AgentWeb.Tests` con `pgvector/pgvector:pg17` e compila l'immagine dal `Dockerfile`, senza pubblicarla.
 - Migrazioni EF in `AgentWeb.Web/Migrations/`, applicate all'avvio (`Database.MigrateAsync`). Nuova migrazione: `dotnet ef migrations add <Nome> --project AgentWeb.Web`.
 - Nel container cloud l'SDK .NET 11 può non essere scaricabile (proxy): in quel caso dichiaralo e non affermare che build/test passano.
 

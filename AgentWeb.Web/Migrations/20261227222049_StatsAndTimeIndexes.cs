@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace AgentWeb.Web.Migrations;
 
 /// <inheritdoc />
-public partial class _20261226201242_StatsAndTimeIndexes : Migration
+public partial class _20261227222049_StatsAndTimeIndexes : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

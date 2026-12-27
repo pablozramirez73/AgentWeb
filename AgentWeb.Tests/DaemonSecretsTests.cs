@@ -281,6 +281,29 @@ public sealed class DaemonSecretsFlowTests : IAsyncLifetime
         Assert.Contains(messages, m => m.Kind == AuthorKind.System && m.Text.Contains("DB_PASSWORD") && m.Text.Contains("chiave diversa"));
     }
 
+    // In chat, computer senza chiave: nel canale compare il motivo, che non è una risposta dell'agente da votare.
+    [Fact]
+    public async Task InChat_ASecretThatCannotBeAsked_IsNotRecordedAsAReply()
+    {
+        var channel = await ChannelAsync();
+        Assert.Equal(HttpStatusCode.NoContent, (await Poll(alice, null)).StatusCode); // daemon vecchio: nessuna chiave
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages", new NewMessageRequest("@Dev aggiorna le dipendenze"))).EnsureSuccessStatusCode();
+        DaemonDelivery? work = null;
+        await Until(async () =>
+        {
+            var r = await Poll(alice, null);
+            if (r.StatusCode == HttpStatusCode.OK) work = await r.Content.ReadFromJsonAsync<DaemonDelivery>();
+            return work is not null;
+        }, "nessuna consegna");
+        (await alice.PostAsJsonAsync($"/api/daemon/deliveries/{work!.Id}/complete", new DaemonResult("SECRET: API_KEY | Mi serve una chiave", null))).EnsureSuccessStatusCode();
+        await Until(async () => (await alice.GetFromJsonAsync<List<MessageDto>>($"/api/workspace/channels/{channel}/messages"))!
+            .Any(m => m.Author == "Dev" && m.Text.Contains("non ha ancora una chiave")), "il motivo non è nel canale");
+        // Il lavoro è chiuso (è nello storico): da qui in poi non si registra più nulla.
+        await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync();
+        await Until(() => db.AgentRuns.AnyAsync(r => r.Agent == "Dev"), "lavoro non concluso");
+        Assert.False(await db.AgentReplies.AnyAsync());
+    }
+
     [Fact]
     public async Task ServerAgents_AndComputersWithoutKey_CannotAskForSecrets()
     {

@@ -80,15 +80,22 @@ public sealed class MemoryStore(IDbContextFactory<AppDb> dbf, IConfiguration con
     // ---------- ricerca ----------
 
     // Ricordi dell'agente + memoria del canale (fatti, documenti, riassunti), dal più vicino alla domanda.
-    public async Task<List<MemoryHit>> SearchAsync(string agent, int? channelId, string query, int k = 5, CancellationToken ct = default)
+    public async Task<List<MemoryHit>> SearchAsync(string agent, int? channelId, string query, int k = 5, CancellationToken ct = default) =>
+        await TryEmbedAsync(query, ct) is { } q ? await SearchAsync(agent, channelId, q, k, ct) : [];
+
+    // L'embedding di una domanda, o null se il servizio non risponde.
+    public async Task<float[]?> TryEmbedAsync(string query, CancellationToken ct = default)
     {
-        float[] q;
-        try { q = (await EmbedAsync([query], ct))[0]; }
+        try { return (await EmbedAsync([query], ct))[0]; }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             log.LogWarning(ex, "Memoria non disponibile (embedding)");
-            return [];
+            return null;
         }
+    }
+
+    public async Task<List<MemoryHit>> SearchAsync(string agent, int? channelId, float[] q, int k, CancellationToken ct = default)
+    {
         await using var db = await dbf.CreateDbContextAsync(ct);
         var conn = (NpgsqlConnection)db.Database.GetDbConnection();
         await conn.OpenAsync(ct);
@@ -187,7 +194,7 @@ public sealed class MemoryStore(IDbContextFactory<AppDb> dbf, IConfiguration con
 
     // ---------- utilità ----------
 
-    async Task<float[][]> EmbedAsync(IList<string> texts, CancellationToken ct)
+    internal async Task<float[][]> EmbedAsync(IList<string> texts, CancellationToken ct)
     {
         var result = await Embedder.GenerateAsync(texts, cancellationToken: ct);
         var vectors = result.Select(e => e.Vector.ToArray()).ToArray();
@@ -196,7 +203,7 @@ public sealed class MemoryStore(IDbContextFactory<AppDb> dbf, IConfiguration con
         return vectors;
     }
 
-    static string Literal(float[] v) => "[" + string.Join(",", v.Select(x => x.ToString("R", CultureInfo.InvariantCulture))) + "]";
+    internal static string Literal(float[] v) => "[" + string.Join(",", v.Select(x => x.ToString("R", CultureInfo.InvariantCulture))) + "]";
 
     static string Clean(string s, int max) { s = (s ?? "").Trim(); return s.Length > max ? s[..max] : s; }
 

@@ -67,7 +67,7 @@ public sealed partial class WorkspaceStore
 {
     // Autorità interna (worker): l'agente daemon ha chiesto un segreto. Va cifrato per il computer del suo utente che ha
     // il suo runtime e una chiave (il più recente). audience: chi può rispondere (nei task chi l'ha chiesto, in chat chi l'ha menzionato).
-    public async Task<ActionCardDto> CreateSecretCardAsync(int channelId, string agent, string name, string question, int? taskId, long? threadId, string? audience)
+    public async Task<ActionCardDto> CreateSecretCardAsync(int channelId, string agent, string name, string question, int? taskId, long? threadId, string? audience, long? requestId = null)
     {
         if (!SecretRules.ValidName(name)) throw new ArgumentException(T("secret.badName", name));
         var (q, _) = CardRules.ValidateNew(question, null, CardKind.Text);
@@ -93,7 +93,7 @@ public sealed partial class WorkspaceStore
         {
             ChannelId = channelId, MessageId = message.Id, TaskId = taskId, Author = agent, Question = q, Kind = CardKind.Secret, Options = [],
             Audience = audience, CreatedAt = now, ExpiresAt = now.AddHours(CardRules.DefaultHours),
-            SecretName = name, RecipientOwner = o, Machine = machine.Name, KeyX = machine.KeyX, KeyY = machine.KeyY,
+            SecretName = name, RecipientOwner = o, Machine = machine.Name, KeyX = machine.KeyX, KeyY = machine.KeyY, RequestId = requestId,
         };
         db.ActionCards.Add(card);
         await db.SaveChangesAsync();
