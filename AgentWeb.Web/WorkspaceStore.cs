@@ -24,7 +24,8 @@ public sealed class WorkspaceBus(ILogger<WorkspaceBus> log)
 }
 
 // ParentId: risponde in quel thread. MessageId: il messaggio che l'ha attivato (la richiesta, anche senza @menzione nei messaggi diretti).
-public sealed record AgentJob(int ChannelId, string Agent, int? TaskId, int Depth, long? ParentId = null, long? MessageId = null);
+// CardAnswer: MessageId è la risposta a una card dell'agente, non una richiesta nuova; quella originale apre il thread.
+public sealed record AgentJob(int ChannelId, string Agent, int? TaskId, int Depth, long? ParentId = null, long? MessageId = null, bool CardAnswer = false);
 
 // Coda limitata come quella del realtime (WorkspaceHubBridge): se il worker resta indietro (LLM lento, daemon offline) la memoria
 // non cresce senza fine. A coda piena il job viene scartato con un warning; i task scartati restano "da fare" e

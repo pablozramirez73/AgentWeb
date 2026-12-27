@@ -32,14 +32,14 @@ public sealed class AgentVotesTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(new AgentSettings
         {
             LocalAgents = [Agent("Vendite", "vendite", AgentTools.Memory), Agent("Smemorato", "smemorato"),
-                Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory)],
+                Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory), Agent("Muto", "muto")],
         }));
         app.Services.GetRequiredService<MemoryStore>().UseEmbedder(new FakeEmbedder());
         await app.CreateUserAsync("alice@test.it");
         await app.CreateUserAsync("bob@test.it");
         alice = await app.LoginAsync("alice@test.it");
         bob = await app.LoginAsync("bob@test.it");
-        channel = await ChannelAsync("vendite", "Vendite", "Smemorato", "Capo", "Esperto");
+        channel = await ChannelAsync("vendite", "Vendite", "Smemorato", "Capo", "Esperto", "Muto");
     }
 
     public async Task DisposeAsync() { alice.Dispose(); bob.Dispose(); app.Dispose(); await llm.DisposeAsync(); }
@@ -163,9 +163,10 @@ public sealed class AgentVotesTests : IAsyncLifetime
     public async Task ADelegatesAnswer_CanBeVotedToo()
     {
         var reply = await AskAsync("Capo", Request, author: "Esperto"); // Capo consulta Esperto con ask_agent
+        Assert.Equal("dammi un parere", reply.Request); // la domanda ricevuta, non la richiesta fatta a Capo
         await ReactAsync(alice, reply, Reactions.Like);
         await WaitIndexedAsync(reply);
-        await AskAsync("Esperto", Similar); // il voto vale per lui, chiunque gli faccia la richiesta
+        await AskAsync("Esperto", "dammi un parere"); // il voto vale per lui, chiunque gli faccia la richiesta
         Assert.Contains(Liked, llm.SystemSeen["esperto"]);
     }
 
@@ -183,6 +184,39 @@ public sealed class AgentVotesTests : IAsyncLifetime
         await WaitIndexedAsync(reply);
         await AskAsync("Vendite", Similar);
         Assert.Contains(Disliked, llm.SystemSeen["vendite"]);
+    }
+
+    // Una risposta vuota diventa un segnaposto ("nessuna risposta/risultato"): non è un esempio, nemmeno se votata.
+    [Fact]
+    public async Task EmptyAnswers_AreNotRecorded()
+    {
+        await AskAsync("Vendite", Request);
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages", new NewMessageRequest("@Muto ci sei"))).EnsureSuccessStatusCode();
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks", new NewTaskRequest("lavoro muto", "", "Muto"))).EnsureSuccessStatusCode();
+        await UntilAsync(async () =>
+        {
+            await using var db = await DbAsync();
+            return await db.Messages.CountAsync(m => m.Author == "Muto") >= 2 ? "" : null;
+        }, "segnaposto pubblicati");
+        await AskAsync("Vendite", Similar); // tempo per un'eventuale registrazione di troppo
+        await using var check = await DbAsync();
+        Assert.False(await check.AgentReplies.AnyAsync(r => r.Agent == "Muto"));
+    }
+
+    // L'agente fa una domanda con una card in chat: la risposta finale è legata alla richiesta iniziale, non alla scelta sulla card.
+    [Fact]
+    public async Task AfterAQuestionCard_TheReplyIsLinkedToTheOriginalRequest()
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var request = await store.PostAsync(channel, "alice@test.it", AuthorKind.User, Request, WorkspaceStore.NoMentions);
+        var card = await store.CreateCardAsync(channel, "Vendite", "Con IVA?", CardKind.Single, ["Sì", "No"], false, CardRules.DefaultHours, null, request.Id);
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Sì"], null))).EnsureSuccessStatusCode();
+        var reply = await UntilAsync(async () =>
+        {
+            await using var db = await DbAsync();
+            return await db.AgentReplies.AsNoTracking().FirstOrDefaultAsync(r => r.Agent == "Vendite");
+        }, "risposta registrata");
+        Assert.Equal(Request, reply.Request);
     }
 
     // Il servizio di embedding è spento quando arriva il voto: il clic riesce lo stesso e il voto si recupera dopo.

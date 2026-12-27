@@ -45,11 +45,13 @@ public static class ToolApprovals
         ["agent"] = chain[0].Agent,
         ["session"] = JsonNode.Parse(chain[0].Session.GetRawText()),
         ["requests"] = JsonSerializer.SerializeToNode(chain[0].Requests.Cast<AIContent>().ToList(), AIJsonUtilities.DefaultOptions),
+        ["focus"] = chain[0].Focus,
         ["callers"] = new JsonArray(chain.Skip(1).Select(c => (JsonNode?)new JsonObject
         {
             ["agent"] = c.Agent,
             ["session"] = JsonNode.Parse(c.Session.GetRawText()),
             ["callId"] = c.CallId,
+            ["focus"] = c.Focus,
         }).ToArray()),
     }.ToJsonString();
 
@@ -60,11 +62,13 @@ public static class ToolApprovals
         var root = doc.RootElement;
         var requests = root.GetProperty("requests").Deserialize<List<AIContent>>(AIJsonUtilities.DefaultOptions) ?? [];
         var agent = root.TryGetProperty("agent", out var a) && a.GetString() is { Length: > 0 } name ? name : rootAgent;
-        List<PausedAgent> chain = [new(agent, root.GetProperty("session").Clone(), requests.OfType<ToolApprovalRequestContent>().ToList())];
+        List<PausedAgent> chain = [new(agent, root.GetProperty("session").Clone(), requests.OfType<ToolApprovalRequestContent>().ToList(), Focus: Focus(root))];
         if (root.TryGetProperty("callers", out var callers))
             chain.AddRange(callers.EnumerateArray().Select(c => new PausedAgent(c.GetProperty("agent").GetString()!, c.GetProperty("session").Clone(), [],
-                c.GetProperty("callId").GetString())));
+                c.GetProperty("callId").GetString(), Focus(c))));
         return chain;
+
+        static string? Focus(JsonElement e) => e.TryGetProperty("focus", out var f) ? f.GetString() : null; // assente nelle card di prima
     }
 
     static string Name(ToolCallContent call) => call is FunctionCallContent f ? f.Name : call.CallId;
@@ -78,7 +82,8 @@ public static class ToolApprovals
 
 // Un agente fermo su un'approvazione: la sua sessione MAF serializzata. Requests: le chiamate da approvare (solo per l'agente
 // più interno, quello che vuole lo strumento); CallId: per chi delegava, la chiamata ask_agent che aspetta la risposta del delegato.
-public sealed record PausedAgent(string Agent, JsonElement Session, IReadOnlyList<ToolApprovalRequestContent> Requests, string? CallId = null);
+// Focus: la richiesta su cui lavorava (AgentCall.Focus); alla ripresa il messaggio che riattiva l'agente è solo la risposta alla card.
+public sealed record PausedAgent(string Agent, JsonElement Session, IReadOnlyList<ToolApprovalRequestContent> Requests, string? CallId = null, string? Focus = null);
 
 // Un delegato (Depth > 0) si è fermato su un'approvazione: risale la catena delle deleghe fino all'agente di primo livello,
 // che ha il canale, il thread e la persona a cui chiederla. Ogni agente attraversato aggiunge la propria sessione.
