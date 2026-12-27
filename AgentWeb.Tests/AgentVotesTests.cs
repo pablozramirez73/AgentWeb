@@ -1,0 +1,216 @@
+using System.Net.Http.Json;
+using System.Text.Json;
+using AgentWeb.Shared.Agents;
+using AgentWeb.Shared.Workspace;
+using AgentWeb.Web;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace AgentWeb.Tests;
+
+// 👍 e 👎 sulle risposte degli agenti: diventano esempi nelle istruzioni per le richieste simili, solo in quel canale.
+public sealed class AgentVotesTests : IAsyncLifetime
+{
+    const string Request = "prepara listino prezzi cliente Rossi", Similar = "prepara listino prezzi cliente Bianchi";
+    const string Liked = "Risposta apprezzata", Disliked = "Risposta non gradita";
+
+    TestApp app = null!;
+    FakeLlm llm = null!;
+    HttpClient alice = null!, bob = null!;
+    int channel;
+
+    public async Task InitializeAsync()
+    {
+        llm = await FakeLlm.StartAsync("ecco il listino in tabella");
+        app = new TestApp();
+        LocalAgentConfig Agent(string name, string model, params string[] tools) => new()
+        {
+            Name = name, Prompt = "p", Tools = [.. tools],
+            Llm = new() { Kind = LlmKinds.OpenAI, Url = llm.Url + "/v1", ApiKey = "k", DefaultModel = model },
+        };
+        await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(new AgentSettings
+        {
+            LocalAgents = [Agent("Vendite", "vendite", AgentTools.Memory), Agent("Smemorato", "smemorato"),
+                Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory)],
+        }));
+        app.Services.GetRequiredService<MemoryStore>().UseEmbedder(new FakeEmbedder());
+        await app.CreateUserAsync("alice@test.it");
+        await app.CreateUserAsync("bob@test.it");
+        alice = await app.LoginAsync("alice@test.it");
+        bob = await app.LoginAsync("bob@test.it");
+        channel = await ChannelAsync("vendite", "Vendite", "Smemorato", "Capo", "Esperto");
+    }
+
+    public async Task DisposeAsync() { alice.Dispose(); bob.Dispose(); app.Dispose(); await llm.DisposeAsync(); }
+
+    async Task<int> ChannelAsync(string name, params string[] agents)
+    {
+        var id = (await (await alice.PostAsJsonAsync("/api/workspace/channels", new NewChannelRequest(name))).Content.ReadFromJsonAsync<ChannelDto>())!.Id;
+        foreach (var a in agents) (await alice.PostAsJsonAsync($"/api/workspace/channels/{id}/agents", new { name = a })).EnsureSuccessStatusCode();
+        return id;
+    }
+
+    static async Task<T> UntilAsync<T>(Func<Task<T?>> probe, string what) where T : class
+    {
+        for (var i = 0; i < 150; i++)
+        {
+            if (await probe() is { } found) return found;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException(what);
+    }
+
+    Task<AppDb> DbAsync() => app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync();
+
+    // Chiede qualcosa in chat e aspetta la risposta registrata di `author` (di solito chi è stato menzionato).
+    async Task<AgentReplyEntity> AskAsync(string agent, string text, int? ch = null, string? author = null)
+    {
+        var c = ch ?? channel;
+        await using var before = await DbAsync();
+        var last = await before.AgentReplies.MaxAsync(r => (long?)r.MessageId) ?? 0;
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{c}/messages", new NewMessageRequest($"@{agent} {text}"))).EnsureSuccessStatusCode();
+        return await UntilAsync(async () =>
+        {
+            await using var db = await DbAsync();
+            return await db.AgentReplies.AsNoTracking().FirstOrDefaultAsync(r => r.MessageId > last && r.Agent == (author ?? agent));
+        }, "risposta registrata");
+    }
+
+    static async Task ReactAsync(HttpClient who, AgentReplyEntity r, string emoji) =>
+        (await who.PostAsJsonAsync($"/api/workspace/channels/{r.ChannelId}/messages/{r.MessageId}/reactions", new ReactionRequest(emoji))).EnsureSuccessStatusCode();
+
+    async Task<bool> IndexedAsync(long messageId)
+    {
+        await using var db = await DbAsync();
+        return await db.Database.SqlQuery<bool>($"""SELECT "Embedding" IS NOT NULL AS "Value" FROM "AgentReplies" WHERE "MessageId" = {messageId}""").SingleAsync();
+    }
+
+    Task WaitIndexedAsync(AgentReplyEntity r) => UntilAsync(async () => await IndexedAsync(r.MessageId) ? "" : null, "voto indicizzato");
+
+    [Fact]
+    public async Task ALike_BecomesAnExampleForSimilarRequests_UntilRemoved()
+    {
+        var reply = await AskAsync("Vendite", Request);
+        Assert.Equal(($"@Vendite {Request}", "vendite", channel), (reply.Request, reply.Model, reply.ChannelId));
+        Assert.False(await IndexedAsync(reply.MessageId)); // senza voti nessun embedding
+
+        await ReactAsync(alice, reply, Reactions.Like);
+        await WaitIndexedAsync(reply);
+        await AskAsync("Vendite", Similar);
+        var seen = llm.SystemSeen["vendite"];
+        Assert.Contains(Liked, seen);
+        Assert.Contains(Request, seen);
+        Assert.Contains("ecco il listino in tabella", seen);
+        Assert.DoesNotContain(Disliked, seen);
+
+        await AskAsync("Vendite", "traduci questo paragrafo inglese"); // richiesta diversa
+        Assert.DoesNotContain(Liked, llm.SystemSeen["vendite"]);
+
+        await ReactAsync(alice, reply, Reactions.Like); // secondo clic: voto tolto
+        await AskAsync("Vendite", Similar);
+        Assert.DoesNotContain(Liked, llm.SystemSeen["vendite"]);
+    }
+
+    [Fact]
+    public async Task VotesStayInTheirChannel()
+    {
+        var reply = await AskAsync("Vendite", Request);
+        await ReactAsync(alice, reply, Reactions.Like);
+        await WaitIndexedAsync(reply);
+        await AskAsync("Vendite", Similar, await ChannelAsync("altro", "Vendite"));
+        Assert.DoesNotContain(Liked, llm.SystemSeen["vendite"]);
+    }
+
+    [Fact]
+    public async Task OnePersonOneVote_TheLastCounts_AndTiesTeachNothing()
+    {
+        var reply = await AskAsync("Vendite", Request);
+        await ReactAsync(alice, reply, Reactions.Like);
+        await ReactAsync(alice, reply, Reactions.Dislike); // ha cambiato idea senza togliere il 👍
+        await WaitIndexedAsync(reply);
+        var votes = app.Services.GetRequiredService<AgentVotes>();
+        var query = (await app.Services.GetRequiredService<MemoryStore>().TryEmbedAsync(Similar))!;
+        Assert.False(Assert.Single(await votes.SearchAsync("vendite", channel, query, 5)).Liked); // il nome non distingue le maiuscole
+
+        await AskAsync("Vendite", Similar);
+        Assert.Contains(Disliked, llm.SystemSeen["vendite"]);
+
+        await ReactAsync(bob, reply, Reactions.Like); // 1 a 1
+        Assert.Empty(await votes.SearchAsync("Vendite", channel, query, 5));
+    }
+
+    [Fact]
+    public async Task OtherEmoji_AreNotVotes()
+    {
+        var reply = await AskAsync("Vendite", Request);
+        await ReactAsync(alice, reply, "🎉");
+        Assert.Equal(0, await app.Services.GetRequiredService<AgentVotes>().IndexAsync());
+        Assert.False(await IndexedAsync(reply.MessageId));
+    }
+
+    [Fact]
+    public async Task WithoutTheMemoryPermission_NoExamples()
+    {
+        var reply = await AskAsync("Smemorato", Request);
+        await ReactAsync(alice, reply, Reactions.Like);
+        await WaitIndexedAsync(reply);
+        await AskAsync("Smemorato", Similar);
+        Assert.DoesNotContain(Liked, llm.SystemSeen["smemorato"]);
+    }
+
+    [Fact]
+    public async Task ADelegatesAnswer_CanBeVotedToo()
+    {
+        var reply = await AskAsync("Capo", Request, author: "Esperto"); // Capo consulta Esperto con ask_agent
+        await ReactAsync(alice, reply, Reactions.Like);
+        await WaitIndexedAsync(reply);
+        await AskAsync("Esperto", Similar); // il voto vale per lui, chiunque gli faccia la richiesta
+        Assert.Contains(Liked, llm.SystemSeen["esperto"]);
+    }
+
+    [Fact]
+    public async Task TaskResults_CanBeVoted()
+    {
+        (await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/tasks", new NewTaskRequest(Request, "in tabella", "Vendite"))).EnsureSuccessStatusCode();
+        var reply = await UntilAsync(async () =>
+        {
+            await using var db = await DbAsync();
+            return await db.AgentReplies.AsNoTracking().FirstOrDefaultAsync(r => r.Agent == "Vendite");
+        }, "risultato del task registrato");
+        Assert.Equal($"{Request}\nin tabella", reply.Request);
+        await ReactAsync(alice, reply, Reactions.Dislike);
+        await WaitIndexedAsync(reply);
+        await AskAsync("Vendite", Similar);
+        Assert.Contains(Disliked, llm.SystemSeen["vendite"]);
+    }
+
+    // Il servizio di embedding è spento quando arriva il voto: il clic riesce lo stesso e il voto si recupera dopo.
+    [Fact]
+    public async Task AVoteGivenWhileEmbeddingIsDown_IsRecovered()
+    {
+        var memory = app.Services.GetRequiredService<MemoryStore>();
+        var reply = await AskAsync("Vendite", Request);
+        var broken = new BrokenEmbedder();
+        memory.UseEmbedder(broken);
+        await ReactAsync(alice, reply, Reactions.Like);
+        await broken.Called.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Assert.False(await IndexedAsync(reply.MessageId));
+
+        memory.UseEmbedder(new FakeEmbedder());
+        Assert.Equal(1, await app.Services.GetRequiredService<AgentVotes>().IndexAsync());
+        Assert.True(await IndexedAsync(reply.MessageId));
+    }
+
+    sealed class BrokenEmbedder : IEmbeddingGenerator<string, Embedding<float>>
+    {
+        public TaskCompletionSource Called { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(IEnumerable<string> values, EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default)
+        {
+            Called.TrySetResult();
+            throw new HttpRequestException("embedding spento");
+        }
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
+    }
+}
