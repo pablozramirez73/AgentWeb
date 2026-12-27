@@ -83,6 +83,15 @@ Log della CLI e del daemon: JSON in `~/.config/agentweb/logs/agentweb.log` (0600
 - Serve che il canale sia tuo: gli agenti vanno aggiunti al canale, e questo lo può fare solo chi lo ha creato (`403` altrimenti, senza creare agenti).
 - I revisori hanno i gruppi *Collaborare*, *Leggere il canale*, *Memoria* e *Web*; si modificano come qualsiasi agente dalla pagina Agenti (prompt compreso).
 
+## Voti sulle risposte degli agenti
+
+👍 e 👎 su un messaggio di un agente sono un voto. Alla richiesta simile successiva, nello stesso canale, l'agente riceve nelle istruzioni fino a 2 sue risposte votate: quelle apprezzate da seguire, quelle non gradite da evitare.
+
+- Non è addestramento: i pesi del modello non cambiano. Togliere la reazione annulla il voto; una persona vale un voto e, con entrambe le emoji, conta l'ultima.
+- Serve il gruppo *Memoria* nella scheda dell'agente e il servizio di embedding (come per i ricordi).
+- Vale per risposte in chat, task e deleghe arrivate dopo l'aggiornamento: dei messaggi precedenti non si conosce la richiesta. Gli agenti A2A remoti non ricevono gli esempi.
+- I voti restano nel canale in cui sono dati e non approvano strumenti: le card di approvazione restano obbligatorie.
+
 ## A2A: agenti remoti ed esposti
 
 - **Agenti remoti** (Impostazioni → agenti A2A), da client:

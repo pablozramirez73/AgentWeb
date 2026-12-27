@@ -76,6 +76,7 @@ public sealed class FakeLlm : IAsyncDisposable
                 {
                     new { id = "call_1", type = "function", function = new { name = "ask_agent", arguments = """{"agent":"Esperto","question":"dammi un parere"}""" } },
                 });
+            if (model == "muto") return Completion(model, "", "stop", null); // risposta vuota
             // "prende": in chat prende la richiesta come task (il prompt di chat spiega il marcatore "TASK:"), nel task risponde.
             if (model == "prende")
                 return Completion(model, userText.Contains("\"TASK:\"") ? "TASK: lo faccio io" : "risultato del task", "stop", null);

@@ -117,6 +117,7 @@ builder.Services.AddSingleton<AgentSettingsStore>();
 builder.Services.AddSingleton<LlmClients>();
 builder.Services.AddSingleton<AgentIcons>();
 builder.Services.AddSingleton<MemoryStore>();   // memoria semantica (pgvector + embedding locale)
+builder.Services.AddSingleton<AgentVotes>();    // 👍/👎 sulle risposte degli agenti come esempi per le richieste simili
 builder.Services.AddSingleton<SafeFetch>();     // fetch_url sicuro per gli agenti
 builder.Services.AddSingleton(sp => { var s = sp.GetRequiredService<AgentSettingsStore>(); return new AgentFiles(s.FilesRoot, s.AllowExecute); });
 builder.Services.AddSingleton<NativeTools>();
@@ -142,6 +143,7 @@ builder.Services.AddSingleton<FlowStore>(); // flussi riutilizzabili della pagin
 builder.Services.AddSingleton<AuditTeam>(); // audit del codice: tre revisori in parallelo e un coordinatore, come workflow di un task
 builder.Services.AddSingleton<AgentRuntime>();
 builder.Services.AddHostedService<AgentWorker>();
+builder.Services.AddHostedService<AgentVoteIndexer>();
 builder.Services.AddSingleton<PushSender>();
 builder.Services.AddHostedService<PushNotifier>(); // notifiche push per menzioni, canali privati e task
 builder.Services.AddHostedService<WorkspaceHubBridge>();

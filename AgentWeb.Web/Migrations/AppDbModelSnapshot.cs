@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225012121_SavedFlows";
+    public override string LastMigrationId => "20261227210446_AgentVotes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -178,6 +178,9 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
 
+                b.Property<long?>("RequestId")
+                    .HasColumnType("bigint");
+
                 b.Property<string>("Sealed")
                     .HasMaxLength(8192)
                     .HasColumnType("character varying(8192)");
@@ -206,6 +209,34 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .HasFilter("\"Sealed\" IS NOT NULL");
 
                 b.ToTable("ActionCards");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.AgentReplyEntity", b =>
+            {
+                b.Property<long>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Model")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string>("Request")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("MessageId");
+
+                b.HasIndex("ChannelId");
+
+                b.ToTable("AgentReplies");
             });
 
         modelBuilder.Entity("AgentWeb.Web.AgentRunEntity", b =>
