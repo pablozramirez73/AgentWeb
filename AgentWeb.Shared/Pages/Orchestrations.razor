@@ -106,7 +106,7 @@
             }
             else if (tab == "start")
             {
-                channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
+                channels = (await Ws.GetChannelsAsync(includeCounts: false)).Where(c => c.With is null).ToList();
                 if (!channels.Any(c => c.Id == jobChannel)) jobChannel = channels.FirstOrDefault()?.Id ?? 0;
                 if (!channels.Any(c => c.Id == auditChannel)) auditChannel = channels.FirstOrDefault()?.Id ?? 0;
                 await LoadAgentsAsync();

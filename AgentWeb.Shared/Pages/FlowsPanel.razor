@@ -78,7 +78,7 @@ else
         {
             flows = await Ws.GetFlowsAsync();
             agents = await Ws.GetAgentsAsync();
-            channels = (await Ws.GetChannelsAsync()).Where(c => c.With is null).ToList();
+            channels = (await Ws.GetChannelsAsync(includeCounts: false)).Where(c => c.With is null).ToList();
             if (!channels.Any(c => c.Id == channel)) channel = channels.FirstOrDefault()?.Id ?? 0; // quello scelto può non esserci più
             error = null;
         }

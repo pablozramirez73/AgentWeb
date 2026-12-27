@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentWeb.Web.Migrations;
 
 [DbContext(typeof(AppDb))]
-[Migration("20261227222049_StatsAndTimeIndexes")]
-partial class _20261227222049_StatsAndTimeIndexes
+[Migration("20261227233012_StatsAndTimeIndexes")]
+partial class _20261227233012_StatsAndTimeIndexes
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -712,12 +712,35 @@ partial class _20261227222049_StatsAndTimeIndexes
                     .IsUnique()
                     .HasFilter("\"ClientId\" IS NOT NULL");
 
-                var index0 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
+                var index0 = b.HasIndex(new[] { "Author", "ChannelId", "Id" }, "IX_Messages_Author_ChannelId_Id");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "ParentId" });
+
+                var index1 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
                     .HasFilter("\"ParentId\" IS NULL");
 
-                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "Author", "Kind" });
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index1, new[] { "Author", "Kind" });
 
                 b.ToTable("Messages");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.MessageMentionEntity", b =>
+            {
+                b.Property<long>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Handle")
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.HasKey("MessageId", "Handle");
+
+                b.HasIndex("Handle", "ChannelId", "MessageId");
+
+                b.ToTable("MessageMentions");
             });
 
         modelBuilder.Entity("AgentWeb.Web.PushDeviceEntity", b =>
@@ -1126,6 +1149,17 @@ partial class _20261227222049_StatsAndTimeIndexes
                 b.HasKey("UserId", "LoginProvider", "Name");
 
                 b.ToTable("AspNetUserTokens");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.MessageMentionEntity", b =>
+            {
+                b.HasOne("AgentWeb.Web.MessageEntity", "Message")
+                    .WithMany()
+                    .HasForeignKey("MessageId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Message");
             });
 
         modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>

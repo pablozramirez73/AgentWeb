@@ -72,7 +72,8 @@ public sealed class LocalWorkspaceClient(WorkspaceStore store, WorkspaceBus bus,
     async Task<string> UserAsync() =>
         (await auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? throw new UnauthorizedAccessException(T("mcp.err.unauthenticated"));
 
-    public async Task<List<ChannelDto>> GetChannelsAsync() => await store.GetChannelsAsync(await UserAsync());
+    public async Task<List<ChannelDto>> GetChannelsAsync(bool includeCounts = true) =>
+        includeCounts ? await store.GetChannelsAsync(await UserAsync()) : await store.GetChannelMetadataAsync(await UserAsync());
     public async Task<ChannelDto> CreateChannelAsync(string name, bool isPrivate = false) => await store.CreateChannelAsync(name, await UserAsync(), isPrivate);
     public async Task<List<string>> GetMembersAsync(int channelId) => await store.GetMembersAsync(channelId, await UserAsync());
     public async Task AddMemberAsync(int channelId, string userName) => await store.AddMemberAsync(channelId, await UserAsync(), userName);

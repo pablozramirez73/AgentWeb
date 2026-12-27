@@ -518,7 +518,7 @@ public sealed class ChannelIsolationTests : BunitContext
         public Task UploadDocumentAsync(int channelId, string fileName, string text) => UploadError is { } x ? Task.FromException(new InvalidOperationException(x)) : Task.CompletedTask;
         public Task DeleteMemoryAsync(int channelId, long memoryId) => Task.CompletedTask;
         public Task DeleteDocumentAsync(int channelId, string sourceId) => Task.CompletedTask;
-        public Task<List<ChannelDto>> GetChannelsAsync() => Task.FromResult(new List<ChannelDto>(channels));
+        public Task<List<ChannelDto>> GetChannelsAsync(bool includeCounts = true) => Task.FromResult(new List<ChannelDto>(channels));
         public Task<ChannelDto> CreateChannelAsync(string name, bool isPrivate = false) => Task.FromResult(new ChannelDto(99, name, isPrivate, "alice@test.it"));
         public Task<List<string>> GetMembersAsync(int channelId) => Task.FromResult(new List<string> { "alice@test.it", "bob@test.it" });
         public Task AddMemberAsync(int channelId, string userName) => Task.CompletedTask;

@@ -141,7 +141,7 @@ public interface IWorkspaceClient
     Task UploadDocumentAsync(int channelId, string fileName, string text); // testo (.txt, .md, .csv, .json…), max 1 MB
     Task DeleteMemoryAsync(int channelId, long memoryId);
     Task DeleteDocumentAsync(int channelId, string sourceId);
-    Task<List<ChannelDto>> GetChannelsAsync();
+    Task<List<ChannelDto>> GetChannelsAsync(bool includeCounts = true);
     Task<ChannelDto> CreateChannelAsync(string name, bool isPrivate = false);
     Task<List<string>> GetMembersAsync(int channelId);
     Task AddMemberAsync(int channelId, string userName);

@@ -298,7 +298,7 @@ else
         try
         {
             me = me.Length > 0 ? me : await Ws.WhoAmIAsync();
-            channels = await Ws.GetChannelsAsync();
+            channels = await Ws.GetChannelsAsync(includeCounts: false);
             tasks = await Ws.GetAllTasksAsync();
             if (selected is { } s) selected = tasks.FirstOrDefault(t => t.Id == s.Id);
             error = null;
