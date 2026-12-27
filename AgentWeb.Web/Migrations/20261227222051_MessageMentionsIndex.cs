@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace AgentWeb.Web.Migrations;
 
 /// <inheritdoc />
-public partial class _20261226201425_MessageMentionsIndex : Migration
+public partial class _20261227222051_MessageMentionsIndex : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)

@@ -1,0 +1,121 @@
+@implements IDisposable
+@inject IWorkspaceClient Ws
+
+@foreach (var a in Live.Agents)
+{
+    @if (Live.Reply(a) is { Lost: false, Text.Length: > 0 } live)
+    {
+        @* La risposta mentre l'agente la scrive: il messaggio salvato la sostituisce a fine lavoro. *@
+        <article class="msg msg-streaming fade-in" aria-busy="true">
+            @AgentAvatar(a, "2rem")
+            <div class="msg-body">
+                <div class="msg-head">
+                    <strong>@a</strong>
+                    <span class="tag">@T("log.agentTag")</span>
+                    @if (live.ParentId is not null) { <span class="tag">@T("log.inThread")</span> }
+                    <span class="typing-dots" role="status" aria-label="@T("ch.working", a)"><i></i><i></i><i></i></span>
+                    @StopButton(a)
+                </div>
+                <MessageText Text="@live.Text" Class="msg-text" Streaming="true" />
+            </div>
+        </article>
+    }
+    else if (Live.IsWorking(a))
+    {
+        <div class="typing fade-in">@AgentAvatar(a, "1.5rem")@T("ch.working", a) <span class="typing-dots"><i></i><i></i><i></i></span>@StopButton(a)</div>
+    }
+}
+@foreach (var p in Live.People)
+{
+    <div class="typing fade-in"><span class="avatar" style="@AvatarColor.Style(p, "1.5rem")">@ChannelUiHelpers.Initials(p)</span>@T("ch.typing", p) <span class="typing-dots"><i></i><i></i><i></i></span></div>
+}
+
+@code {
+    static readonly IReadOnlyDictionary<string, string> EmptyIcons = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    [Parameter, EditorRequired] public int ChannelId { get; set; }
+    [Parameter, EditorRequired] public ChannelLive Live { get; set; } = default!;
+    [Parameter] public IReadOnlyDictionary<string, string> AgentIcons { get; set; } = EmptyIcons;
+    [Parameter] public EventCallback<string?> OnError { get; set; }
+
+    System.Threading.Timer? typingSweep;
+
+    int renderedVersion = -1;
+    int renderedChannelId = -1;
+    IReadOnlyDictionary<string, string>? renderedAgentIcons;
+
+    internal int RenderCount { get; private set; }
+
+    protected override void OnInitialized()
+    {
+        Live.SweepExpired(DateTimeOffset.UtcNow); // scaduti mentre il componente era smontato
+        Live.Changed += OnLiveChanged;
+        StartTypingSweep();
+    }
+
+    protected override bool ShouldRender()
+    {
+        if (renderedVersion == Live.Version
+            && renderedChannelId == ChannelId
+            && ReferenceEquals(renderedAgentIcons, AgentIcons))
+            return false;
+
+        renderedVersion = Live.Version;
+        renderedChannelId = ChannelId;
+        renderedAgentIcons = AgentIcons;
+        return true;
+    }
+
+    protected override void OnAfterRender(bool firstRender) => RenderCount++;
+
+    void OnLiveChanged()
+    {
+        StartTypingSweep();
+        StateHasChanged();
+    }
+
+    void StartTypingSweep()
+    {
+        if (Live.People.Count > 0)
+            typingSweep ??= new System.Threading.Timer(_ => _ = InvokeAsync(() => SweepExpiredTyping()), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(2));
+    }
+
+    internal void SweepExpiredTyping(DateTimeOffset? nowOverride = null) => Live.SweepExpired(nowOverride ?? DateTimeOffset.UtcNow);
+
+    RenderFragment StopButton(string agent) => @<button type="button" class="btn btn-outline-secondary btn-sm stop-agent" disabled="@Live.IsStopping(agent)"
+        aria-label="@T("ch.stopAgent", agent)" title="@T("ch.stopAgent", agent)" @onclick="() => StopAsync(agent)">⏹ @T("ch.stop")</button>;
+
+    async Task StopAsync(string agent)
+    {
+        if (!Live.BeginStop(agent)) return;
+        try
+        {
+            await OnError.InvokeAsync(null);
+            await Ws.StopAgentAsync(ChannelId, agent);
+        }
+        catch (Exception ex)
+        {
+            await OnError.InvokeAsync(ex.GetBaseException().Message);
+        }
+        finally
+        {
+            Live.EndStop(agent);
+        }
+    }
+
+    RenderFragment AgentAvatar(string name, string size) =>
+        @<span class="avatar avatar-agent @(AgentIcons.ContainsKey(name) ? "avatar-icon" : "")" style="--size: @size" aria-hidden="true">@if (AgentIcons.TryGetValue(name, out var src))
+        {
+            <img src="@src" alt="" />
+        }
+        else
+        {
+            <text>✦</text>
+        }</span>;
+
+    public void Dispose()
+    {
+        Live.Changed -= OnLiveChanged;
+        typingSweep?.Dispose();
+    }
+}

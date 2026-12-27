@@ -2,6 +2,9 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using AgentWeb.Shared.Agents;
 using AgentWeb.Shared.Workspace;
+using AgentWeb.Web;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AgentWeb.Tests;
 
@@ -99,6 +102,22 @@ public sealed class DelegationApprovalTests : IAsyncLifetime
         Assert.Equal(["ciao"], mcp.Calls.ToArray()); // eseguito una volta
         Assert.Contains(await MessagesAsync(), m => m.Author == "Esperto" && m.Text.Contains("nota salvata: ciao")); // la delega si vede nel canale
         Assert.DoesNotContain((await alice.GetFromJsonAsync<List<ActionCardDto>>($"/api/workspace/channels/{channel}/cards"))!, c => c.Status == CardStatus.Open);
+    }
+
+    // I voti si legano alla domanda che ognuno ha ricevuto, non alla risposta alla card ("Approva") che riattiva la catena.
+    [Fact]
+    public async Task AfterTheApproval_EachReplyIsLinkedToItsOwnRequest()
+    {
+        await SetupAsync();
+        var (_, card) = await MentionAndWaitForCardAsync();
+        await AnswerAsync(card, "Approva");
+        var replies = await WaitAsync(async () =>
+        {
+            await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync();
+            var rows = await db.AgentReplies.AsNoTracking().OrderBy(r => r.MessageId).ToListAsync();
+            return rows.Count >= 2 ? rows : null;
+        });
+        Assert.Equal([("Esperto", "dammi un parere"), ("Capo", "@Capo serve una nota")], replies.Select(r => (r.Agent, r.Request)));
     }
 
     [Fact]

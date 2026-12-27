@@ -233,6 +233,7 @@ public sealed class ActionCardEntity
     public CardKind Kind { get; set; }
     public List<string> Options { get; set; } = [];
     public bool AllowOther { get; set; }
+    public long? RequestId { get; set; } // in chat: il messaggio a cui l'agente stava rispondendo quando ha fatto la domanda
     public string? Audience { get; set; } // chi può rispondere (null = chi vede il canale)
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? ExpiresAt { get; set; }
@@ -301,6 +302,17 @@ public sealed class ReactionEntity
     public DateTimeOffset At { get; set; }
 }
 
+// La richiesta a cui risponde un messaggio di un agente (AgentVotes). Il voto non sta qui: si legge da Reactions.
+// Come per Memories, l'embedding della richiesta (vector(768)) non è mappato da EF; c'è solo se la risposta è stata votata.
+public sealed class AgentReplyEntity
+{
+    public long MessageId { get; set; }
+    public int ChannelId { get; set; }
+    public string Agent { get; set; } = "";
+    public string Request { get; set; } = "";
+    public string? Model { get; set; }
+}
+
 // Immagine allegata a un messaggio. shortcut: i byte stanno in Postgres (bytea, max 5 MB) come le foto profilo; con molti allegati
 // andrebbero su un object storage (S3/MinIO) con qui solo i metadati.
 public sealed class AttachmentEntity
@@ -337,6 +349,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
     public DbSet<ActionCardEntity> ActionCards => Set<ActionCardEntity>();
     public DbSet<AgentSessionEntity> AgentSessions => Set<AgentSessionEntity>();
     public DbSet<ReactionEntity> Reactions => Set<ReactionEntity>();
+    public DbSet<AgentReplyEntity> AgentReplies => Set<AgentReplyEntity>();
     public DbSet<AttachmentEntity> Attachments => Set<AttachmentEntity>();
     public DbSet<WorkflowCheckpointEntity> WorkflowCheckpoints => Set<WorkflowCheckpointEntity>();
     public DbSet<SavedFlowEntity> SavedFlows => Set<SavedFlowEntity>();
@@ -418,6 +431,11 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         b.Entity<ReactionEntity>().HasIndex(r => new { r.ChannelId, r.MessageId });
         b.Entity<ReactionEntity>().Property(r => r.UserName).HasMaxLength(256);
         b.Entity<ReactionEntity>().Property(r => r.Emoji).HasMaxLength(16);
+        b.Entity<AgentReplyEntity>().HasKey(r => r.MessageId);
+        b.Entity<AgentReplyEntity>().Property(r => r.MessageId).ValueGeneratedNever(); // l'id del messaggio
+        b.Entity<AgentReplyEntity>().HasIndex(r => r.ChannelId);
+        b.Entity<AgentReplyEntity>().Property(r => r.Agent).HasMaxLength(100);
+        b.Entity<AgentReplyEntity>().Property(r => r.Model).HasMaxLength(200);
         b.Entity<AttachmentEntity>().HasKey(a => a.Id);
         b.Entity<AttachmentEntity>().HasIndex(a => a.ChannelId);
         b.Entity<AttachmentEntity>().Property(a => a.Id).HasMaxLength(32);

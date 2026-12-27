@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AgentWeb.Web.Migrations;
 
 [DbContext(typeof(AppDb))]
-[Migration("20261226201425_MessageMentionsIndex")]
-partial class _20261226201425_MessageMentionsIndex
+[Migration("20261227210446_AgentVotes")]
+partial class _20261227210446_AgentVotes
 {
     /// <inheritdoc />
     protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -176,6 +176,9 @@ partial class _20261226201425_MessageMentionsIndex
                     .HasMaxLength(256)
                     .HasColumnType("character varying(256)");
 
+                b.Property<long?>("RequestId")
+                    .HasColumnType("bigint");
+
                 b.Property<string>("Sealed")
                     .HasMaxLength(8192)
                     .HasColumnType("character varying(8192)");
@@ -204,6 +207,34 @@ partial class _20261226201425_MessageMentionsIndex
                     .HasFilter("\"Sealed\" IS NOT NULL");
 
                 b.ToTable("ActionCards");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.AgentReplyEntity", b =>
+            {
+                b.Property<long>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Agent")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("character varying(100)");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.Property<string>("Model")
+                    .HasMaxLength(200)
+                    .HasColumnType("character varying(200)");
+
+                b.Property<string>("Request")
+                    .IsRequired()
+                    .HasColumnType("text");
+
+                b.HasKey("MessageId");
+
+                b.HasIndex("ChannelId");
+
+                b.ToTable("AgentReplies");
             });
 
         modelBuilder.Entity("AgentWeb.Web.AgentRunEntity", b =>
@@ -677,35 +708,12 @@ partial class _20261226201425_MessageMentionsIndex
                     .IsUnique()
                     .HasFilter("\"ClientId\" IS NOT NULL");
 
-                var index0 = b.HasIndex(new[] { "Author", "ChannelId", "Id" }, "IX_Messages_Author_ChannelId_Id");
-
-                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "ParentId" });
-
-                var index1 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
+                var index0 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
                     .HasFilter("\"ParentId\" IS NULL");
 
-                NpgsqlIndexBuilderExtensions.IncludeProperties(index1, new[] { "Author", "Kind" });
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "Author", "Kind" });
 
                 b.ToTable("Messages");
-            });
-
-        modelBuilder.Entity("AgentWeb.Web.MessageMentionEntity", b =>
-            {
-                b.Property<long>("MessageId")
-                    .HasColumnType("bigint");
-
-                b.Property<string>("Handle")
-                    .HasMaxLength(256)
-                    .HasColumnType("character varying(256)");
-
-                b.Property<int>("ChannelId")
-                    .HasColumnType("integer");
-
-                b.HasKey("MessageId", "Handle");
-
-                b.HasIndex("Handle", "ChannelId", "MessageId");
-
-                b.ToTable("MessageMentions");
             });
 
         modelBuilder.Entity("AgentWeb.Web.PushDeviceEntity", b =>
@@ -1114,17 +1122,6 @@ partial class _20261226201425_MessageMentionsIndex
                 b.HasKey("UserId", "LoginProvider", "Name");
 
                 b.ToTable("AspNetUserTokens");
-            });
-
-        modelBuilder.Entity("AgentWeb.Web.MessageMentionEntity", b =>
-            {
-                b.HasOne("AgentWeb.Web.MessageEntity", "Message")
-                    .WithMany()
-                    .HasForeignKey("MessageId")
-                    .OnDelete(DeleteBehavior.Cascade)
-                    .IsRequired();
-
-                b.Navigation("Message");
             });
 
         modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>

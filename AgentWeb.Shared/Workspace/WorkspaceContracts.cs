@@ -81,7 +81,9 @@ public sealed record CardAnswerRequest(List<string>? Selected, string? Other, st
 // Reazioni: un insieme fisso di emoji (niente testo libero da validare o da moderare). Users in ordine di reazione.
 public static class Reactions
 {
-    public static readonly IReadOnlyList<string> Allowed = ["👍", "❤️", "😂", "🎉", "😮", "😢", "👀", "✅"];
+    // Su una risposta di un agente sono un voto: diventa un esempio da seguire o da evitare (AgentVotes). Le altre non hanno effetti.
+    public const string Like = "👍", Dislike = "👎";
+    public static readonly IReadOnlyList<string> Allowed = [Like, Dislike, "❤️", "😂", "🎉", "😮", "😢", "👀", "✅"];
 }
 
 public sealed record ReactionDto(long MessageId, string Emoji, List<string> Users);

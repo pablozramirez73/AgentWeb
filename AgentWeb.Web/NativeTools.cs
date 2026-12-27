@@ -78,7 +78,7 @@ public sealed class NativeTools(WorkspaceStore ws, MemoryStore memory, SafeFetch
                     var kind = options is not { Length: > 0 } ? CardKind.Text : multiple ? CardKind.Multiple : CardKind.Single;
                     try
                     {
-                        var card = await ws.CreateCardAsync(channel, self, question, kind, options, allowOther, hours, call.TaskId, call.ThreadId);
+                        var card = await ws.CreateCardAsync(channel, self, question, kind, options, allowOther, hours, call.TaskId, call.ThreadId, requestId: call.Origin?.Id);
                         asked = true;
                         return card.TaskId is null ? T("card.tool.inChannel", card.Id) : T("card.tool.inTask", card.Audience, card.Id);
                     }

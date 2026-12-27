@@ -85,7 +85,7 @@ public sealed class MentionIndexAndFeedQueryTests : IAsyncLifetime
             TestDb.Drop(dbName);
             await using (var db = new AppDb(opts))
             {
-                await db.GetService<IMigrator>().MigrateAsync("20261225012121_SavedFlows");
+                await db.GetService<IMigrator>().MigrateAsync("20261227210446_AgentVotes");
                 var ch = new ChannelEntity { Name = "storico", CreatedAt = DateTimeOffset.UtcNow, CreatedBy = "alice@test.it" };
                 db.Channels.Add(ch);
                 await db.SaveChangesAsync();
