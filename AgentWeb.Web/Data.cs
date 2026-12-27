@@ -96,6 +96,16 @@ public sealed class MessageEntity
     public long? ParentId { get; set; }   // radice del thread (sempre un messaggio senza ParentId dello stesso canale)
 }
 
+// @menzioni estratte in scrittura dai messaggi non di sistema (handle normalizzato minuscolo):
+// evita scansioni ILIKE su Messages.Text nella lista canali e nel feed Attività.
+public sealed class MessageMentionEntity
+{
+    public long MessageId { get; set; }
+    public int ChannelId { get; set; }
+    public string Handle { get; set; } = "";
+    public MessageEntity? Message { get; set; }
+}
+
 // Fin dove un utente ha letto un canale: i non letti sono i messaggi altrui con Id maggiore. Avanza soltanto.
 // Thread letti dalla pagina Attività: vale il più avanti tra questo e il cursore del canale.
 public sealed class ThreadReadCursorEntity
@@ -321,6 +331,7 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
 {
     public DbSet<ChannelEntity> Channels => Set<ChannelEntity>();
     public DbSet<MessageEntity> Messages => Set<MessageEntity>();
+    public DbSet<MessageMentionEntity> MessageMentions => Set<MessageMentionEntity>();
     public DbSet<TaskEntity> Tasks => Set<TaskEntity>();
     public DbSet<A2ASessionEntity> A2ASessions => Set<A2ASessionEntity>();
     public DbSet<A2AExchangeEntity> A2AExchanges => Set<A2AExchangeEntity>();
@@ -372,10 +383,17 @@ public sealed class AppDb(DbContextOptions<AppDb> options) : IdentityDbContext<A
         // Feed della pagina Attività: ultimo messaggio e non letti fuori dai thread di ogni canale letti dal solo indice (index-only scan).
         b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Id }, "IX_Messages_ChannelId_Id_Roots")
             .IncludeProperties(m => new { m.Author, m.Kind }).HasFilter("\"ParentId\" IS NULL");
+        // Feed della pagina Attività: thread in cui l'utente ha scritto (radice o risposta) letti dall'indice senza scansionare Messages.
+        b.Entity<MessageEntity>().HasIndex(m => new { m.Author, m.ChannelId, m.Id }, "IX_Messages_Author_ChannelId_Id")
+            .IncludeProperties(m => m.ParentId);
         b.Entity<MessageEntity>().HasIndex(m => new { m.ChannelId, m.Author, m.ClientId }).IsUnique().HasFilter("\"ClientId\" IS NOT NULL");
         b.Entity<MessageEntity>().HasIndex(m => m.ParentId).HasFilter("\"ParentId\" IS NOT NULL");
         // Ricerca full-text dei messaggi (to_tsvector 'simple': nessuna lingua imposta, parole intere).
         b.Entity<MessageEntity>().HasIndex(m => m.Text).HasMethod("GIN").IsTsVectorExpressionIndex("simple");
+        b.Entity<MessageMentionEntity>().HasKey(m => new { m.MessageId, m.Handle });
+        b.Entity<MessageMentionEntity>().Property(m => m.Handle).HasMaxLength(256);
+        b.Entity<MessageMentionEntity>().HasIndex(m => new { m.Handle, m.ChannelId, m.MessageId });
+        b.Entity<MessageMentionEntity>().HasOne(m => m.Message).WithMany().HasForeignKey(m => m.MessageId).OnDelete(DeleteBehavior.Cascade);
         b.Entity<ReadCursorEntity>().HasKey(r => new { r.UserName, r.ChannelId });
         b.Entity<ThreadReadCursorEntity>().HasKey(r => new { r.UserName, r.RootId });
         b.Entity<DaemonDeliveryEntity>().HasIndex(d => new { d.Owner, d.Sid });

@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261227210446_AgentVotes";
+    public override string LastMigrationId => "20261227222051_MessageMentionsIndex";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -710,12 +710,35 @@ partial class AppDbModelSnapshot : ModelSnapshot
                     .IsUnique()
                     .HasFilter("\"ClientId\" IS NOT NULL");
 
-                var index0 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
+                var index0 = b.HasIndex(new[] { "Author", "ChannelId", "Id" }, "IX_Messages_Author_ChannelId_Id");
+
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "ParentId" });
+
+                var index1 = b.HasIndex(new[] { "ChannelId", "Id" }, "IX_Messages_ChannelId_Id_Roots")
                     .HasFilter("\"ParentId\" IS NULL");
 
-                NpgsqlIndexBuilderExtensions.IncludeProperties(index0, new[] { "Author", "Kind" });
+                NpgsqlIndexBuilderExtensions.IncludeProperties(index1, new[] { "Author", "Kind" });
 
                 b.ToTable("Messages");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.MessageMentionEntity", b =>
+            {
+                b.Property<long>("MessageId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("Handle")
+                    .HasMaxLength(256)
+                    .HasColumnType("character varying(256)");
+
+                b.Property<int>("ChannelId")
+                    .HasColumnType("integer");
+
+                b.HasKey("MessageId", "Handle");
+
+                b.HasIndex("Handle", "ChannelId", "MessageId");
+
+                b.ToTable("MessageMentions");
             });
 
         modelBuilder.Entity("AgentWeb.Web.PushDeviceEntity", b =>
@@ -1124,6 +1147,17 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.HasKey("UserId", "LoginProvider", "Name");
 
                 b.ToTable("AspNetUserTokens");
+            });
+
+        modelBuilder.Entity("AgentWeb.Web.MessageMentionEntity", b =>
+            {
+                b.HasOne("AgentWeb.Web.MessageEntity", "Message")
+                    .WithMany()
+                    .HasForeignKey("MessageId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Message");
             });
 
         modelBuilder.Entity("Microsoft.AspNetCore.Identity.IdentityRoleClaim<string>", b =>

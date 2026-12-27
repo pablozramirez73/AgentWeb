@@ -31,7 +31,8 @@ public static class AgentApi
             catch (UnauthorizedAccessException ex) { return Results.Text(ex.Message, statusCode: 403); }
             catch (ArgumentException ex) { return Results.Text(ex.Message, statusCode: 400); }
         });
-        ws.MapGet("/channels", (WorkspaceStore s, ClaimsPrincipal u) => s.GetChannelsAsync(User(u)));
+        ws.MapGet("/channels", (bool? counts, WorkspaceStore s, ClaimsPrincipal u) =>
+            counts == false ? s.GetChannelMetadataAsync(User(u)) : s.GetChannelsAsync(User(u)));
         ws.MapPost("/channels", (NewChannelRequest b, WorkspaceStore s, ClaimsPrincipal u) => s.CreateChannelAsync(b.Name, User(u), b.IsPrivate));
         ws.MapGet("/channels/{id:int}/members", (int id, WorkspaceStore s, ClaimsPrincipal u) => s.GetMembersAsync(id, User(u)));
         ws.MapPost("/channels/{id:int}/members", async (int id, NameBody b, WorkspaceStore s, ClaimsPrincipal u) =>

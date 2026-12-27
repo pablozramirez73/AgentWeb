@@ -60,24 +60,106 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     public async Task<List<ChannelDto>> GetChannelsAsync(string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var mention = MentionPattern(user);
-        // shortcut: conteggi calcolati da Postgres a ogni lettura della lista (subquery per canale); con molti canali/messaggi
-        // servirebbe una proiezione mantenuta (es. tabella aggiornata dall'insert o un motore di streaming).
-        return (await ChannelVisibility.Visible(db, user).OrderBy(c => c.Name).Select(c => new
+        var visible = await (
+            from c in ChannelVisibility.Visible(db, user)
+            join r in db.ReadCursors.Where(r => r.UserName == user) on c.Id equals r.ChannelId into rc
+            from r in rc.DefaultIfEmpty()
+            orderby c.Name
+            select new { c.Id, c.Name, c.IsPrivate, c.CreatedBy, c.DirectKey, LastReadId = r != null ? r.LastReadId : 0L }
+        ).AsNoTracking().ToListAsync();
+        if (visible.Count == 0) return [];
+
+        var visibleIds = visible.Select(c => c.Id).ToList();
+        var minLastRead = visible.Min(c => c.LastReadId);
+        var unreadByChannel = await (
+            from c in db.Channels.Where(c => visibleIds.Contains(c.Id))
+            join r in db.ReadCursors.Where(r => r.UserName == user) on c.Id equals r.ChannelId into rc
+            from r in rc.DefaultIfEmpty()
+            let lastRead = r != null ? r.LastReadId : 0L
+            join m in db.Messages on c.Id equals m.ChannelId
+            where m.Id > minLastRead && m.Id > lastRead && m.Author != user && m.Kind != AuthorKind.System
+            group m by c.Id into g
+            select new { ChannelId = g.Key, Count = g.Count() }
+        ).ToDictionaryAsync(x => x.ChannelId, x => x.Count);
+
+        Dictionary<int, int> mentionsByChannel;
+        if (unreadByChannel.Count == 0)
         {
-            c,
-            Last = db.ReadCursors.Where(r => r.ChannelId == c.Id && r.UserName == user).Select(r => (long?)r.LastReadId).FirstOrDefault() ?? 0,
-        }).Select(x => new
+            mentionsByChannel = [];
+        }
+        else
         {
-            Dto = new ChannelDto(x.c.Id, x.c.Name, x.c.IsPrivate, x.c.CreatedBy,
-                db.Messages.Count(m => m.ChannelId == x.c.Id && m.Id > x.Last && m.Author != user && m.Kind != AuthorKind.System),
-                db.Messages.Count(m => m.ChannelId == x.c.Id && m.Id > x.Last && m.Author != user && m.Kind != AuthorKind.System && EF.Functions.ILike(m.Text, mention, "\\")), null),
-            x.c.DirectKey,
-        }).ToListAsync()).Select(x => x.Dto with { With = DirectWith(x.DirectKey, user) }).ToList();
+            var handle = MentionHandle(user);
+            var unreadChannelIds = unreadByChannel.Keys.ToList();
+            mentionsByChannel = await (
+                from c in db.Channels.Where(c => unreadChannelIds.Contains(c.Id))
+                join r in db.ReadCursors.Where(r => r.UserName == user) on c.Id equals r.ChannelId into rc
+                from r in rc.DefaultIfEmpty()
+                let lastRead = r != null ? r.LastReadId : 0L
+                join mm in db.MessageMentions.Where(mm => mm.Handle == handle) on c.Id equals mm.ChannelId
+                join m in db.Messages on mm.MessageId equals m.Id
+                where mm.MessageId > minLastRead && mm.MessageId > lastRead && m.Author != user && m.Kind != AuthorKind.System
+                group mm by c.Id into g
+                select new { ChannelId = g.Key, Count = g.Count() }
+            ).ToDictionaryAsync(x => x.ChannelId, x => x.Count);
+        }
+
+        return visible.Select(c => new ChannelDto(
+            c.Id, c.Name, c.IsPrivate, c.CreatedBy,
+            unreadByChannel.GetValueOrDefault(c.Id),
+            mentionsByChannel.GetValueOrDefault(c.Id),
+            DirectWith(c.DirectKey, user)
+        )).ToList();
     }
 
-    // "@alice" per alice@esempio.it; % e _ dell'email non devono fare da jolly.
-    static string MentionPattern(string user) => "%@" + user.Split('@')[0].Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
+    // Metadati dei canali visibili senza conteggi di non letti o @menzioni (usata da Task, Orchestrazioni, Flussi).
+    public async Task<List<ChannelDto>> GetChannelMetadataAsync(string user)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return (await ChannelVisibility.Visible(db, user)
+            .OrderBy(c => c.Name)
+            .Select(c => new { c.Id, c.Name, c.IsPrivate, c.CreatedBy, c.DirectKey })
+            .AsNoTracking()
+            .ToListAsync())
+            .Select(c => new ChannelDto(c.Id, c.Name, c.IsPrivate, c.CreatedBy, 0, 0, DirectWith(c.DirectKey, user)))
+            .ToList();
+    }
+
+    // Risolve un canale visibile per nome (case-insensitive) con una sola query di visibilità, senza leggere Messages né ReadCursors.
+    public async Task<int?> ResolveVisibleChannelIdAsync(string user, string name)
+    {
+        var normalized = name.Trim().TrimStart('#').ToLowerInvariant();
+        if (normalized.Length == 0) return null;
+        await using var db = await dbf.CreateDbContextAsync();
+        return await ChannelVisibility.Visible(db, user)
+            .Where(c => c.Name.ToLower() == normalized)
+            .Select(c => (int?)c.Id)
+            .FirstOrDefaultAsync();
+    }
+
+    // Handle normalizzato minuscolo dalla parte locale dell'email ("alice.smith" per "Alice.Smith@esempio.it").
+    public static string MentionHandle(string user) => user.Split('@')[0].ToLowerInvariant();
+
+    // Estrae gli handle @menzionati in un messaggio (minuscoli, deduplicati, fino a 256 caratteri).
+    public static IReadOnlyList<string> ExtractMentionHandles(string text)
+    {
+        if (string.IsNullOrEmpty(text) || !text.Contains('@')) return [];
+        HashSet<string>? seen = null;
+        List<string>? result = null;
+        foreach (Match match in UserMentionRegex().Matches(text))
+        {
+            var raw = match.Groups[1].Value;
+            if (raw.Length is 0 or > 256) continue;
+            var handle = raw.ToLowerInvariant();
+            seen ??= new(StringComparer.Ordinal);
+            if (seen.Add(handle))
+            {
+                result ??= [];
+                result.Add(handle);
+            }
+        }
+        return (IReadOnlyList<string>?)result ?? [];
+    }
 
     // Il cursore avanza soltanto (GREATEST): un client in ritardo non fa ricomparire messaggi già letti.
     public async Task MarkReadAsync(int channelId, string user, long lastId)
@@ -126,43 +208,145 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     }
 
     // Inbox della pagina Attività: i canali visibili con l'ultimo messaggio fuori dai thread, più i thread che riguardano
-    // l'utente (radice o risposta sua, oppure una sua @menzione). Tutto passa da ChannelVisibility.
-    // shortcut: calcolato a ogni lettura (subquery per canale/thread, al massimo 40 thread); con molti dati servirebbe una proiezione mantenuta.
+    // l'utente (radice o risposta sua, oppure una sua @menzione indicizzata in MessageMentions). Tutto passa da ChannelVisibility.
     public async Task<List<FeedItemDto>> GetFeedAsync(string user)
     {
         await using var db = await dbf.CreateDbContextAsync();
-        var mention = MentionPattern(user);
-        var visible = ChannelVisibility.Visible(db, user);
-        var channels = await visible.Select(c => new
-        {
-            c.Id, c.Name, c.IsPrivate, c.DirectKey,
-            Last = db.Messages.Where(m => m.ChannelId == c.Id && m.ParentId == null).OrderByDescending(m => m.Id).FirstOrDefault(),
-            Unread = db.Messages.Count(m => m.ChannelId == c.Id && m.ParentId == null && m.Author != user && m.Kind != AuthorKind.System
-                && m.Id > (db.ReadCursors.Where(r => r.ChannelId == c.Id && r.UserName == user).Select(r => (long?)r.LastReadId).FirstOrDefault() ?? 0)),
-        }).Where(x => x.Last != null).ToListAsync();
+        var visibleChannels = await (
+            from c in ChannelVisibility.Visible(db, user)
+            join r in db.ReadCursors.Where(r => r.UserName == user) on c.Id equals r.ChannelId into rc
+            from r in rc.DefaultIfEmpty()
+            select new { c.Id, c.Name, c.IsPrivate, c.DirectKey, LastReadId = r != null ? r.LastReadId : 0L }
+        ).AsNoTracking().ToListAsync();
+        if (visibleChannels.Count == 0) return [];
 
-        var threads = await db.Messages
-            .Where(r => r.ParentId == null && visible.Any(c => c.Id == r.ChannelId) && db.Messages.Any(x => x.ParentId == r.Id)
-                && (r.Author == user || EF.Functions.ILike(r.Text, mention, "\\")
-                    || db.Messages.Any(x => x.ParentId == r.Id && (x.Author == user || EF.Functions.ILike(x.Text, mention, "\\")))))
-            .Select(r => new
+        var visibleIds = visibleChannels.Select(c => c.Id).ToList();
+        var visibleById = visibleChannels.ToDictionary(c => c.Id);
+
+        // Riepilogo per canale: ultimo Id radice (1 voce di indice per canale) + conteggio non letti limitato da minLastRead su IX_Messages_ChannelId_Id_Roots.
+        var lastRootByChannel = await db.Channels
+            .Where(c => visibleIds.Contains(c.Id))
+            .Select(c => new
             {
-                Root = r,
-                Last = db.Messages.Where(x => x.ParentId == r.Id).OrderByDescending(x => x.Id).First(),
-                Replies = db.Messages.Count(x => x.ParentId == r.Id),
-                Read = Math.Max(
-                    db.ReadCursors.Where(c => c.ChannelId == r.ChannelId && c.UserName == user).Select(c => (long?)c.LastReadId).FirstOrDefault() ?? 0,
-                    db.ThreadReadCursors.Where(c => c.RootId == r.Id && c.UserName == user).Select(c => (long?)c.LastReadId).FirstOrDefault() ?? 0),
+                ChannelId = c.Id,
+                LastId = db.Messages
+                    .Where(m => m.ChannelId == c.Id && m.ParentId == null)
+                    .OrderByDescending(m => m.Id)
+                    .Select(m => (long?)m.Id)
+                    .FirstOrDefault(),
             })
-            .OrderByDescending(x => x.Last.Id).Take(40)
-            .Select(x => new { x.Root, x.Last, x.Replies, Unread = db.Messages.Count(m => m.ParentId == x.Root.Id && m.Author != user && m.Id > x.Read) })
+            .Where(x => x.LastId != null)
+            .ToDictionaryAsync(x => x.ChannelId, x => x.LastId!.Value);
+
+        var minLastRead = visibleChannels.Min(c => c.LastReadId);
+        var unreadRootByChannel = lastRootByChannel.Count == 0
+            ? new Dictionary<int, int>()
+            : await (
+                from c in db.Channels.Where(c => visibleIds.Contains(c.Id))
+                join r in db.ReadCursors.Where(r => r.UserName == user) on c.Id equals r.ChannelId into rc
+                from r in rc.DefaultIfEmpty()
+                let lastRead = r != null ? r.LastReadId : 0L
+                join m in db.Messages.Where(m => m.ParentId == null) on c.Id equals m.ChannelId
+                where m.Id > minLastRead && m.Id > lastRead && m.Author != user && m.Kind != AuthorKind.System
+                group m by c.Id into g
+                select new { ChannelId = g.Key, Count = g.Count() }
+            ).ToDictionaryAsync(x => x.ChannelId, x => x.Count);
+
+        // Thread rilevanti (max 40 più recenti): radici in cui l'utente ha scritto o è stato @menzionato (in radice o risposta).
+        var handle = MentionHandle(user);
+        var authoredRootIds = db.Messages
+            .Where(m => m.Author == user && visibleIds.Contains(m.ChannelId))
+            .Select(m => m.ParentId ?? m.Id);
+        var mentionedRootIds = db.MessageMentions
+            .Where(mm => mm.Handle == handle && visibleIds.Contains(mm.ChannelId))
+            .Join(db.Messages, mm => mm.MessageId, m => m.Id, (mm, m) => m.ParentId ?? m.Id);
+        var relevantRootIds = authoredRootIds.Union(mentionedRootIds);
+
+        var topThreads = await db.Messages
+            .Where(m => m.ParentId != null && relevantRootIds.Contains(m.ParentId.Value))
+            .GroupBy(m => m.ParentId!.Value)
+            .Select(g => new
+            {
+                RootId = g.Key,
+                LastReplyId = g.Max(x => x.Id),
+                Replies = g.Count(),
+            })
+            .OrderByDescending(x => x.LastReplyId)
+            .Take(40)
             .ToListAsync();
 
-        var byId = channels.ToDictionary(c => c.Id);
-        return channels.Select(c => new FeedItemDto(c.Id, c.Name, c.IsPrivate, null, ToDto(c.Last!), 0, c.Unread, DirectWith(c.DirectKey, user)))
-            .Concat(threads.Select(t => new FeedItemDto(t.Root.ChannelId, byId.TryGetValue(t.Root.ChannelId, out var c) ? c.Name : "", byId.TryGetValue(t.Root.ChannelId, out var p) && p.IsPrivate,
-                ToDto(t.Root), ToDto(t.Last), t.Replies, t.Unread, byId.TryGetValue(t.Root.ChannelId, out var d) ? DirectWith(d.DirectKey, user) : null)))
-            .OrderByDescending(f => f.Last.Id).ToList();
+        var messageIds = lastRootByChannel.Values
+            .Concat(topThreads.Select(t => t.RootId))
+            .Concat(topThreads.Select(t => t.LastReplyId))
+            .Distinct()
+            .ToList();
+        var messagesById = messageIds.Count == 0
+            ? new Dictionary<long, MessageEntity>()
+            : await db.Messages.AsNoTracking().Where(m => messageIds.Contains(m.Id)).ToDictionaryAsync(m => m.Id);
+
+        Dictionary<long, int> threadUnread;
+        if (topThreads.Count == 0)
+        {
+            threadUnread = [];
+        }
+        else
+        {
+            var topRootIds = topThreads.Select(t => t.RootId).ToList();
+            var threadCursors = await db.ThreadReadCursors
+                .AsNoTracking()
+                .Where(tc => tc.UserName == user && topRootIds.Contains(tc.RootId))
+                .ToDictionaryAsync(tc => tc.RootId, tc => tc.LastReadId);
+
+            var unreadCandidateRootIds = new List<long>();
+            foreach (var t in topThreads)
+            {
+                if (!messagesById.TryGetValue(t.RootId, out var root)) continue;
+                var channelRead = visibleById.TryGetValue(root.ChannelId, out var ch) ? ch.LastReadId : 0L;
+                var threadRead = threadCursors.GetValueOrDefault(t.RootId);
+                if (t.LastReplyId > Math.Max(channelRead, threadRead))
+                    unreadCandidateRootIds.Add(t.RootId);
+            }
+
+            threadUnread = unreadCandidateRootIds.Count == 0
+                ? []
+                : await (
+                    from m in db.Messages
+                    where m.ParentId != null && unreadCandidateRootIds.Contains(m.ParentId.Value) && m.Author != user
+                    join r in db.Messages on m.ParentId!.Value equals r.Id
+                    join cc in db.ReadCursors.Where(x => x.UserName == user) on r.ChannelId equals cc.ChannelId into ccj
+                    from cc in ccj.DefaultIfEmpty()
+                    join tc in db.ThreadReadCursors.Where(x => x.UserName == user) on m.ParentId!.Value equals tc.RootId into tcj
+                    from tc in tcj.DefaultIfEmpty()
+                    let readId = (cc != null ? cc.LastReadId : 0L) > (tc != null ? tc.LastReadId : 0L)
+                        ? (cc != null ? cc.LastReadId : 0L)
+                        : (tc != null ? tc.LastReadId : 0L)
+                    where m.Id > readId
+                    group m by m.ParentId!.Value into g
+                    select new { RootId = g.Key, Count = g.Count() }
+                ).ToDictionaryAsync(x => x.RootId, x => x.Count);
+        }
+
+        var items = new List<FeedItemDto>(lastRootByChannel.Count + topThreads.Count);
+        foreach (var (channelId, lastId) in lastRootByChannel)
+        {
+            if (!visibleById.TryGetValue(channelId, out var ch) || !messagesById.TryGetValue(lastId, out var last)) continue;
+            items.Add(new FeedItemDto(ch.Id, ch.Name, ch.IsPrivate, null, ToDto(last), 0, unreadRootByChannel.GetValueOrDefault(channelId), DirectWith(ch.DirectKey, user)));
+        }
+        foreach (var t in topThreads)
+        {
+            if (!messagesById.TryGetValue(t.RootId, out var root) || !messagesById.TryGetValue(t.LastReplyId, out var last)) continue;
+            var ch = visibleById.GetValueOrDefault(root.ChannelId);
+            items.Add(new FeedItemDto(
+                root.ChannelId,
+                ch?.Name ?? "",
+                ch?.IsPrivate ?? false,
+                ToDto(root),
+                ToDto(last),
+                t.Replies,
+                threadUnread.GetValueOrDefault(t.RootId),
+                ch is not null ? DirectWith(ch.DirectKey, user) : null));
+        }
+        return items.OrderByDescending(f => f.Last.Id).ToList();
     }
 
     // Ricerca full-text su tutti i canali visibili (stessa regola di ChannelVisibility), i più recenti per primi.
@@ -478,6 +662,11 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
                 return ToDto(dup);
             var m = new MessageEntity { ChannelId = channelId, Author = author, Kind = kind, Text = text.Trim(), At = DateTimeOffset.UtcNow, ClientId = clientId, ParentId = parentId };
             db.Messages.Add(m);
+            if (kind != AuthorKind.System)
+            {
+                foreach (var handle in ExtractMentionHandles(m.Text))
+                    db.MessageMentions.Add(new MessageMentionEntity { Message = m, ChannelId = channelId, Handle = handle });
+            }
             await db.SaveChangesAsync();
             dto = ToDto(m);
             await channelCache.AppendAsync(dto); // prima dell'evento: chi ricarica dopo averlo ricevuto lo trova già
@@ -1000,6 +1189,10 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
 
     [GeneratedRegex(@"@([\p{L}\p{N}_-]+)")]
     private static partial Regex MentionRegex();
+
+    // Estrae gli handle utente (supporta lettere, cifre, punti interni, underscore e trattini; ignora indirizzi email e punti finali).
+    [GeneratedRegex(@"(?:^|[^\p{L}\p{N}_.-])@([\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*)")]
+    private static partial Regex UserMentionRegex();
 
     [GeneratedRegex(@"[\p{L}\p{N}]+")]
     private static partial Regex TsWordRegex();

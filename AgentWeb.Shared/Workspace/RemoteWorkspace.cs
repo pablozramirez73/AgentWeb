@@ -411,7 +411,8 @@ public sealed class RemoteWorkspaceClient(HttpClient http, Func<Task<string?>>? 
         await RemoteAgentSettingsService.EnsureOkAsync(r, default);
     }
 
-    public Task<List<ChannelDto>> GetChannelsAsync() => GetAsync<List<ChannelDto>>("api/workspace/channels");
+    public Task<List<ChannelDto>> GetChannelsAsync(bool includeCounts = true) =>
+        GetAsync<List<ChannelDto>>(includeCounts ? "api/workspace/channels" : "api/workspace/channels?counts=false");
     public Task<ChannelDto> CreateChannelAsync(string name, bool isPrivate = false) =>
         PostAsync<ChannelDto>("api/workspace/channels", new NewChannelRequest(name, isPrivate));
     public Task<List<string>> GetMembersAsync(int channelId) => GetAsync<List<string>>($"api/workspace/channels/{channelId}/members");
