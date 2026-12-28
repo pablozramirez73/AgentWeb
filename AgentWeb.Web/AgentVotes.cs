@@ -33,24 +33,52 @@ public sealed class AgentVotes(IDbContextFactory<AppDb> dbf, MemoryStore memory,
         catch (Exception ex) { log.LogWarning(ex, "Richiesta della risposta {Message} non salvata: i voti su quel messaggio non avranno effetto", reply.Id); }
     }
 
-    // Calcola l'embedding delle richieste votate che non ce l'hanno ancora (un gruppo per volta). Restituisce quante ne ha completate.
+    // Calcola l'embedding delle richieste votate che non ce l'hanno ancora, a gruppi. Restituisce quante ne ha completate.
     // Solo le votate: la maggior parte delle risposte non riceve reazioni e non costa nulla.
+    // Si avanza per MessageId: una richiesta che il modello rifiuta resta indietro (si ritenta al giro dopo) senza fermare le altre.
     public async Task<int> IndexAsync(CancellationToken ct = default)
     {
         await using var db = await dbf.CreateDbContextAsync(ct);
-        var pending = await db.Database.SqlQuery<PendingReply>($"""
-            SELECT a."MessageId", a."Request" FROM "AgentReplies" a
-            WHERE a."Embedding" IS NULL
-              AND EXISTS (SELECT 1 FROM "Reactions" r WHERE r."MessageId" = a."MessageId" AND r."Emoji" IN ({Reactions.Like}, {Reactions.Dislike}))
-            ORDER BY a."MessageId" LIMIT {Batch}
-            """).ToListAsync(ct);
-        if (pending.Count == 0) return 0;
-        var vectors = await memory.EmbedAsync([.. pending.Select(p => p.Request)], ct);
-        return await db.Database.ExecuteSqlRawAsync("""
-            UPDATE "AgentReplies" a SET "Embedding" = CAST(v.e AS vector)
-            FROM unnest(@ids, @vecs) AS v(id, e) WHERE a."MessageId" = v.id
-            """, [new NpgsqlParameter("ids", pending.Select(p => p.MessageId).ToArray()),
-                  new NpgsqlParameter("vecs", vectors.Select(MemoryStore.Literal).ToArray())], ct);
+        var (done, after) = (0, 0L);
+        while (true)
+        {
+            var pending = await db.Database.SqlQuery<PendingReply>($"""
+                SELECT a."MessageId", a."Request" FROM "AgentReplies" a
+                WHERE a."Embedding" IS NULL AND a."MessageId" > {after}
+                  AND EXISTS (SELECT 1 FROM "Reactions" r WHERE r."MessageId" = a."MessageId" AND r."Emoji" IN ({Reactions.Like}, {Reactions.Dislike}))
+                ORDER BY a."MessageId" LIMIT {Batch}
+                """).ToListAsync(ct);
+            if (pending.Count == 0) return done;
+            after = pending[^1].MessageId;
+            var ready = await EmbedAsync(pending, ct);
+            if (ready.Count == 0) continue;
+            done += await db.Database.ExecuteSqlRawAsync("""
+                UPDATE "AgentReplies" a SET "Embedding" = CAST(v.e AS vector)
+                FROM unnest(@ids, @vecs) AS v(id, e) WHERE a."MessageId" = v.id
+                """, [new NpgsqlParameter("ids", ready.Select(r => r.MessageId).ToArray()),
+                      new NpgsqlParameter("vecs", ready.Select(r => MemoryStore.Literal(r.Vector)).ToArray())], ct);
+        }
+    }
+
+    // Il gruppo in una chiamata sola; se fallisce ma il servizio risponde, una richiesta alla volta saltando quelle rifiutate.
+    // Se il servizio è spento l'errore esce subito: niente tentativi (e timeout) per ogni riga.
+    async Task<List<(long MessageId, float[] Vector)>> EmbedAsync(List<PendingReply> pending, CancellationToken ct)
+    {
+        try
+        {
+            var vectors = await memory.EmbedAsync([.. pending.Select(p => p.Request)], ct);
+            return [.. pending.Select((p, i) => (p.MessageId, vectors[i]))];
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogDebug(ex, "Gruppo di {Count} richieste votate non indicizzato: si prova una alla volta", pending.Count); }
+
+        await memory.EmbedAsync(["ok"], ct); // il servizio risponde?
+        List<(long, float[])> ready = [];
+        foreach (var p in pending)
+        {
+            try { ready.Add((p.MessageId, (await memory.EmbedAsync([p.Request], ct))[0])); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogWarning(ex, "Richiesta della risposta {Message} non indicizzabile: il voto per ora non ha effetto", p.MessageId); }
+        }
+        return ready;
     }
 
     // Le risposte votate di questo agente in questo canale (mai in altri: un canale privato resta privato), dalla richiesta più vicina.
@@ -93,7 +121,7 @@ public sealed class AgentVoteIndexer(WorkspaceBus bus, AgentVotes votes, ILogger
         {
             while (true)
             {
-                try { while (await votes.IndexAsync(ct) > 0) { } }
+                try { await votes.IndexAsync(ct); }
                 catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogWarning(ex, "Voti sulle risposte degli agenti non indicizzati: nuovo tentativo più tardi"); }
                 await wake.WaitAsync(Retry, ct);
                 while (wake.Wait(0, CancellationToken.None)) { } // più voti insieme: un giro solo
