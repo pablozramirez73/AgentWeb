@@ -325,7 +325,8 @@ public sealed class MentionIndexAndFeedQueryTests : IAsyncLifetime
             sp.GetRequiredService<MemoryStore>(),
             sp.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
             sp.GetRequiredService<AgentIcons>(),
-            sp.GetRequiredService<ChannelCache>());
+            sp.GetRequiredService<ChannelCache>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceStore>>());
     }
 
     static async Task<List<string>> ExplainAsync(NpgsqlConnection conn, string sql, IReadOnlyList<(string Name, object? Value)> parameters)

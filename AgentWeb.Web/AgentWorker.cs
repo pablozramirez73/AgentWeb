@@ -537,7 +537,8 @@ public sealed class AgentWorker(AgentQueue queue, WorkspaceStore ws, AgentRuntim
         if (reply.TrimStart().StartsWith(TakeMarker, StringComparison.OrdinalIgnoreCase))
         {
             var plan = reply.TrimStart()[TakeMarker.Length..].Trim();
-            if (request is not null && await ws.TakeAsTaskAsync(job.ChannelId, job.Agent, request.Id, plan) is not null) return;
+            // Dopo una card il task è della richiesta originale: la risposta alla card sta nel thread di un messaggio dell'agente.
+            if ((origin ?? request) is { } source && await ws.TakeAsTaskAsync(job.ChannelId, job.Agent, source.Id, plan) is not null) return;
             reply = plan; // task non creabile (es. la richiesta ne ha già uno): resta il piano, mai il marcatore grezzo
         }
         var posted = await ws.PostAsync(job.ChannelId, job.Agent, AuthorKind.Agent, reply.Length > 0 ? reply : T("agent.noAnswer"), job.Depth, parentId: job.ParentId);

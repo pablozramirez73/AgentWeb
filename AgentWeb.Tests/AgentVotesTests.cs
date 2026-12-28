@@ -32,7 +32,7 @@ public sealed class AgentVotesTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(new AgentSettings
         {
             LocalAgents = [Agent("Vendite", "vendite", AgentTools.Memory), Agent("Smemorato", "smemorato"),
-                Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory), Agent("Muto", "muto"),
+                Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory), Agent("Muto", "muto"), Agent("Prende", "prende", AgentTools.Collaborate),
                 Agent("Curioso", """tool:ask_question:{"question":"Con IVA?","options":["Sì","No"]}""", AgentTools.Ask, AgentTools.Memory)],
         }));
         app.Services.GetRequiredService<MemoryStore>().UseEmbedder(new FakeEmbedder());
@@ -40,7 +40,7 @@ public sealed class AgentVotesTests : IAsyncLifetime
         await app.CreateUserAsync("bob@test.it");
         alice = await app.LoginAsync("alice@test.it");
         bob = await app.LoginAsync("bob@test.it");
-        channel = await ChannelAsync("vendite", "Vendite", "Smemorato", "Capo", "Esperto", "Muto", "Curioso");
+        channel = await ChannelAsync("vendite", "Vendite", "Smemorato", "Capo", "Esperto", "Muto", "Curioso", "Prende");
     }
 
     public async Task DisposeAsync() { alice.Dispose(); bob.Dispose(); app.Dispose(); await llm.DisposeAsync(); }
@@ -253,6 +253,76 @@ public sealed class AgentVotesTests : IAsyncLifetime
         memory.UseEmbedder(new FakeEmbedder());
         Assert.Equal(1, await app.Services.GetRequiredService<AgentVotes>().IndexAsync());
         Assert.True(await IndexedAsync(reply.MessageId));
+    }
+
+    // Dopo una card l'agente prende il lavoro come task: è della persona e della sua richiesta, non della domanda sulla card.
+    [Fact]
+    public async Task ATaskTakenAfterACard_IsForTheOriginalRequest()
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var request = await store.PostAsync(channel, "alice@test.it", AuthorKind.User, $"@Prende {Request}", WorkspaceStore.NoMentions);
+        var card = await store.CreateCardAsync(channel, "Prende", "Quale valuta?", CardKind.Single, ["Euro", "Dollari"], false, 24, null, null, requestId: request.Id);
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Euro"], null))).EnsureSuccessStatusCode();
+        var task = await UntilAsync(async () =>
+        {
+            await using var db = await DbAsync();
+            return await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.ChannelId == channel);
+        }, "task creato");
+        Assert.Equal(("alice@test.it", request.Text, (long?)request.Id), (task.CreatedBy, task.Description, task.MessageId));
+
+        // La scelta fatta sulla card arriva al piano e alla composizione, non solo a chi trova il messaggio nel canale.
+        var seen = await UntilAsync(() => Task.FromResult(
+            llm.PromptsSeen["prende"].Where(p => p.Contains("→ Euro (da alice@test.it)")).ToList() is { Count: >= 2 } found ? found : null), "scelta nel piano e nel task");
+        Assert.All(seen, p => Assert.Contains("Quale valuta?", p));
+    }
+
+    // Il task lo crea una persona dal messaggio: riceve anche lui la scelta già fatta. Se il collegamento non riesce il task parte lo stesso.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATaskCreatedByAPersonAfterACard_GetsTheChoice(bool linkFails)
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var request = await store.PostAsync(channel, "alice@test.it", AuthorKind.User, $"@Vendite {Request}", WorkspaceStore.NoMentions);
+        var card = await store.CreateCardAsync(channel, "Vendite", "Quale valuta?", CardKind.Single, ["Euro", "Dollari"], false, 24, null, null, requestId: request.Id);
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Euro"], null))).EnsureSuccessStatusCode();
+        await using var db = await DbAsync();
+        if (linkFails)
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION no_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'collegamento rifiutato'; END $$;
+                CREATE TRIGGER no_link BEFORE UPDATE OF "TaskId" ON "ActionCards" FOR EACH ROW EXECUTE FUNCTION no_link();
+                """);
+        var response = await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages/{request.Id}/task", new { });
+        response.EnsureSuccessStatusCode();
+        var task = (await response.Content.ReadFromJsonAsync<TaskDto>())!;
+        await UntilAsync(async () => await db.Tasks.AnyAsync(t => t.Id == task.Id && t.Status == WorkStatus.Done) ? "" : null, "task concluso");
+        Assert.Equal(linkFails ? null : task.Id, await db.ActionCards.Where(c => c.Id == card.Id).Select(c => c.TaskId).SingleAsync());
+        Assert.Equal(!linkFails, llm.PromptsSeen["vendite"].Any(p => p.Contains("→ Euro (da alice@test.it)")));
+    }
+
+    // Una richiesta che il modello di embedding rifiuta sempre non ferma i voti sulle altre, prima o dopo di lei.
+    [Fact]
+    public async Task ARequestThatCannotBeEmbedded_DoesNotBlockTheOthers()
+    {
+        var before = await AskAsync("Vendite", Request);
+        var bad = await AskAsync("Vendite", "veleno");
+        var after = await AskAsync("Vendite", Similar);
+        app.Services.GetRequiredService<MemoryStore>().UseEmbedder(new PickyEmbedder());
+        foreach (var r in new[] { bad, before, after }) await ReactAsync(alice, r, Reactions.Like);
+        await WaitIndexedAsync(before);
+        await WaitIndexedAsync(after);
+        Assert.False(await IndexedAsync(bad.MessageId));
+        Assert.Equal(0, await app.Services.GetRequiredService<AgentVotes>().IndexAsync()); // resta solo quella: il giro finisce
+    }
+
+    // Rifiuta l'intera chiamata se contiene "veleno", come un servizio che risponde 500 per un testo.
+    sealed class PickyEmbedder : IEmbeddingGenerator<string, Embedding<float>>
+    {
+        readonly FakeEmbedder inner = new();
+        public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(IEnumerable<string> values, EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default) =>
+            values.Any(v => v.Contains("veleno")) ? throw new HttpRequestException("testo rifiutato") : inner.GenerateAsync(values, options, cancellationToken);
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+        public void Dispose() { }
     }
 
     sealed class BrokenEmbedder : IEmbeddingGenerator<string, Embedding<float>>

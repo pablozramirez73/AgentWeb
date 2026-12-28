@@ -19,6 +19,7 @@ public sealed class MemoryStore(IDbContextFactory<AppDb> dbf, IConfiguration con
 {
     public const int Dimensions = 768;
     const int EmbedBatch = 64;
+    const int MaxEmbedChars = 6000; // circa la finestra di embeddinggemma (2048 token); vale per testi salvati e domande, così restano confrontabili
     const int ChunkChars = 900, ChunkOverlap = 150, MaxDocumentChars = 1_000_000;
 
     IEmbeddingGenerator<string, Embedding<float>>? embedder;
@@ -196,7 +197,7 @@ public sealed class MemoryStore(IDbContextFactory<AppDb> dbf, IConfiguration con
 
     internal async Task<float[][]> EmbedAsync(IList<string> texts, CancellationToken ct)
     {
-        var result = await Embedder.GenerateAsync(texts, cancellationToken: ct);
+        var result = await Embedder.GenerateAsync(texts.Select(t => t.Length > MaxEmbedChars ? t[..MaxEmbedChars] : t), cancellationToken: ct);
         var vectors = result.Select(e => e.Vector.ToArray()).ToArray();
         if (vectors.Any(v => v.Length != Dimensions))
             throw new InvalidOperationException(T("memory.dimensions", vectors[0].Length, Dimensions));
