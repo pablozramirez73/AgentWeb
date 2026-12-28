@@ -1,0 +1,128 @@
+@using System.Runtime.CompilerServices
+@using System.Text
+
+@{
+    var context = BuildContext();
+}
+
+<div class="@WrapperClass">
+    @if (LabelContent is not null || !string.IsNullOrWhiteSpace(Label))
+    {
+        <label class="@EffectiveLabelClass" for="@context.InputId">
+            @if (LabelContent is not null)
+            {
+                @LabelContent
+            }
+            else
+            {
+                @Label
+            }
+            @if (Required)
+            {
+                <span class="form-required" aria-hidden="true">*</span>
+            }
+        </label>
+    }
+    @ChildContent?.Invoke(context)
+    @if (HasHelp)
+    {
+        <div class="form-text" id="@context.HelpId">
+            @if (HelpContent is not null)
+            {
+                @HelpContent
+            }
+            else
+            {
+                @HelpText
+            }
+        </div>
+    }
+    @if (HasError)
+    {
+        <div class="form-error" id="@context.ErrorId" role="alert">@Error</div>
+    }
+</div>
+
+@code {
+    static long _nextInstanceId;
+    static readonly ConditionalWeakTable<object, string> _objectIds = new();
+
+    readonly string _fallbackId = Interlocked.Increment(ref _nextInstanceId).ToString();
+
+    [Parameter] public string Id { get; set; } = "";
+    [Parameter] public object? InstanceKey { get; set; }
+    [Parameter] public string? Label { get; set; }
+    [Parameter] public RenderFragment? LabelContent { get; set; }
+    [Parameter] public string? LabelClass { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public string? HelpText { get; set; }
+    [Parameter] public RenderFragment? HelpContent { get; set; }
+    [Parameter] public string? Error { get; set; }
+    [Parameter] public bool Invalid { get; set; }
+    [Parameter] public string? ExtraDescribedBy { get; set; }
+    [Parameter] public bool Required { get; set; }
+    [Parameter] public RenderFragment<FormFieldContext>? ChildContent { get; set; }
+
+    bool HasHelp => !string.IsNullOrWhiteSpace(HelpText) || HelpContent is not null;
+    bool HasError => !string.IsNullOrWhiteSpace(Error);
+    string EffectiveLabelClass => string.IsNullOrWhiteSpace(LabelClass) ? "form-label" : LabelClass;
+    string WrapperClass => string.IsNullOrWhiteSpace(Class) ? "form-field" : $"form-field {Class}";
+
+    FormFieldContext BuildContext()
+    {
+        var inputId = BuildInputId();
+        var helpId = HasHelp ? $"{inputId}-help" : null;
+        var errorId = HasError ? $"{inputId}-error" : null;
+        var describedBy = JoinIds(helpId, errorId, ExtraDescribedBy);
+        var isInvalid = Invalid || HasError;
+        return new FormFieldContext(inputId, helpId, errorId, describedBy, isInvalid, Required);
+    }
+
+    string BuildInputId()
+    {
+        var prefix = SanitizeId(Id);
+        if (string.IsNullOrEmpty(prefix)) prefix = $"field-{_fallbackId}";
+        if (InstanceKey is null) return prefix;
+
+        var keyToken = InstanceKey switch
+        {
+            string s => SanitizeId(s),
+            ValueType v => SanitizeId(v.ToString()),
+            object o => InstanceId(o),
+        };
+        return string.IsNullOrEmpty(keyToken) ? prefix : $"{prefix}-{keyToken}";
+    }
+
+    /// <summary>
+    /// Returns a stable, collision-free positive integer token for an object instance.
+    /// </summary>
+    public static string InstanceId(object instance) =>
+        _objectIds.GetValue(instance, static _ => Interlocked.Increment(ref _nextInstanceId).ToString());
+
+    static string? JoinIds(params string?[] ids)
+    {
+        var parts = ids.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()).ToList();
+        return parts.Count == 0 ? null : string.Join(' ', parts);
+    }
+
+    static string SanitizeId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var sb = new StringBuilder(value.Length);
+        var prevDash = false;
+        foreach (var ch in value.Trim())
+        {
+            if (char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_')
+            {
+                sb.Append(char.ToLowerInvariant(ch));
+                prevDash = false;
+            }
+            else if (!prevDash && sb.Length > 0)
+            {
+                sb.Append('-');
+                prevDash = true;
+            }
+        }
+        return sb.ToString().Trim('-');
+    }
+}

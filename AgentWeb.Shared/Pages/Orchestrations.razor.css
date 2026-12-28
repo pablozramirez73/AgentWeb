@@ -51,7 +51,8 @@
     box-shadow: var(--shadow); padding: 1rem 1.1rem; min-width: 0; }
 .start-card h3 { font-size: 1.05rem; font-weight: 750; letter-spacing: -.02em; margin: 0; }
 .start-card p { margin: 0 0 .3rem; }
-.start-card .form-label { margin: .3rem 0 0; font-size: .85rem; font-weight: 600; }
+.start-card .form-label,
+.start-card ::deep .form-label { margin: .3rem 0 0; font-size: .85rem; font-weight: 600; }
 .start-foot { margin-top: .5rem; display: flex; justify-content: flex-end; }
 
 /* Grafo del workflow (WorkflowGraphView) */

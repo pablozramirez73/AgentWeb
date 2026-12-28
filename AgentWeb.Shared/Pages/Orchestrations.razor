@@ -48,9 +48,11 @@
     // Lavoro orchestrato: un task assegnato a un agente che coordina (il workflow sceglie i sotto-compiti).
     int jobChannel;
     string jobAgent = "", jobTitle = "", jobDescription = "";
+    string? jobTitleError;
     // Audit del codice: canale e bersaglio.
     int auditChannel;
     string auditTarget = "";
+    string? auditChannelError, auditTargetError;
 
     protected override async Task OnInitializedAsync()
     {
@@ -79,7 +81,7 @@
     async Task SelectAsync(string id)
     {
         tab = id;
-        notice = error = null;
+        notice = error = jobTitleError = auditChannelError = auditTargetError = null;
         flowsOpened |= id == "flows";
         await LoadAsync();
         if (id == "flows" && flowsPanel is not null) await flowsPanel.LoadAsync(); // la prima volta si carica da sé
@@ -261,22 +263,35 @@
             <article class="start-card">
                 <h3>@T("orch.job.title")</h3>
                 <p class="muted">@T("orch.job.help")</p>
-                <label class="form-label" for="job-channel">@T("audit.channel")</label>
-                <select id="job-channel" class="form-select" value="@jobChannel" @onchange="JobChannelChangedAsync">
-                    @foreach (var c in channels) { <option value="@c.Id">#@c.Name</option> }
-                </select>
-                <label class="form-label" for="job-agent">@T("orch.job.agent")</label>
-                @if (channelAgents.Count == 0) { <p class="muted small mb-0">@T("orch.job.noAgents")</p> }
+                <FormField Id="job-channel" Label="@T("audit.channel")" Required="true" Context="field">
+                    <select id="@field.InputId" class="form-select" value="@jobChannel" @onchange="JobChannelChangedAsync"
+                            required aria-required="@field.AriaRequired">
+                        @foreach (var c in channels) { <option value="@c.Id">#@c.Name</option> }
+                    </select>
+                </FormField>
+                @if (channelAgents.Count == 0)
+                {
+                    <div>
+                        <div class="form-label">@T("orch.job.agent")</div>
+                        <p class="muted small mb-0">@T("orch.job.noAgents")</p>
+                    </div>
+                }
                 else
                 {
-                    <select id="job-agent" class="form-select" @bind="jobAgent">
-                        @foreach (var a in channelAgents) { <option value="@a">@a</option> }
-                    </select>
+                    <FormField Id="job-agent" Label="@T("orch.job.agent")" Required="true" Context="field">
+                        <select id="@field.InputId" class="form-select" @bind="jobAgent"
+                                required aria-required="@field.AriaRequired">
+                            @foreach (var a in channelAgents) { <option value="@a">@a</option> }
+                        </select>
+                    </FormField>
                 }
-                <label class="form-label" for="job-title">@T("field.title")</label>
-                <input id="job-title" class="form-control" maxlength="200" @bind="jobTitle" />
-                <label class="form-label" for="job-description">@T("field.description")</label>
-                <textarea id="job-description" class="form-control" rows="4" maxlength="@MaxDescription" @bind="jobDescription"></textarea>
+                <FormField Id="job-title" Label="@T("field.title")" Required="true" Error="@jobTitleError" Context="field">
+                    <input id="@field.InputId" class="form-control" maxlength="200" @bind="jobTitle"
+                           required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById" />
+                </FormField>
+                <FormField Id="job-description" Label="@T("field.description")" Context="field">
+                    <textarea id="@field.InputId" class="form-control" rows="4" maxlength="@MaxDescription" @bind="jobDescription"></textarea>
+                </FormField>
                 <div class="start-foot">
                     <button class="btn btn-primary btn-sm" disabled="@(busy || channelAgents.Count == 0)" @onclick="StartJobAsync">@T("orch.job.start")</button>
                 </div>
@@ -285,12 +300,16 @@
             <article class="start-card">
                 <h3>@T("audit.title")</h3>
                 <p class="muted">@T("audit.help")</p>
-                <label class="form-label" for="audit-channel">@T("audit.channel")</label>
-                <select id="audit-channel" class="form-select" @bind="auditChannel">
-                    @foreach (var c in channels) { <option value="@c.Id">#@c.Name</option> }
-                </select>
-                <label class="form-label" for="audit-target">@T("audit.target")</label>
-                <textarea id="audit-target" class="form-control" rows="4" maxlength="3800" @bind="auditTarget" placeholder="@T("audit.target.placeholder")"></textarea>
+                <FormField Id="audit-channel" Label="@T("audit.channel")" Required="true" Error="@auditChannelError" Context="field">
+                    <select id="@field.InputId" class="form-select" @bind="auditChannel"
+                            required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById">
+                        @foreach (var c in channels) { <option value="@c.Id">#@c.Name</option> }
+                    </select>
+                </FormField>
+                <FormField Id="audit-target" Label="@T("audit.target")" Required="true" Error="@auditTargetError" Context="field">
+                    <textarea id="@field.InputId" class="form-control" rows="4" maxlength="3800" @bind="auditTarget" placeholder="@T("audit.target.placeholder")"
+                              required aria-required="@field.AriaRequired" aria-invalid="@field.AriaInvalid" aria-describedby="@field.DescribedById"></textarea>
+                </FormField>
                 <div class="start-foot">
                     <button class="btn btn-primary btn-sm" disabled="@busy" @onclick="StartAuditAsync">@T("audit.start")</button>
                 </div>
@@ -300,8 +319,12 @@
 
     async Task StartJobAsync()
     {
-        notice = error = null;
-        if (jobTitle.Trim().Length == 0) { error = T("orch.job.titleRequired"); return; }
+        notice = error = jobTitleError = null;
+        if (jobTitle.Trim().Length == 0)
+        {
+            jobTitleError = error = T("orch.job.titleRequired");
+            return;
+        }
         busy = true;
         try
         {
@@ -318,9 +341,17 @@
     // Avvia l'audit: il server crea (se mancano) i tre revisori e il coordinatore e crea il task del coordinatore.
     async Task StartAuditAsync()
     {
-        notice = error = null;
-        if (auditChannel == 0) { error = T("audit.channelRequired"); return; }
-        if (auditTarget.Trim().Length == 0) { error = T("audit.targetRequired"); return; }
+        notice = error = auditChannelError = auditTargetError = null;
+        if (auditChannel == 0)
+        {
+            auditChannelError = error = T("audit.channelRequired");
+            return;
+        }
+        if (auditTarget.Trim().Length == 0)
+        {
+            auditTargetError = error = T("audit.targetRequired");
+            return;
+        }
         busy = true;
         try
         {
