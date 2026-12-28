@@ -82,6 +82,74 @@ public sealed class Phase8ChannelAgentsTests : IAsyncLifetime
 
     async Task<TaskDto> Task1Of(int id) => (await alice.GetFromJsonAsync<List<TaskDto>>($"/api/workspace/channels/{channel}/tasks"))!.Single(t => t.Id == id);
 
+    async Task<(TaskDto Task, ActionCardDto Card)> AnsweredApprovalWaitingForAsync(string agent)
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var task = await store.CreateTaskAsync(channel, new("lavoro", "", null), "alice@test.it");
+        var card = await store.CreateCardAsync(channel, agent, "Confermi?", CardKind.Single,
+            ["Sì", "No"], false, 24, task.Id, null, approvalState: "stato");
+        await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync();
+        await db.Tasks.Where(t => t.Id == task.Id).ExecuteUpdateAsync(u => u
+            .SetProperty(t => t.Agent, agent).SetProperty(t => t.Assignee, "alice@test.it"));
+        await db.ActionCards.Where(c => c.Id == card.Id).ExecuteUpdateAsync(u => u
+            .SetProperty(c => c.AnsweredBy, "alice@test.it").SetProperty(c => c.AnsweredAt, DateTimeOffset.UtcNow));
+        return (task, card);
+    }
+
+    [Fact]
+    public async Task Recovery_RequiresAnEnabledAgentStillInTheChannel()
+    {
+        (await AddAgent(alice, "Capo")).EnsureSuccessStatusCode();
+        (await AddAgent(alice, "Esperto")).EnsureSuccessStatusCode();
+        var settings = app.Services.GetRequiredService<AgentSettingsStore>();
+        Assert.True(settings.Update(s =>
+        {
+            s.LocalAgents.Add(new() { Name = "Assente", Prompt = "p", Llm = s.LocalAgents[0].Llm });
+            s.LocalAgents.Single(a => a.Name == "Esperto").Enabled = false;
+            return true;
+        }));
+        var enabled = await AnsweredApprovalWaitingForAsync("capo");
+        var disabled = await AnsweredApprovalWaitingForAsync("Esperto");
+        var absent = await AnsweredApprovalWaitingForAsync("Assente");
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+
+        var recovered = await store.RecoverAgentTasksAsync();
+
+        Assert.Equal(enabled.Task.Id, Assert.Single(recovered).Id);
+        Assert.False((await Task1Of(disabled.Task.Id)).AssigneeIsAgent);
+        Assert.False((await Task1Of(absent.Task.Id)).AssigneeIsAgent);
+
+        Assert.True(settings.Update(s => { s.LocalAgents.Single(a => a.Name == "Esperto").Enabled = true; return true; }));
+        recovered = await store.RecoverAgentTasksAsync();
+        Assert.Contains(recovered, t => t.Id == disabled.Task.Id);
+        Assert.False((await Task1Of(absent.Task.Id)).AssigneeIsAgent);
+    }
+
+    [Theory]
+    [InlineData("ordinary", false)]
+    [InlineData("consumed", false)]
+    [InlineData("open", false)]
+    [InlineData("answered", true)]
+    public async Task Recovery_UsesOnlyTheLatestCard(string latest, bool shouldRecover)
+    {
+        (await AddAgent(alice, "Capo")).EnsureSuccessStatusCode();
+        var (task, _) = await AnsweredApprovalWaitingForAsync("Capo");
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var card = await store.CreateCardAsync(channel, "Capo", "Ancora?", CardKind.Single,
+            ["Sì", "No"], false, 24, task.Id, null, approvalState: latest is "open" or "answered" ? "nuovo" : null);
+        if (latest is "consumed" or "answered")
+        {
+            await using var db = await app.Services.GetRequiredService<IDbContextFactory<AppDb>>().CreateDbContextAsync();
+            await db.ActionCards.Where(c => c.Id == card.Id).ExecuteUpdateAsync(u => u
+                .SetProperty(c => c.AnsweredBy, "alice@test.it").SetProperty(c => c.AnsweredAt, DateTimeOffset.UtcNow));
+        }
+
+        var recovered = await store.RecoverAgentTasksAsync();
+
+        Assert.Equal(shouldRecover, recovered.Any(t => t.Id == task.Id));
+        Assert.Equal(shouldRecover, (await Task1Of(task.Id)).AssigneeIsAgent);
+    }
+
     [Fact]
     public async Task OnlyTheCreator_ChoosesTheAgents()
     {
