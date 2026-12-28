@@ -119,6 +119,13 @@ public sealed class WebShellTests : IAsyncLifetime
         Assert.Contains(".composer.composer-box:focus-within { border-color: var(--ink);", css); // focus visibile anche nel chiaro
         Assert.Contains(".panel-auto", css);
         Assert.Contains(".focus-mode", css);
+        Assert.Contains("[data-contrast=high]", css);
+        Assert.Contains("prefers-contrast: more", css);
+
+        var appCss = await browser.GetStringAsync("/_content/AgentWeb.Shared/app.css");
+        Assert.Contains("[data-contrast=high]", appCss);
+        Assert.Contains("prefers-contrast: more", appCss);
+        Assert.DoesNotContain(":focus-visible { outline: none", appCss);
     }
 
     // Il prerender codifica i caratteri non ASCII (« », è): si confronta il testo decodificato.

@@ -136,6 +136,232 @@
     --bs-link-hover-color-rgb: 255, 216, 107;
 }
 
+/* Alto contrasto (WCAG 2.2 AA) per la tavolozza Carbone */
+@media (prefers-contrast: more) {
+    :root:not([data-contrast=standard]) {
+        --bg: #FFFFFF;
+        --bg-2: #FFFFFF;
+        --surface: #FFFFFF;
+        --surface-2: #F2F1EC;
+        --surface-3: #E5E3DB;
+        --mint-milk: #E6F7EC;
+        --peach-cream: #FDECEC;
+        --border: #595750;
+        --border-strong: #2E2D29;
+        --text: #0A0A0A;
+        --text-2: #1F1F1F;
+        --muted: #4A4843;
+        --ink: #6B4E00;
+        --ink-hover: #523B00;
+        --ink-contrast: #FFFFFF;
+        --accent-2: #3FA9EC;
+        --ink-soft: #FBF3D9;
+        --link: #6B4E00;
+        --online: #1B5E20;
+        --focus: #6B4E00;
+        --danger: #A61C1C;
+        --success: #1B5E20;
+        --warning: #7A4400;
+        --info: #075985;
+        --chrome: #F2F1EC;
+        --chrome-border: #595750;
+        --chrome-hover: #E5E3DB;
+        --on-chrome: #0A0A0A;
+        --sidebar: #F8F7F3;
+        --highlight: #F2C230;
+        --on-highlight: #0A0A0A;
+        --on-pastel: #0A0A0A;
+        --bs-link-color-rgb: 107, 78, 0;
+        --bs-link-hover-color-rgb: 82, 59, 0;
+    }
+}
+:root[data-contrast=high] {
+    --bg: #FFFFFF;
+    --bg-2: #FFFFFF;
+    --surface: #FFFFFF;
+    --surface-2: #F2F1EC;
+    --surface-3: #E5E3DB;
+    --mint-milk: #E6F7EC;
+    --peach-cream: #FDECEC;
+    --border: #595750;
+    --border-strong: #2E2D29;
+    --text: #0A0A0A;
+    --text-2: #1F1F1F;
+    --muted: #4A4843;
+    --ink: #6B4E00;
+    --ink-hover: #523B00;
+    --ink-contrast: #FFFFFF;
+    --accent-2: #3FA9EC;
+    --ink-soft: #FBF3D9;
+    --link: #6B4E00;
+    --online: #1B5E20;
+    --focus: #6B4E00;
+    --danger: #A61C1C;
+    --success: #1B5E20;
+    --warning: #7A4400;
+    --info: #075985;
+    --chrome: #F2F1EC;
+    --chrome-border: #595750;
+    --chrome-hover: #E5E3DB;
+    --on-chrome: #0A0A0A;
+    --sidebar: #F8F7F3;
+    --highlight: #F2C230;
+    --on-highlight: #0A0A0A;
+    --on-pastel: #0A0A0A;
+    --bs-link-color-rgb: 107, 78, 0;
+    --bs-link-hover-color-rgb: 82, 59, 0;
+}
+@media (prefers-color-scheme: dark) and (prefers-contrast: more) {
+    :root:not([data-theme=light]):not([data-contrast=standard]) {
+        --bg: #0F0F0F;
+        --bg-2: #0F0F0F;
+        --surface: #171717;
+        --surface-2: #212121;
+        --surface-3: #2C2C2C;
+        --mint-milk: #102B18;
+        --peach-cream: #381414;
+        --border: #9E9E9E;
+        --border-strong: #C8C8C8;
+        --text: #FFFFFF;
+        --text-2: #EAEAEA;
+        --muted: #C4C4C4;
+        --ink: #FFD54F;
+        --ink-hover: #FFE082;
+        --ink-contrast: #0F0F0F;
+        --accent-2: #6EC1FA;
+        --ink-soft: #332B14;
+        --link: #FFD54F;
+        --online: #9BE078;
+        --focus: #FFD54F;
+        --danger: #FF9E96;
+        --success: #9BE078;
+        --warning: #FDE047;
+        --info: #7DD3FC;
+        --chrome: #080808;
+        --chrome-border: #9E9E9E;
+        --chrome-hover: #212121;
+        --on-chrome: #FFFFFF;
+        --sidebar: #121212;
+        --highlight: #FFD54F;
+        --on-highlight: #0F0F0F;
+        --on-pastel: #0F0F0F;
+        --bs-link-color-rgb: 255, 213, 79;
+        --bs-link-hover-color-rgb: 255, 224, 130;
+    }
+}
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme=light])[data-contrast=high] {
+        --bg: #0F0F0F;
+        --bg-2: #0F0F0F;
+        --surface: #171717;
+        --surface-2: #212121;
+        --surface-3: #2C2C2C;
+        --mint-milk: #102B18;
+        --peach-cream: #381414;
+        --border: #9E9E9E;
+        --border-strong: #C8C8C8;
+        --text: #FFFFFF;
+        --text-2: #EAEAEA;
+        --muted: #C4C4C4;
+        --ink: #FFD54F;
+        --ink-hover: #FFE082;
+        --ink-contrast: #0F0F0F;
+        --accent-2: #6EC1FA;
+        --ink-soft: #332B14;
+        --link: #FFD54F;
+        --online: #9BE078;
+        --focus: #FFD54F;
+        --danger: #FF9E96;
+        --success: #9BE078;
+        --warning: #FDE047;
+        --info: #7DD3FC;
+        --chrome: #080808;
+        --chrome-border: #9E9E9E;
+        --chrome-hover: #212121;
+        --on-chrome: #FFFFFF;
+        --sidebar: #121212;
+        --highlight: #FFD54F;
+        --on-highlight: #0F0F0F;
+        --on-pastel: #0F0F0F;
+        --bs-link-color-rgb: 255, 213, 79;
+        --bs-link-hover-color-rgb: 255, 224, 130;
+    }
+}
+@media (prefers-contrast: more) {
+    :root[data-theme=dark]:not([data-contrast=standard]) {
+        --bg: #0F0F0F;
+        --bg-2: #0F0F0F;
+        --surface: #171717;
+        --surface-2: #212121;
+        --surface-3: #2C2C2C;
+        --mint-milk: #102B18;
+        --peach-cream: #381414;
+        --border: #9E9E9E;
+        --border-strong: #C8C8C8;
+        --text: #FFFFFF;
+        --text-2: #EAEAEA;
+        --muted: #C4C4C4;
+        --ink: #FFD54F;
+        --ink-hover: #FFE082;
+        --ink-contrast: #0F0F0F;
+        --accent-2: #6EC1FA;
+        --ink-soft: #332B14;
+        --link: #FFD54F;
+        --online: #9BE078;
+        --focus: #FFD54F;
+        --danger: #FF9E96;
+        --success: #9BE078;
+        --warning: #FDE047;
+        --info: #7DD3FC;
+        --chrome: #080808;
+        --chrome-border: #9E9E9E;
+        --chrome-hover: #212121;
+        --on-chrome: #FFFFFF;
+        --sidebar: #121212;
+        --highlight: #FFD54F;
+        --on-highlight: #0F0F0F;
+        --on-pastel: #0F0F0F;
+        --bs-link-color-rgb: 255, 213, 79;
+        --bs-link-hover-color-rgb: 255, 224, 130;
+    }
+}
+:root[data-theme=dark][data-contrast=high] {
+    --bg: #0F0F0F;
+    --bg-2: #0F0F0F;
+    --surface: #171717;
+    --surface-2: #212121;
+    --surface-3: #2C2C2C;
+    --mint-milk: #102B18;
+    --peach-cream: #381414;
+    --border: #9E9E9E;
+    --border-strong: #C8C8C8;
+    --text: #FFFFFF;
+    --text-2: #EAEAEA;
+    --muted: #C4C4C4;
+    --ink: #FFD54F;
+    --ink-hover: #FFE082;
+    --ink-contrast: #0F0F0F;
+    --accent-2: #6EC1FA;
+    --ink-soft: #332B14;
+    --link: #FFD54F;
+    --online: #9BE078;
+    --focus: #FFD54F;
+    --danger: #FF9E96;
+    --success: #9BE078;
+    --warning: #FDE047;
+    --info: #7DD3FC;
+    --chrome: #080808;
+    --chrome-border: #9E9E9E;
+    --chrome-hover: #212121;
+    --on-chrome: #FFFFFF;
+    --sidebar: #121212;
+    --highlight: #FFD54F;
+    --on-highlight: #0F0F0F;
+    --on-pastel: #0F0F0F;
+    --bs-link-color-rgb: 255, 213, 79;
+    --bs-link-hover-color-rgb: 255, 224, 130;
+}
+
 /* Sfondo piatto, niente nuvole di gradiente */
 html, body { background: var(--bg); }
 

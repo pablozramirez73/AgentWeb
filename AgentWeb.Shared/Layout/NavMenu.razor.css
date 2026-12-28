@@ -42,12 +42,22 @@
 .navbar-toggler {
     appearance: none;
     cursor: pointer;
+    display: grid;
+    place-items: center;
     width: 2.5rem;
     height: 2.5rem;
     border-radius: var(--pill);
-    border: 1px solid var(--border);
-    background: var(--surface-2) url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3e%3cpath stroke='%239C9C9C' stroke-linecap='round' stroke-width='2' d='M5 8h14M5 16h14'/%3e%3c/svg%3e") no-repeat center/1.15rem;
+    border: 1.5px solid var(--muted);
+    background: var(--surface-2);
+    color: var(--text);
     transition: background-color .2s var(--ease), transform .35s var(--spring);
+}
+.navbar-toggler::before {
+    content: "";
+    width: 1.05rem;
+    height: .5rem;
+    border-top: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
 }
 
 .navbar-toggler:active { transform: scale(.92); }

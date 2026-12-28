@@ -51,6 +51,13 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 
 **Tema scuro** ("uva notturna"): stessi token con valori scuri, attivo con `prefers-color-scheme: dark` o `data-theme="dark"`. Il primario diventa `#C084FC`, con testo `#1E1633`.
 
+### Modalità Alto contrasto (`data-contrast="high"`) e conformità WCAG 2.2 (G174)
+Oltre ai sei temi predefiniti (Chiaro/Scuro per base `app.css`, sito `web.css` e app `ios.css`), AgentWeb offre una modalità **Alto contrasto** conforme a WCAG 2.2 Livello AA (SC 1.4.3 ≥ 4.5:1 per il testo normale, SC 1.4.11 ≥ 3:1 per bordi, controlli e indicatori di stato):
+- **Attivazione**: in **Impostazioni → Aspetto** (`/appearance`) l'utente sceglie fra *Sistema* (default), *Standard* e *Alto contrasto*. `AgentWeb.Shared/wwwroot/theme.js` salva la preferenza in `localStorage` (`agentweb-contrast`), applica `data-contrast="high"` (o `"standard"`) su `<html>` prima del primo disegno e la riapplica dopo ogni navigazione Blazor `enhancedload`.
+- **Preferenza di sistema**: con *Sistema*, `theme.js` ascolta `prefers-contrast: more` e i fogli di stile (`app.css`, `web.css`, `ios.css`) definiscono sia i selettori `[data-contrast=high]` sia `@media (prefers-contrast: more)` (escludendo `:not([data-contrast=standard])`), garantendo bordi opachi ≥ 3:1 (`--border`, `--border-strong`, `--chrome-border`), testo secondario e segnaposto ≥ 4.5:1 (opacità piena su `::placeholder`) e anelli di focus ≥ 3:1.
+- **Obblighi WCAG 2.2 Technique G174**: perché la modalità ad alto contrasto costituisca una versione alternativa conforme, **tutti i controlli lungo il percorso verso `/appearance` e il selettore di contrasto stesso devono rispettare almeno 4.5:1 per il testo e 3:1 per i bordi/icone in tutti i sei temi predefiniti** (binario/menu di navigazione, voce Impostazioni, menu *Altro* su mobile, voce *Aspetto* in `SettingsShell` e le schede radio di `Appearance.razor`). Non indebolire i bordi (`--muted`) o il contrasto del testo su questi percorsi nei temi predefiniti.
+- **Correzioni universali nei temi predefiniti**: `.phase.done`/`.phase.on` usano `--on-pastel`; `.badge.bg-warning`/`.badge.bg-info` nel tema scuro usano testo `--warning`/`--info`; `.avatar-agent` e `.login-mark` usano il gradiente `--ink` → `--ink-hover` con `--ink-contrast`; i badge dei non letti su iOS (`html.ios .count`) usano `--accent-2` `#C83E2F` con testo bianco (5.09:1).
+
 **Colori degli stati dei task** (pallini `.sq`):
 
 | Stato | Colore |
@@ -93,7 +100,7 @@ Stack: Blazor (web e MAUI condividono `AgentWeb.Shared`), CSS vanilla con custom
 - **Pressione**: `scale(.95)`.
 - **Tab attiva**: animazione `pill-in`.
 - **Nuovi elementi**: `.fade-in`, che sale con la molla.
-- **Focus**: anello morbido `box-shadow: 0 0 0 4px var(--focus)` (purple-400/40). Segue il raggio dell'elemento.
+- **Focus**: indicatore a due colori compatibile con Forced Colors (`outline: 2px solid var(--ink)` con `outline-offset: 2px` e `box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--ink)`, WCAG 2.2 SC 2.4.7, G195, C40). Non usare `outline: none` su `:focus-visible` (Failure F78).
 
 ## Classi riutilizzabili
 
