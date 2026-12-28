@@ -32,7 +32,7 @@ public sealed class AgentVotesTests : IAsyncLifetime
         await File.WriteAllTextAsync(Path.Combine(app.Dir, "agentsettings.json"), JsonSerializer.Serialize(new AgentSettings
         {
             LocalAgents = [Agent("Vendite", "vendite", AgentTools.Memory), Agent("Smemorato", "smemorato"),
-                Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory), Agent("Muto", "muto"), Agent("Prende", "prende"),
+                Agent("Capo", "capo", AgentTools.Collaborate), Agent("Esperto", "esperto", AgentTools.Memory), Agent("Muto", "muto"), Agent("Prende", "prende", AgentTools.Collaborate),
                 Agent("Curioso", """tool:ask_question:{"question":"Con IVA?","options":["Sì","No"]}""", AgentTools.Ask, AgentTools.Memory)],
         }));
         app.Services.GetRequiredService<MemoryStore>().UseEmbedder(new FakeEmbedder());
@@ -269,6 +269,11 @@ public sealed class AgentVotesTests : IAsyncLifetime
             return await db.Tasks.AsNoTracking().FirstOrDefaultAsync(t => t.ChannelId == channel);
         }, "task creato");
         Assert.Equal(("alice@test.it", request.Text, (long?)request.Id), (task.CreatedBy, task.Description, task.MessageId));
+
+        // La scelta fatta sulla card arriva al piano e alla composizione, non solo a chi trova il messaggio nel canale.
+        var seen = await UntilAsync(() => Task.FromResult(
+            llm.PromptsSeen["prende"].Where(p => p.Contains("→ Euro (da alice@test.it)")).ToList() is { Count: >= 2 } found ? found : null), "scelta nel piano e nel task");
+        Assert.All(seen, p => Assert.Contains("Quale valuta?", p));
     }
 
     // Una richiesta che il modello di embedding rifiuta sempre non ferma i voti sulle altre, prima o dopo di lei.

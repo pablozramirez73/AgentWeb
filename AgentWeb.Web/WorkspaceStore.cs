@@ -941,11 +941,12 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (await db.Messages.FirstOrDefaultAsync(x => x.Id == messageId && x.ChannelId == channelId) is not { } m) return null;
         if (m.ParentId is { } root) m = await db.Messages.SingleAsync(x => x.Id == root);
         if (await db.Tasks.AnyAsync(t => t.MessageId == m.Id)) return null;
-        return await AddMessageTaskAsync(db, m, m.Author, agent, plan);
+        return await AddMessageTaskAsync(db, m, m.Author, agent, plan, messageId);
     }
 
     // null = un'altra richiesta ha creato il task di questo messaggio nello stesso istante (indice unico su MessageId).
-    async Task<TaskDto?> AddMessageTaskAsync(AppDb db, MessageEntity m, string createdBy, string? agent, string? plan)
+    // requestId: la richiesta a cui l'agente stava rispondendo in chat; le domande che ha già fatto su quella passano al task.
+    async Task<TaskDto?> AddMessageTaskAsync(AppDb db, MessageEntity m, string createdBy, string? agent, string? plan, long? requestId = null)
     {
         var firstLine = m.Text.ReplaceLineEndings("\n").Split('\n')[0].Trim();
         var t = new TaskEntity
@@ -957,6 +958,11 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         db.Tasks.Add(t);
         try { await db.SaveChangesAsync(); }
         catch (DbUpdateException e) when (e.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation }) { return null; }
+        // Prima della coda: le scelte stanno nel thread della card, il task le legge da CardAnswersForTaskAsync (anche per il piano).
+        if (agent is not null && requestId is not null)
+            await db.ActionCards.Where(c => c.ChannelId == m.ChannelId && c.RequestId == requestId && c.TaskId == null && c.AnsweredBy != null
+                    && c.ApprovalState == null && c.Author.ToLower() == agent.ToLower())
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.TaskId, t.Id));
         var dto = ToDto(t);
         bus.Publish(new("task", m.ChannelId, Task: dto));
         if (agent is not null)
