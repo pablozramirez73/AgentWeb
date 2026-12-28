@@ -17,7 +17,7 @@ partial class AppDbModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261227222051_MessageMentionsIndex";
+    public override string LastMigrationId => "20261227233012_StatsAndTimeIndexes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -283,6 +283,8 @@ partial class AppDbModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("StartedAt");
+
+                b.HasIndex("Agent", "StartedAt");
 
                 b.ToTable("AgentRuns");
             });
@@ -704,6 +706,8 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
                 NpgsqlIndexBuilderExtensions.HasMethod(index, "GIN");
 
+                b.HasIndex("ChannelId", "At");
+
                 b.HasIndex("ChannelId", "Id");
 
                 b.HasIndex("ChannelId", "Author", "ClientId")
@@ -921,11 +925,11 @@ partial class AppDbModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.HasIndex("ChannelId");
-
                 b.HasIndex("MessageId")
                     .IsUnique()
                     .HasFilter("\"MessageId\" IS NOT NULL");
+
+                b.HasIndex("ChannelId", "UpdatedAt");
 
                 b.ToTable("Tasks");
             });
