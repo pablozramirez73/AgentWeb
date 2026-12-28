@@ -133,10 +133,12 @@ else
                         @foreach (var t in items)
                         {
                             <article class="card-task" draggable="@(Allowed(t).Count > 1 ? "true" : "false")" @key="t.Id"
-                                     @ondragstart="() => dragged = t" @ondragend="() => { dragged = null; dragOver = null; }" @onclick="() => selected = t">
-                                <div class="card-ref">@ChannelName(t.ChannelId) #@t.Id</div>
-                                <div class="card-title">@t.Title</div>
-                                <div class="card-foot" @onclick:stopPropagation>
+                                     @ondragstart="() => dragged = t" @ondragend="() => { dragged = null; dragOver = null; }">
+                                <button type="button" class="card-open" @onclick="() => selected = t">
+                                    <span class="card-ref">@ChannelName(t.ChannelId) #@t.Id</span>
+                                    <span class="card-title">@t.Title</span>
+                                </button>
+                                <div class="card-foot">
                                     @StatusPicker(t)
                                     @Person(t.Assignee, t.AssigneeIsAgent)
                                     <span class="ago" title="@t.UpdatedAt.ToLocalTime().ToString("g")">@Ago(t.UpdatedAt)</span>
@@ -154,12 +156,12 @@ else
             @if (Shown.Count == 0) { <p class="text-muted p-3 m-0">@T("stats.noTasks")</p> }
             @foreach (var t in Shown)
             {
-                <div class="row-task" @key="t.Id" @onclick="() => selected = t">
+                <div class="row-task" @key="t.Id">
                     <span class="sq st-@(t.Status)" aria-hidden="true"></span>
                     <span class="row-id">#@t.Id</span>
-                    <span class="row-title">@t.Title</span>
+                    <button type="button" class="row-open" aria-label="#@t.Id @t.Title" @onclick="() => selected = t">@t.Title</button>
                     <span class="row-channel">@ChannelName(t.ChannelId)</span>
-                    <span @onclick:stopPropagation>@StatusPicker(t)</span>
+                    <span>@StatusPicker(t)</span>
                     @Person(t.Assignee, t.AssigneeIsAgent)
                     <span class="ago">@Ago(t.UpdatedAt)</span>
                 </div>
@@ -175,7 +177,7 @@ else
     <aside class="drawer" aria-label="@T("tasks.detail")">
         <header>
             <span class="card-ref">@ChannelName(s.ChannelId) #@s.Id</span>
-            <button class="btn btn-icon" aria-label="@T("app.close")" @onclick="() => selected = null">✕</button>
+            <button type="button" class="btn btn-icon" aria-label="@T("app.close")" @onclick="() => selected = null">✕</button>
         </header>
         <h3>@s.Title</h3>
         <dl>
