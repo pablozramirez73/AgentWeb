@@ -110,7 +110,7 @@
     transition: border-color .2s var(--ease), box-shadow .2s var(--ease);
 }
 
-.top-search:focus-within { border-color: var(--highlight); box-shadow: 0 0 0 3px var(--focus); }
+.top-search:focus-within { border-color: var(--focus); outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--chrome); }
 
 .top-search svg {
     width: 1.1rem;
@@ -126,7 +126,7 @@
     flex: 1;
     min-width: 0;
     border: 0;
-    outline: none;
+    outline: 2px solid transparent;
     background: transparent;
     color: var(--text);
     font-size: .95rem;

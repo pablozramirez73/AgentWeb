@@ -10,8 +10,8 @@
 .new-dm { display: flex; gap: .4rem; }
 .filter { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--border); border-radius: var(--pill); padding: .3rem .6rem; background: var(--surface); }
 .filter svg { width: 1rem; height: 1rem; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; }
-.filter select { border: 0; background: transparent; color: var(--text); font-weight: 600; font-size: .9rem; outline: none; cursor: pointer; }
-.filter:focus-within { box-shadow: 0 0 0 3px var(--focus); }
+.filter select { border: 0; background: transparent; color: var(--text); font-weight: 600; font-size: .9rem; outline: 2px solid transparent; cursor: pointer; }
+.filter:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
 
 .inbox-list { flex: 1; overflow-y: auto; padding-bottom: 1rem; }
 .day { color: var(--muted); font-size: .8rem; font-weight: 600; padding: 1rem 1.1rem .35rem; }
@@ -68,8 +68,8 @@
 
 .conv-composer { display: flex; align-items: flex-end; gap: .5rem; margin: .5rem 1rem 1rem; padding: .5rem .5rem .5rem .9rem;
     border: 1px solid var(--border-strong, var(--border)); border-radius: var(--radius); background: var(--surface); }
-.conv-composer:focus-within { box-shadow: 0 0 0 3px var(--focus); }
-.conv-composer textarea { flex: 1; border: 0; resize: none; background: transparent; color: var(--text); outline: none; padding: .4rem 0; line-height: 1.4; max-height: 11rem; }
+.conv-composer:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
+.conv-composer textarea { flex: 1; border: 0; resize: none; background: transparent; color: var(--text); outline: 2px solid transparent; padding: .4rem 0; line-height: 1.4; max-height: 11rem; }
 .conv-composer svg { width: 1.1rem; height: 1.1rem; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Telefono: una colonna alla volta, la conversazione aperta prende tutto lo spazio. */

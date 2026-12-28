@@ -17,12 +17,12 @@
     --surface-3: #E7E5DE;          /* premuto, selezionato */
     --mint-milk: #EAF7EE;
     --peach-cream: #FDEDEC;
-    --border: #E6E4DD;
-    --border-strong: #CFCCC3;
+    --border: #848179;
+    --border-strong: #6C6962;
 
     --text: #1A1A1A;
     --text-2: #333333;
-    --muted: #666460;
+    --muted: #5E5C58;
 
     --ink: #8A6400;                /* testo, icone e link: giallo scuro (5.4:1 sul bianco); il giallo vivo è --highlight */
     --ink-hover: #6B4E00;
@@ -31,7 +31,9 @@
     --ink-soft: #FBF3D9;
     --link: #8A6400;
     --online: #3E9B2E;
-    --focus: rgba(242, 194, 48, .45);
+    --agent-a: #6B4E00;
+    --agent-b: #135D94;
+    --focus: #8A6400;
     --danger: #C62828;
     --success: #2E7D32;
 
@@ -47,7 +49,7 @@
     --pill: 6px;                   /* sul sito anche pulsanti, chip e avatar sono riquadri */
 
     --chrome: #F5F4F0;             /* barra in alto e binario */
-    --chrome-border: #E2E0D8;
+    --chrome-border: #807D75;
     --chrome-hover: #EAE8E1;
     --on-chrome: #1A1A1A;
     --sidebar: #FAF9F6;            /* elenco canali e DM */
@@ -69,11 +71,11 @@
         --surface-3: #373737;
         --mint-milk: #1E3324;
         --peach-cream: #3A2222;
-        --border: #313131;
-        --border-strong: #454545;
+        --border: #7A7A7A;
+        --border-strong: #969696;
         --text: #EDEDED;
         --text-2: #D4D4D4;
-        --muted: #9C9C9C;
+        --muted: #A6A6A6;
         --ink: #F5C84B;
         --ink-hover: #FFD86B;
         --ink-contrast: #161616;
@@ -81,14 +83,14 @@
         --ink-soft: #3A3320;
         --link: #F5C84B;
         --online: #8FD16A;
-        --focus: rgba(245, 200, 75, .35);
+        --focus: #F5C84B;
         --danger: #FF8A80;
         --success: #8FD16A;
         --shadow-sm: none;
         --shadow: 0 1px 2px rgba(0, 0, 0, .35);
         --shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, .7);
         --chrome: #141414;
-        --chrome-border: #2A2A2A;
+        --chrome-border: #707070;
         --chrome-hover: #242424;
         --on-chrome: #E8E8E8;
         --sidebar: #191919;
@@ -107,11 +109,11 @@
     --surface-3: #373737;
     --mint-milk: #1E3324;
     --peach-cream: #3A2222;
-    --border: #313131;
-    --border-strong: #454545;
+    --border: #7A7A7A;
+    --border-strong: #969696;
     --text: #EDEDED;
     --text-2: #D4D4D4;
-    --muted: #9C9C9C;
+    --muted: #A6A6A6;
     --ink: #F5C84B;
     --ink-hover: #FFD86B;
     --ink-contrast: #161616;
@@ -119,14 +121,14 @@
     --ink-soft: #3A3320;
     --link: #F5C84B;
     --online: #8FD16A;
-    --focus: rgba(245, 200, 75, .35);
+    --focus: #F5C84B;
     --danger: #FF8A80;
     --success: #8FD16A;
     --shadow-sm: none;
     --shadow: 0 1px 2px rgba(0, 0, 0, .35);
     --shadow-lg: 0 20px 44px -12px rgba(0, 0, 0, .7);
     --chrome: #141414;
-    --chrome-border: #2A2A2A;
+    --chrome-border: #707070;
     --chrome-hover: #242424;
     --on-chrome: #E8E8E8;
     --sidebar: #191919;
@@ -162,7 +164,7 @@ html, body { background: var(--bg); }
 }
 
 /* Freccia dei menu a tendina neutra, non viola: #858585 ≥ 3:1 sia sul bianco sia sulla grafite */
-.shell .form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23858585' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); }
+:root .shell .form-select, :root[data-theme=dark] .shell .form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23858585' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); }
 
 /* Card piatte: bordo sottile invece dell'ombra bento */
 .shell .card { box-shadow: none; border: 1px solid var(--border); background: var(--surface); }
@@ -347,7 +349,7 @@ html, body { background: var(--bg); }
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 40%, transparent);
 }
 
-.shell .workspace .composer.composer-box:focus-within { border-color: var(--ink); box-shadow: 0 0 0 3px var(--focus); }
+.shell .workspace .composer.composer-box:focus-within { border-color: var(--ink); outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
 
 .shell .workspace .composer-box textarea {
     order: 0;

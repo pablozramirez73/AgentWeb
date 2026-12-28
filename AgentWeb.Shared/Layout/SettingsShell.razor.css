@@ -6,9 +6,9 @@
 }
 /* Concentrico: card 28px − padding 14px ≈ 14px… arrotondato alla pillola per gli elementi interni */
 .settings-search { display: flex; align-items: center; gap: .5rem; padding: .55rem .9rem; margin-bottom: .6rem; background: var(--surface-2); border: 1.5px solid transparent; border-radius: var(--pill); transition: border-color .2s var(--ease), box-shadow .2s var(--ease), background-color .2s var(--ease); }
-.settings-search:focus-within { background: var(--surface); border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus); }
+.settings-search:focus-within { background: var(--surface); border-color: var(--ink); outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
 .settings-search svg { width: 1rem; height: 1rem; flex: 0 0 auto; fill: none; stroke: var(--ink); stroke-width: 2; stroke-linecap: round; }
-.settings-search input { border: 0; outline: 0; background: transparent; width: 100%; font-size: .9rem; color: var(--text); }
+.settings-search input { border: 0; outline: 2px solid transparent; background: transparent; width: 100%; font-size: .9rem; color: var(--text); }
 .settings-group { margin: .9rem 0 .25rem; padding: 0 .85rem; color: var(--muted); font-size: .72rem; font-weight: 750; text-transform: uppercase; letter-spacing: .07em; }
 ::deep .settings-item { display: flex; align-items: center; gap: .65rem; padding: .55rem .85rem; border-radius: var(--pill); color: var(--text-2); text-decoration: none; font-size: .92rem; font-weight: 600; transition: background-color .2s var(--ease), color .2s var(--ease), transform .35s var(--spring); }
 ::deep .settings-item:hover { background: var(--surface-2); color: var(--text); transform: translateX(3px); }

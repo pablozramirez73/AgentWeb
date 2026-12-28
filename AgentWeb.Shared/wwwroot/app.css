@@ -34,8 +34,8 @@
     --surface-3: #E9D5FF;          /* lilla più deciso: selezionato, premuto */
     --mint-milk: #ECFDF5;
     --peach-cream: #FFF1F2;
-    --border: rgba(168, 85, 247, .14);        /* bordo "candito" */
-    --border-strong: rgba(168, 85, 247, .30);
+    --border: #866EA8;                        /* bordo "candito" (≥ 3:1 su sfondo, card e lilla) */
+    --border-strong: #6D5494;
 
     /* --- Testo (mai #000) --- */
     --text: #1E1633;               /* Deep Grape Ink */
@@ -55,10 +55,12 @@
     /* Stati: tonalità abbastanza scure per il testo su bianco (AA), i pastelli sopra restano per i riempimenti */
     --danger: #BE123C;            /* rose-700: AA anche su Peach Cream */
     --success: #047857;           /* emerald-700: AA anche su Mint Milk */
-    --warning: #B45309;
-    --info: #0284C7;
+    --warning: #9A4506;
+    --info: #0369A1;
     --ink-soft: #F3E8FF;
-    --focus: rgba(192, 132, 252, .40); /* purple-400/40: anello di focus da 4px */
+    --agent-a: #7E22CE;            /* gradiente avatar agenti / login: ≥ 6:1 con testo bianco */
+    --agent-b: #BE185D;
+    --focus: #7C3AED;              /* contorno di focus ad alto contrasto (≥ 4.5:1) */
 
     /* --- Elevazione: ombre pastello diffuse --- */
     --shadow-sm: 0 2px 6px -2px rgba(168, 85, 247, .12), 0 1px 2px rgba(30, 22, 51, .04);
@@ -127,8 +129,8 @@
         --surface-3: #3B2D7A;
         --mint-milk: #123A31;
         --peach-cream: #3D1D2E;
-        --border: rgba(196, 160, 255, .18);
-        --border-strong: rgba(196, 160, 255, .34);
+        --border: #8E7EC0;
+        --border-strong: #A99AD6;
         --text: #F8F4FF;
         --text-2: #E4DBFF;
         --muted: #BDB2E6;
@@ -141,7 +143,7 @@
         --warning: #FCD34D;
         --info: #7DD3FC;
         --ink-soft: #2E2260;
-        --focus: rgba(216, 180, 254, .45);
+        --focus: #D8B4FE;
         --shadow-sm: 0 2px 6px -2px rgba(0, 0, 0, .45);
         --shadow: 0 14px 32px -10px rgba(0, 0, 0, .55), 0 6px 16px -6px rgba(192, 132, 252, .12);
         --shadow-lg: 0 24px 48px -14px rgba(0, 0, 0, .6), 0 10px 24px -8px rgba(192, 132, 252, .16);
@@ -160,8 +162,8 @@
     --surface-3: #3B2D7A;
     --mint-milk: #123A31;
     --peach-cream: #3D1D2E;
-    --border: rgba(196, 160, 255, .18);
-    --border-strong: rgba(196, 160, 255, .34);
+    --border: #8E7EC0;
+    --border-strong: #A99AD6;
     --text: #F8F4FF;
     --text-2: #E4DBFF;
     --muted: #BDB2E6;
@@ -174,7 +176,7 @@
     --warning: #FCD34D;
     --info: #7DD3FC;
     --ink-soft: #2E2260;
-    --focus: rgba(216, 180, 254, .45);
+    --focus: #D8B4FE;
     --shadow-sm: 0 2px 6px -2px rgba(0, 0, 0, .45);
     --shadow: 0 14px 32px -10px rgba(0, 0, 0, .55), 0 6px 16px -6px rgba(192, 132, 252, .12);
     --shadow-lg: 0 24px 48px -14px rgba(0, 0, 0, .6), 0 10px 24px -8px rgba(192, 132, 252, .16);
@@ -213,7 +215,7 @@ h1, h2, h3, h4, h5, h6, .h1, .h2, .h3, .h4, .h5, .h6 {
 h3, .h3 { font-size: 1.6rem; }
 h4, .h4 { font-size: 1.08rem; margin-top: 2rem !important; }
 h6, .h6 { font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); }
-h1:focus { outline: none; }
+h1:focus:not(:focus-visible) { outline: none; }
 
 a { color: var(--ink); text-decoration-color: color-mix(in srgb, var(--ink) 35%, transparent); text-underline-offset: 3px; }
 a:hover { color: var(--ink-hover); text-decoration-color: currentColor; }
@@ -225,9 +227,8 @@ code { color: var(--text-2); background: var(--surface-2); padding: .12em .45em;
 pre { background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .85rem 1rem; color: var(--text-2); }
 hr { border-color: var(--border); opacity: 1; }
 
-/* Anello di focus morbido e arrotondato ovunque (tastiera). */
-/* box-shadow e non outline: segue il raggio dell'elemento (pillola resta pillola). I link nel testo prendono un angolo morbido. */
-:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--focus) !important; }
+/* Indicatore di focus a due colori (WCAG 2.2 C40/G195): outline nativo + offset segue il raggio dell'elemento e resta visibile in Forced Colors. */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
 a:not(.btn, .nav-item, .channel-link):focus-visible { border-radius: var(--r-xs); }
 
 /* Barre di scorrimento arrotondate e discrete */
@@ -247,7 +248,7 @@ a:not(.btn, .nav-item, .channel-link):focus-visible { border-radius: var(--r-xs)
     --bs-btn-font-weight: 650;
     --bs-btn-font-size: .9375rem;
     --bs-btn-border-radius: var(--pill);
-    --bs-btn-focus-box-shadow: 0 0 0 4px var(--focus);
+    --bs-btn-focus-box-shadow: 0 0 0 2px var(--bg);
     letter-spacing: -.005em;
     transition: background-color .18s var(--ease), color .18s var(--ease), border-color .18s var(--ease),
                 transform .35s var(--spring), box-shadow .25s var(--ease);
@@ -293,20 +294,22 @@ a:not(.btn, .nav-item, .channel-link):focus-visible { border-radius: var(--r-xs)
 }
 .form-control-sm, .form-select-sm { padding: .42rem .85rem; font-size: .86rem; border-radius: var(--pill); }
 textarea.form-control, textarea.form-control-sm { border-radius: var(--radius-sm); }
-.form-control::placeholder { color: color-mix(in srgb, var(--muted) 78%, transparent); }
+.form-control::placeholder { color: var(--muted); opacity: 1; }
 .form-control:hover, .form-select:hover { border-color: var(--border-strong); background-color: color-mix(in srgb, var(--surface-2) 30%, var(--surface)); }
-.form-control:focus, .form-select:focus { background-color: var(--surface); color: var(--text); border-color: var(--ink); box-shadow: 0 0 0 4px var(--focus); }
+.form-control:focus, .form-select:focus { background-color: var(--surface); color: var(--text); border-color: var(--ink); box-shadow: 0 0 0 2px var(--bg); }
 .form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%239333EA' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); padding-right: 2.4rem; background-position: right .9rem center; }
 .form-check-input { background-color: var(--surface); border: 1.5px solid var(--border-strong); transition: background-color .18s var(--ease), transform .3s var(--spring); }
 .form-check-input[type=checkbox] { border-radius: 8px; } /* 8px su un quadrato da 1em: morbido ma ancora riconoscibile come casella */
 .form-check-input:active { transform: scale(.9); }
 .form-check-input:checked { background-color: var(--ink); border-color: var(--ink); }
-.form-check-input:focus { box-shadow: 0 0 0 4px var(--focus); border-color: var(--ink); }
+.form-check-input:focus { box-shadow: 0 0 0 2px var(--bg); border-color: var(--ink); }
 .form-switch .form-check-input { border-radius: var(--pill); }
 @media (prefers-color-scheme: dark) {
     :root:not([data-theme=light]) .form-check-input:checked[type=checkbox] { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath fill='none' stroke='%231E1633' stroke-linecap='round' stroke-linejoin='round' stroke-width='3' d='m6 10 3 3 6-6'/%3e%3c/svg%3e"); }
+    :root:not([data-theme=light]) .form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23C084FC' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); }
 }
 :root[data-theme=dark] .form-check-input:checked[type=checkbox] { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3e%3cpath fill='none' stroke='%231E1633' stroke-linecap='round' stroke-linejoin='round' stroke-width='3' d='m6 10 3 3 6-6'/%3e%3c/svg%3e"); }
+:root[data-theme=dark] .form-select { background-image: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3e%3cpath fill='none' stroke='%23C084FC' stroke-linecap='round' stroke-linejoin='round' stroke-width='2' d='m4 6 4 4 4-4'/%3e%3c/svg%3e"); }
 .input-group > .btn { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
 .input-group > .form-control, .input-group > .form-select { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
 .valid.modified:not([type=checkbox]) { border-color: var(--success); }
@@ -338,6 +341,12 @@ textarea.form-control, textarea.form-control-sm { border-radius: var(--radius-sm
 .badge.bg-danger { background: var(--peach-cream) !important; color: var(--danger); }
 .badge.bg-warning { background: color-mix(in srgb, var(--lemon) 35%, var(--surface)) !important; color: var(--on-pastel); }
 .badge.bg-info { background: color-mix(in srgb, var(--sky) 25%, var(--surface)) !important; color: var(--on-pastel); }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme=light]) .badge.bg-warning { background: color-mix(in srgb, var(--warning) 18%, var(--surface)) !important; color: var(--warning); }
+    :root:not([data-theme=light]) .badge.bg-info { background: color-mix(in srgb, var(--info) 18%, var(--surface)) !important; color: var(--info); }
+}
+:root[data-theme=dark] .badge.bg-warning { background: color-mix(in srgb, var(--warning) 18%, var(--surface)) !important; color: var(--warning); }
+:root[data-theme=dark] .badge.bg-info { background: color-mix(in srgb, var(--info) 18%, var(--surface)) !important; color: var(--info); }
 .table { --bs-table-bg: transparent; --bs-table-color: var(--text); --bs-table-border-color: var(--border); }
 .dropdown-menu, .modal-content, .popover, .toast {
     border-radius: var(--radius-lg); border: 1px solid var(--border); background: var(--surface); box-shadow: var(--shadow-lg);
@@ -369,7 +378,7 @@ textarea.form-control, textarea.form-control-sm { border-radius: var(--radius-sm
     font-size: calc(var(--size) * .38); font-weight: 750; letter-spacing: .02em; text-transform: uppercase;
     box-shadow: 0 0 0 2px var(--surface);
 }
-.avatar-agent { background: linear-gradient(135deg, var(--ink), var(--accent-2)); color: #fff; }
+.avatar-agent { background: linear-gradient(135deg, var(--agent-a), var(--agent-b)); color: #fff; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .avatar:not(.avatar-agent, .avatar-system, .avatar-icon) { background: hsl(var(--hue, 270) 50% 30%); color: hsl(var(--hue, 270) 95% 88%); } }
 :root[data-theme=dark] .avatar:not(.avatar-agent, .avatar-system, .avatar-icon) { background: hsl(var(--hue, 270) 50% 30%); color: hsl(var(--hue, 270) 95% 88%); }
 .avatar-icon { border-radius: 32%; overflow: hidden; background: transparent; }
