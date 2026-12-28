@@ -48,7 +48,8 @@ public sealed class AgentQueue(ILogger<AgentQueue> log)
 
 // Metodi con parametro "user": chiamati per conto di una persona, passano da ChannelVisibility.
 // PostAsync/StartTaskAsync/FinishTaskAsync: autorità interna del server (agenti e messaggi di sistema).
-public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons, ChannelCache channelCache)
+public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, WorkspaceBus bus, AgentQueue queue, AgentSettingsStore settings, MemoryStore memory, IConfiguration config, AgentIcons icons, ChannelCache channelCache,
+    ILogger<WorkspaceStore> log)
 {
     const int MaxMentionDepth = 3;          // agente che menziona agente: massimo 3 salti, niente loop infiniti
     public const int NoMentions = MaxMentionDepth; // depth per messaggi le cui @menzioni non devono attivare agenti (deleghe)
@@ -920,7 +921,7 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         if (await db.Tasks.FirstOrDefaultAsync(t => t.MessageId == m.Id) is { } existing) return ToDto(existing);
         var inChannel = await ChannelAgentNamesAsync(channelId);
         var agent = Mentions(m.Text).FirstOrDefault(a => inChannel.Contains(a, StringComparer.OrdinalIgnoreCase)) ?? (inChannel.Count == 1 ? inChannel[0] : null);
-        if (await AddMessageTaskAsync(db, m, m.Author, agent, null) is { } created) return created;
+        if (await AddMessageTaskAsync(db, m, m.Author, agent, null, messageId) is { } created) return created;
         await using var again = await dbf.CreateDbContextAsync(); // l'ha creato qualcun altro nello stesso istante
         return ToDto(await again.Tasks.SingleAsync(t => t.MessageId == m.Id));
     }
@@ -945,8 +946,8 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
     }
 
     // null = un'altra richiesta ha creato il task di questo messaggio nello stesso istante (indice unico su MessageId).
-    // requestId: la richiesta a cui l'agente stava rispondendo in chat; le domande che ha già fatto su quella passano al task.
-    async Task<TaskDto?> AddMessageTaskAsync(AppDb db, MessageEntity m, string createdBy, string? agent, string? plan, long? requestId = null)
+    // requestId: il messaggio da cui nasce il task (m, o una risposta nel suo thread): le domande a cui si è già risposto passano al task.
+    async Task<TaskDto?> AddMessageTaskAsync(AppDb db, MessageEntity m, string createdBy, string? agent, string? plan, long requestId)
     {
         var firstLine = m.Text.ReplaceLineEndings("\n").Split('\n')[0].Trim();
         var t = new TaskEntity
@@ -959,10 +960,17 @@ public sealed partial class WorkspaceStore(IDbContextFactory<AppDb> dbf, Workspa
         try { await db.SaveChangesAsync(); }
         catch (DbUpdateException e) when (e.InnerException is Npgsql.PostgresException { SqlState: Npgsql.PostgresErrorCodes.UniqueViolation }) { return null; }
         // Prima della coda: le scelte stanno nel thread della card, il task le legge da CardAnswersForTaskAsync (anche per il piano).
-        if (agent is not null && requestId is not null)
-            await db.ActionCards.Where(c => c.ChannelId == m.ChannelId && c.RequestId == requestId && c.TaskId == null && c.AnsweredBy != null
-                    && c.ApprovalState == null && c.Author.ToLower() == agent.ToLower())
-                .ExecuteUpdateAsync(u => u.SetProperty(c => c.TaskId, t.Id));
+        // Il task è già salvato: se il collegamento non riesce parte lo stesso, senza le scelte.
+        if (agent is not null)
+        {
+            try
+            {
+                await db.ActionCards.Where(c => c.ChannelId == m.ChannelId && (c.RequestId == requestId || c.RequestId == m.Id) && c.TaskId == null
+                        && c.AnsweredBy != null && c.ApprovalState == null && c.Author.ToLower() == agent.ToLower())
+                    .ExecuteUpdateAsync(u => u.SetProperty(c => c.TaskId, t.Id));
+            }
+            catch (Exception ex) { log.LogWarning(ex, "Task {Task}: le scelte fatte sulle card della richiesta {Message} non sono state collegate", t.Id, requestId); }
+        }
         var dto = ToDto(t);
         bus.Publish(new("task", m.ChannelId, Task: dto));
         if (agent is not null)

@@ -276,6 +276,30 @@ public sealed class AgentVotesTests : IAsyncLifetime
         Assert.All(seen, p => Assert.Contains("Quale valuta?", p));
     }
 
+    // Il task lo crea una persona dal messaggio: riceve anche lui la scelta già fatta. Se il collegamento non riesce il task parte lo stesso.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATaskCreatedByAPersonAfterACard_GetsTheChoice(bool linkFails)
+    {
+        var store = app.Services.GetRequiredService<WorkspaceStore>();
+        var request = await store.PostAsync(channel, "alice@test.it", AuthorKind.User, $"@Vendite {Request}", WorkspaceStore.NoMentions);
+        var card = await store.CreateCardAsync(channel, "Vendite", "Quale valuta?", CardKind.Single, ["Euro", "Dollari"], false, 24, null, null, requestId: request.Id);
+        (await alice.PostAsJsonAsync($"/api/workspace/cards/{card.Id}/answer", new CardAnswerRequest(["Euro"], null))).EnsureSuccessStatusCode();
+        await using var db = await DbAsync();
+        if (linkFails)
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION no_link() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'collegamento rifiutato'; END $$;
+                CREATE TRIGGER no_link BEFORE UPDATE OF "TaskId" ON "ActionCards" FOR EACH ROW EXECUTE FUNCTION no_link();
+                """);
+        var response = await alice.PostAsJsonAsync($"/api/workspace/channels/{channel}/messages/{request.Id}/task", new { });
+        response.EnsureSuccessStatusCode();
+        var task = (await response.Content.ReadFromJsonAsync<TaskDto>())!;
+        await UntilAsync(async () => await db.Tasks.AnyAsync(t => t.Id == task.Id && t.Status == WorkStatus.Done) ? "" : null, "task concluso");
+        Assert.Equal(linkFails ? null : task.Id, await db.ActionCards.Where(c => c.Id == card.Id).Select(c => c.TaskId).SingleAsync());
+        Assert.Equal(!linkFails, llm.PromptsSeen["vendite"].Any(p => p.Contains("→ Euro (da alice@test.it)")));
+    }
+
     // Una richiesta che il modello di embedding rifiuta sempre non ferma i voti sulle altre, prima o dopo di lei.
     [Fact]
     public async Task ARequestThatCannotBeEmbedded_DoesNotBlockTheOthers()
