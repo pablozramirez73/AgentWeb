@@ -6,15 +6,18 @@ using static AgentWeb.Shared.Lang;
 
 namespace AgentWeb.Web;
 
-// Ciò che serve a ogni richiesta e a ogni evento per un canale: tipo, creatore, membri (se privato) e agenti scelti.
-public sealed record ChannelInfo(int Id, string Name, bool IsPrivate, string CreatedBy, string? DirectKey, IReadOnlySet<string> Members, IReadOnlyList<string> Agents);
+// Ciò che serve a ogni richiesta e a ogni evento per un canale: tipo, creatore, agenti scelti. I membri non stanno qui:
+// cambiano raramente ma decidono l'accesso, e una cache li terrebbe validi fino a 10 minuti su un'altra replica.
+public sealed record ChannelInfo(int Id, string Name, bool IsPrivate, string CreatedBy, string? DirectKey, IReadOnlyList<string> Agents);
 
 // Cache in memoria dei canali e dei loro ultimi messaggi. Prima ogni controllo di accesso (HTTP, hub, filtro degli eventi,
 // notifiche push per ogni utente) e ogni messaggio (agenti del canale) era una query a Postgres.
 // - Metadati: invalidati da chi modifica canali, membri e agenti (WorkspaceStore, UserAdmin); scadenza di sicurezza Ttl.
+// - Membri: mai in cache, si leggono dal database a ogni controllo (ChannelVisibility.AllowsAsync): una rimozione
+//   fatta su un'altra replica vale subito.
 // - Ultimi messaggi: finestra di RecentWindow per canale; PostAsync aggiunge in coda. I messaggi non si modificano né si cancellano.
-// shortcut: cache locale di una replica (come i lock per canale di WorkspaceStore). Con più repliche le modifiche fatte su
-// un'altra replica si vedono qui solo alla scadenza: serve un'invalidazione distribuita (es. Redis pub/sub) prima di scalare.
+// shortcut: cache locale di una replica (come i lock per canale di WorkspaceStore). Con più repliche le modifiche ai metadati
+// fatte su un'altra replica si vedono qui solo alla scadenza: serve un'invalidazione distribuita (es. Redis pub/sub) prima di scalare.
 public sealed class ChannelCache : IDisposable
 {
     public const int RecentWindow = 200; // come GetMessagesAsync: la pagina e gli strumenti MCP leggono sempre dentro questa finestra
@@ -26,13 +29,13 @@ public sealed class ChannelCache : IDisposable
     const int Stripes = 64;
     readonly SemaphoreSlim[] recentLocks = [.. Enumerable.Range(0, Stripes).Select(_ => new SemaphoreSlim(1, 1))];
     // Cresce a ogni invalidazione. Una lettura iniziata prima di un'invalidazione non deve restare in cache con dati vecchi
-    // (es. un membro appena tolto): dopo il Set, se il numero è cambiato, la voce si scarta.
+    // (es. un agente appena tolto): dopo il Set, se il numero è cambiato, la voce si scarta.
     long generation;
 
     public ChannelCache(IDbContextFactory<AppDb> dbf, IConfiguration config)
     {
         this.dbf = dbf;
-        // Limite in "unità": un canale vale 1 + i suoi membri, una finestra di messaggi il numero di messaggi.
+        // Limite in "unità": un canale vale 1, una finestra di messaggi il numero di messaggi.
         // 200.000 messaggi da al più 4000 caratteri: nel caso peggiore qualche centinaio di MB, tipicamente pochi MB.
         cache = new MemoryCache(new MemoryCacheOptions { SizeLimit = config.GetValue("Cache:ChannelUnits", 200_000L) });
     }
@@ -48,10 +51,9 @@ public sealed class ChannelCache : IDisposable
         var c = await db.Channels.AsNoTracking().Where(x => x.Id == channelId)
             .Select(x => new { x.Name, x.IsPrivate, x.CreatedBy, x.DirectKey }).FirstOrDefaultAsync();
         if (c is null) return null; // niente cache dei "non esiste": l'Id potrebbe nascere subito dopo
-        var members = c.IsPrivate ? await db.ChannelMembers.Where(m => m.ChannelId == channelId).Select(m => m.UserName).ToListAsync() : [];
         var agents = await db.ChannelAgents.Where(a => a.ChannelId == channelId).OrderBy(a => a.AddedAt).Select(a => a.AgentName).ToListAsync();
-        var info = new ChannelInfo(channelId, c.Name, c.IsPrivate, c.CreatedBy, c.DirectKey, members.ToHashSet(StringComparer.Ordinal), agents);
-        cache.Set(new InfoKey(channelId), info, new MemoryCacheEntryOptions { Size = 1 + members.Count, AbsoluteExpirationRelativeToNow = Ttl });
+        var info = new ChannelInfo(channelId, c.Name, c.IsPrivate, c.CreatedBy, c.DirectKey, agents);
+        cache.Set(new InfoKey(channelId), info, new MemoryCacheEntryOptions { Size = 1, AbsoluteExpirationRelativeToNow = Ttl });
         // Invalidazione arrivata durante la lettura: questa copia può essere vecchia, la prossima richiesta rilegge.
         // (L'incremento precede la Remove in Invalidate: o vediamo il numero nuovo qui, o la sua Remove arriva dopo il nostro Set.)
         if (Interlocked.Read(ref generation) != seen) cache.Remove(new InfoKey(channelId));
@@ -59,11 +61,26 @@ public sealed class ChannelCache : IDisposable
     }
 
     public async Task<bool> CanAccessAsync(int channelId, string user) =>
-        await GetAsync(channelId) is { } c && ChannelVisibility.Allows(c, user);
+        await GetAsync(channelId) is { } c && await AllowsAsync(c, user);
 
     // Per chi non vede il canale è come se non esistesse: 404, non 403 (come ChannelVisibility.EnsureAccessAsync).
     public async Task<ChannelInfo> EnsureAccessAsync(int channelId, string user) =>
-        await GetAsync(channelId) is { } c && ChannelVisibility.Allows(c, user) ? c : throw new KeyNotFoundException(T("nf.channel", channelId));
+        await GetAsync(channelId) is { } c && await AllowsAsync(c, user) ? c : throw new KeyNotFoundException(T("nf.channel", channelId));
+
+    // L'appartenenza non è in cache: per i canali privati si legge dal database a ogni controllo.
+    async Task<bool> AllowsAsync(ChannelInfo channel, string user)
+    {
+        if (!channel.IsPrivate) return true;
+        await using var db = await dbf.CreateDbContextAsync();
+        return await ChannelVisibility.AllowsAsync(db, channel, user);
+    }
+
+    // I membri di un canale, letti ora (filtro degli eventi realtime, notifiche).
+    public async Task<List<string>> MembersAsync(int channelId)
+    {
+        await using var db = await dbf.CreateDbContextAsync();
+        return await db.ChannelMembers.Where(m => m.ChannelId == channelId).Select(m => m.UserName).ToListAsync();
+    }
 
     public void Invalidate(int channelId)
     {

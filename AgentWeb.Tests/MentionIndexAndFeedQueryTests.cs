@@ -326,6 +326,7 @@ public sealed class MentionIndexAndFeedQueryTests : IAsyncLifetime
             sp.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
             sp.GetRequiredService<AgentIcons>(),
             sp.GetRequiredService<ChannelCache>(),
+            sp.GetRequiredService<HubGroups>(),
             sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<WorkspaceStore>>());
     }
 
