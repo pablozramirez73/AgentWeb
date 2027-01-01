@@ -1,0 +1,25 @@
+# fly.toml app configuration file generated for agentweb-wc7tvw on 2027-01-01T22:54:42Z
+#
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
+
+app = 'agentweb-wc7tvw'
+primary_region = 'iad'
+
+[build]
+[[mounts]]
+  source = 'data'
+  destination = '/data'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = 'stop'
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ['app']
+
+[[vm]]
+  memory = '256mb'
+  cpu_kind = 'shared'
+  cpus = 1
